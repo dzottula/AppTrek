@@ -129,10 +129,9 @@ npm run dev
 ```
 
 Open `http://localhost:5173/setup` to create the owner (or `/login` afterwards). The Vite
-dev server proxies `/api` requests to `http://127.0.0.1:8000` (see `frontend/vite.config.ts`),
-which matches the default `API_PORT=8000`. If you publish the API on another port, keep
-`API_PORT=8000` for development or update the proxy target in `vite.config.ts` to
-`http://127.0.0.1:<API_PORT>`.
+dev server proxies `/api` requests to `http://127.0.0.1:${API_PORT}`: it reads `API_PORT`
+from the root `.env` file (default `8000`, see `frontend/vite.config.ts`), so if you change
+`API_PORT` in `.env` the development proxy follows it (restart `npm run dev` after changing).
 
 ### Static build behind nginx
 
