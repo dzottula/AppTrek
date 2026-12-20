@@ -1,0 +1,1176 @@
+"""OpenAI-compatible Model Gateway (ТЗ-03 stage 1).
+
+The gateway is the only place that talks to a model provider. It never retries
+and never substitutes a different model (ADR-050): a request either reaches the
+configured provider or is recorded as a failure. Every call, including timeouts,
+provider errors and budget rejections, leaves a ``model_run`` row. Provider keys
+are decrypted only in-memory for the outbound request and are never logged or
+persisted in ``model_run`` / audit records.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import ipaddress
+import json
+import socket
+import threading
+import time
+import uuid
+from collections import deque
+from dataclasses import dataclass
+from decimal import Decimal
+from urllib.parse import urlsplit, urlunsplit
+
+import httpx
+from sqlalchemy import select
+from sqlalchemy.engine import Connection
+from sqlalchemy.orm import Session
+
+from app.config import Settings
+from app.core.errors import DomainError
+from app.services import plan_chat
+from app.models.gateway import (
+    Colleague,
+    ColleagueRevision,
+    ModelBudget,
+    ModelConfig,
+    ModelProvider,
+    ModelRun,
+)
+from app.security.crypto import SecretCipherError, decrypt_secret_any
+
+# --- Egress / SSRF validation ---------------------------------------------
+
+
+def parse_egress_allowlist(raw: str) -> set[str]:
+    entries: set[str] = set()
+    for item in (raw or "").split(","):
+        value = item.strip().lower()
+        if value:
+            entries.add(value)
+    return entries
+
+
+def _host_allowed(host: str, port: int, allowlist: set[str]) -> bool:
+    host = host.lower()
+    return host in allowlist or f"{host}:{port}" in allowlist
+
+
+# Cloud metadata endpoints are refused even if someone adds them to the
+# allowlist: they are never a legitimate model or git endpoint.
+_METADATA_ADDRESSES = frozenset(
+    {
+        ipaddress.ip_address("169.254.169.254"),
+        ipaddress.ip_address("fd00:ec2::254"),
+    }
+)
+_EXTRA_FORBIDDEN = (
+    ipaddress.ip_network("192.0.0.0/24"),
+)
+
+
+def _is_forbidden_address(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> bool:
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    if address in _METADATA_ADDRESSES:
+        return True
+    if any(address in network for network in _EXTRA_FORBIDDEN):
+        return True
+    # ``is_global`` is False for loopback, private, link-local, unspecified,
+    # multicast, shared address space and other special-purpose ranges.
+    return not address.is_global
+
+
+@dataclass(frozen=True)
+class EgressTarget:
+    """A validated egress endpoint with its pinned resolution.
+
+    ``address`` is the exact IP the client must connect to; ``host``/``port``
+    are kept for the HTTP ``Host`` header and TLS SNI so the request is still
+    verified against the configured name.
+    """
+
+    scheme: str
+    host: str
+    port: int
+    address: str
+    base_url: str
+
+
+def _resolve_addresses(host: str, port: int) -> list[str]:
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise _invalid_base_url("base_url host cannot be resolved") from exc
+    addresses: list[str] = []
+    for info in infos:
+        sockaddr = info[4]
+        if not sockaddr:
+            continue
+        raw = sockaddr[0]
+        try:
+            parsed = ipaddress.ip_address(raw)
+        except ValueError:  # pragma: no cover - defensive
+            continue
+        if str(parsed) not in addresses:
+            addresses.append(str(parsed))
+    if not addresses:
+        raise _invalid_base_url("base_url host cannot be resolved")
+    return addresses
+
+
+def resolve_egress(base_url: str, settings: Settings) -> EgressTarget:
+    """Validate scheme/allowlist and pin the addresses a host resolves to.
+
+    Every address returned by DNS is checked; a host that resolves to a mix of
+    public and private addresses is rejected unless it is explicitly
+    allowlisted. The caller connects to the returned ``address`` only, so a DNS
+    answer that changes between validation and connection (rebinding) has no
+    effect.
+    """
+
+    raw = (base_url or "").strip()
+    parts = urlsplit(raw)
+    if parts.scheme not in ("http", "https"):
+        raise _invalid_base_url(
+            "base_url must use https (http only for allowlisted hosts)"
+        )
+    host = parts.hostname
+    if not host:
+        raise _invalid_base_url("base_url must contain a host")
+    if parts.username or parts.password:
+        raise _invalid_base_url("base_url must not embed credentials")
+    try:
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError as exc:
+        raise _invalid_base_url("base_url has an invalid port") from exc
+
+    allowlist = parse_egress_allowlist(settings.gateway_egress_allowlist)
+    allowed = _host_allowed(host, port, allowlist)
+    if parts.scheme == "http" and not allowed:
+        raise _invalid_base_url(
+            "plain http is only allowed for explicitly allowlisted hosts"
+        )
+
+    addresses = _resolve_addresses(host, port)
+    forbidden: list[str] = []
+    for candidate in addresses:
+        parsed = ipaddress.ip_address(candidate)
+        if parsed in _METADATA_ADDRESSES:
+            raise _invalid_base_url("base_url must not target a metadata address")
+        if _is_forbidden_address(parsed):
+            forbidden.append(candidate)
+    if forbidden and not allowed:
+        raise _invalid_base_url(
+            "base_url host resolves to a non-public address"
+        )
+
+    return EgressTarget(
+        scheme=parts.scheme,
+        host=host,
+        port=port,
+        address=forbidden[0] if (allowed and forbidden) else addresses[0],
+        base_url=raw.rstrip("/"),
+    )
+
+
+def validate_base_url(base_url: str, settings: Settings) -> str:
+    """Validate scheme, allowlist membership and resolved addresses."""
+
+    return resolve_egress(base_url, settings).base_url
+
+def _override_mismatch(message: str) -> DomainError:
+    return DomainError(
+        status_code=422,
+        reason_code="override_mismatch",
+        message=message,
+        reasons=[
+            {
+                "check": "snapshot",
+                "decision": "deny",
+                "reason_code": "override_mismatch",
+                "message": message,
+            }
+        ],
+    )
+
+
+
+
+class PinnedTransport(httpx.BaseTransport):
+    """Connect to one validated IP while keeping the configured name.
+
+    httpx/httpcore would otherwise resolve the host again right before
+    connecting, which reopens the rebinding window. This transport rewrites the
+    connection target to the pinned address, sets the original ``Host`` header
+    and supplies the original hostname as TLS SNI so certificate validation is
+    still performed against the configured name.
+    """
+
+    def __init__(self, target: EgressTarget) -> None:
+        self._target = target
+        self._pool = httpx.HTTPTransport(retries=0)
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        host = self._target.host
+        default_port = 443 if self._target.scheme == "https" else 80
+        host_header = host if self._target.port == default_port else (
+            f"{host}:{self._target.port}"
+        )
+        headers = request.headers.copy()
+        headers["Host"] = host_header
+        extensions = dict(request.extensions)
+        if self._target.scheme == "https":
+            extensions["sni_hostname"] = host
+        rewritten = request.url.copy_with(host=self._target.address)
+        pinned = httpx.Request(
+            request.method,
+            rewritten,
+            headers=headers,
+            content=request.read(),
+            extensions=extensions,
+        )
+        return self._pool.handle_request(pinned)
+
+    def close(self) -> None:
+        self._pool.close()
+
+
+def _http_client(
+    target: EgressTarget,
+    *,
+    timeout: float,
+    transport: httpx.BaseTransport | None,
+    proxy_url: str | None = None,
+) -> httpx.Client:
+    """Build a client that reaches ``target`` only via validated paths.
+
+    A test double ``transport`` wins; otherwise ``proxy_url`` routes the call
+    through the configured HTTP proxy (the proxy resolves the provider name on
+    its side); otherwise the client pins the validated address itself.
+    """
+
+    if transport is not None:
+        return httpx.Client(
+            timeout=httpx.Timeout(timeout),
+            transport=transport,
+            follow_redirects=False,
+            trust_env=False,
+        )
+    if proxy_url:
+        return httpx.Client(
+            timeout=httpx.Timeout(timeout),
+            proxy=proxy_url,
+            follow_redirects=False,
+            trust_env=False,
+        )
+    return httpx.Client(
+        timeout=httpx.Timeout(timeout),
+        transport=PinnedTransport(target),
+        follow_redirects=False,
+        trust_env=False,
+    )
+
+
+def _invalid_base_url(message: str) -> DomainError:
+    return DomainError(
+        status_code=422,
+        reason_code="invalid_base_url",
+        message=message,
+        reasons=[
+            {
+                "check": "egress",
+                "decision": "deny",
+                "reason_code": "invalid_base_url",
+                "message": message,
+            }
+        ],
+    )
+
+
+def _invalid_egress_proxy(message: str) -> DomainError:
+    return DomainError(
+        status_code=422,
+        reason_code="invalid_egress_proxy",
+        message=message,
+        reasons=[
+            {
+                "check": "egress",
+                "decision": "deny",
+                "reason_code": "invalid_egress_proxy",
+                "message": message,
+            }
+        ],
+    )
+
+
+def parse_egress_proxy(raw: str) -> str | None:
+    """Parse ``GATEWAY_EGRESS_PROXY``; empty means direct egress.
+
+    Only a plain ``http``/``https`` proxy URL without credentials is accepted;
+    the proxy is expected to resolve provider names on its side. The returned
+    value is normalized (lowercase scheme/host, no path). The value itself is
+    not a secret, but it is never echoed in error messages or logs.
+    """
+
+    value = (raw or "").strip()
+    if not value:
+        return None
+    parts = urlsplit(value)
+    problem = ""
+    port: int | None = None
+    if parts.scheme not in ("http", "https"):
+        problem = "proxy URL must use http or https"
+    elif not parts.hostname:
+        problem = "proxy URL must contain a host"
+    elif parts.username or parts.password:
+        problem = "proxy URL must not embed credentials"
+    else:
+        try:
+            port = parts.port
+        except ValueError:
+            problem = "proxy URL has an invalid port"
+        else:
+            if port is not None and not 1 <= port <= 65535:
+                problem = "proxy URL has an invalid port"
+    if problem:
+        raise _invalid_egress_proxy(problem)
+    host = parts.hostname.lower()
+    netloc = host if port is None else f"{host}:{port}"
+    return urlunsplit((parts.scheme.lower(), netloc, "", "", ""))
+
+
+# --- Rate limiting ---------------------------------------------------------
+
+
+class SlidingWindowLimiter:
+    """Small in-process limiter for the provider test endpoint."""
+
+    def __init__(self, max_events: int, window_seconds: float) -> None:
+        self.max_events = max_events
+        self.window_seconds = window_seconds
+        self._events: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, key: str) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            bucket = self._events.setdefault(key, deque())
+            cutoff = now - self.window_seconds
+            while bucket and bucket[0] < cutoff:
+                bucket.popleft()
+            if len(bucket) >= self.max_events:
+                return False
+            bucket.append(now)
+            return True
+
+
+# --- Helpers ---------------------------------------------------------------
+
+
+def _thinking_tokens(prompt_text: str, settings: Settings) -> int:
+    divisor = max(1, settings.gateway_prompt_chars_per_token)
+    return max(1, len(prompt_text) // divisor)
+
+
+def cost_is_known(config: ModelConfig) -> bool:
+    """A price is known only when both input and output rates are configured."""
+
+    return (
+        config.cost_input_per_1k is not None
+        and config.cost_output_per_1k is not None
+    )
+
+
+def _reserve_amount(
+    *,
+    prompt_text: str,
+    config: ModelConfig,
+    max_tokens: int,
+    settings: Settings,
+) -> Decimal | None:
+    if not cost_is_known(config):
+        return None
+    prompt_tokens = Decimal(_thinking_tokens(prompt_text, settings))
+    cost_in = Decimal(config.cost_input_per_1k)
+    cost_out = Decimal(config.cost_output_per_1k)
+    amount = (prompt_tokens / Decimal(1000)) * cost_in + (
+        Decimal(max_tokens) / Decimal(1000)
+    ) * cost_out
+    return amount.quantize(Decimal("0.000001"))
+
+
+def _actual_cost(
+    *,
+    prompt_tokens: int | None,
+    completion_tokens: int | None,
+    config: ModelConfig,
+) -> Decimal | None:
+    if prompt_tokens is None or completion_tokens is None:
+        return None
+    if not cost_is_known(config):
+        return None
+    cost_in = Decimal(config.cost_input_per_1k)
+    cost_out = Decimal(config.cost_output_per_1k)
+    amount = (
+        Decimal(prompt_tokens) / Decimal(1000) * cost_in
+        + Decimal(completion_tokens) / Decimal(1000) * cost_out
+    )
+    return amount.quantize(Decimal("0.000001"))
+
+
+def _request_headers(provider: ModelProvider, settings: Settings) -> dict[str, str]:
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if provider.api_key_encrypted:
+        if not settings.app_secret_key:
+            raise SecretCipherError("APP_SECRET_KEY is not configured")
+        plaintext = decrypt_secret_any(settings, provider.api_key_encrypted)
+        headers["Authorization"] = f"Bearer {plaintext}"
+    return headers
+
+
+def _find_budgets(
+    db: Session, project_id: uuid.UUID | None
+) -> list[ModelBudget]:
+    """Installation first, then project: the consistent lock order."""
+
+    budgets: list[ModelBudget] = []
+    installation = db.execute(
+        select(ModelBudget).where(
+            ModelBudget.scope == "installation",
+            ModelBudget.scope_id.is_(None),
+            ModelBudget.period == "monthly",
+        )
+    ).scalar_one_or_none()
+    if installation is not None:
+        budgets.append(installation)
+    if project_id is not None:
+        project_budget = db.execute(
+            select(ModelBudget).where(
+                ModelBudget.scope == "project",
+                ModelBudget.scope_id == project_id,
+                ModelBudget.period == "monthly",
+            )
+        ).scalar_one_or_none()
+        if project_budget is not None:
+            budgets.append(project_budget)
+    return budgets
+
+
+@dataclass
+class _Reservation:
+    budget_id: uuid.UUID | None
+    amount: Decimal
+    scope: str | None = None
+    currency: str | None = None
+    period: str | None = None
+
+
+class BudgetError(Exception):
+    """Internal budget rejection carrying the offending scope and currency."""
+
+    def __init__(self, reason: str, *, scope: str | None = None) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.scope = scope
+
+
+def _short_lived_session(db: Session) -> Session:
+    """Open an independent session for a short, self-committed transaction.
+
+    Budget reservation and settlement must not ride on the caller's transaction:
+    the caller may be a worker holding an open job transaction (C1), and the
+    provider call between reserve and settle must never hold a ``model_budget``
+    row lock. The new session takes its own connection from the same engine and
+    is closed by its context manager (rolling back anything uncommitted).
+    """
+
+    bind = db.get_bind()
+    if isinstance(bind, Connection):
+        bind = bind.engine
+    return Session(bind=bind, expire_on_commit=False)
+
+
+def _reserve_budgets(
+    db: Session,
+    *,
+    project_id: uuid.UUID | None,
+    reserve: Decimal,
+    currency: str,
+) -> list[_Reservation]:
+    """Reserve ``reserve`` against every applicable budget, atomically.
+
+    Both the installation and the project budget are charged; a project budget
+    is not a replacement for the installation ceiling. Rows are locked in a
+    stable order (installation then project by id) so concurrent runs cannot
+    deadlock. If either budget would be exceeded, or if a budget's currency
+    differs from the run's currency, nothing is charged.
+
+    The reserve is written straight into ``spent_amount`` so it survives a
+    crash: if the process dies between reservation and settlement the money
+    stays spent. This is deliberately conservative — a crash can over-report
+    spend, but it can never overspend the limit.
+    """
+
+    with _short_lived_session(db) as budget_db:
+        budgets = _find_budgets(budget_db, project_id)
+        if not budgets:
+            return []
+        order = {"installation": 0, "project": 1}
+        budgets.sort(key=lambda b: (order.get(b.scope, 9), str(b.id)))
+        locked: list[ModelBudget] = []
+        for budget in budgets:
+            row = budget_db.execute(
+                select(ModelBudget)
+                .where(ModelBudget.id == budget.id)
+                .with_for_update()
+            ).scalar_one()
+            if row.currency != currency:
+                raise BudgetError("currency_mismatch", scope=row.scope)
+            if row.spent_amount + reserve > row.limit_amount:
+                raise BudgetError("budget_exceeded", scope=row.scope)
+            locked.append(row)
+        reservations = [
+            _Reservation(
+                budget_id=row.id,
+                amount=reserve,
+                scope=row.scope,
+                currency=row.currency,
+                period=row.period,
+            )
+            for row in locked
+        ]
+        for row in locked:
+            row.spent_amount = row.spent_amount + reserve
+        budget_db.commit()
+        return reservations
+
+
+def _reserve_budget(
+    db: Session,
+    *,
+    project_id: uuid.UUID | None,
+    reserve: Decimal,
+    currency: str = "USD",
+) -> tuple[bool, _Reservation]:
+    """Compatibility wrapper over :func:`_reserve_budgets`.
+
+    Kept for callers/tests that reserved a single amount before project
+    budgets were also charged; new code should use ``_reserve_budgets``.
+    """
+
+    try:
+        reservations = _reserve_budgets(
+            db, project_id=project_id, reserve=reserve, currency=currency
+        )
+    except BudgetError:
+        return False, _Reservation(budget_id=None, amount=reserve)
+    if not reservations:
+        return True, _Reservation(budget_id=None, amount=Decimal("0"))
+    return True, reservations[0]
+
+
+def _record_run(
+    db: Session,
+    run: ModelRun,
+    *,
+    reservations: list[_Reservation] | None = None,
+    actual: Decimal | None = None,
+) -> ModelRun:
+    """Persist a ``model_run`` and settle its budget in one short transaction.
+
+    This is the reconciliation step that brackets the provider call from above:
+    the run row and the budget adjustment commit together after the provider has
+    answered. On provider failure ``actual`` is ``None``, so the full reservation
+    is released; on success the reserve is replaced by the actual cost. A crash
+    before this runs leaves the reserve in ``spent_amount`` (see
+    :func:`_reserve_budget`), so the next limit check counts it.
+    """
+
+    with _short_lived_session(db) as journal:
+        for reservation in reservations or []:
+            if reservation.budget_id is None:
+                continue
+            budget = journal.execute(
+                select(ModelBudget)
+                .where(ModelBudget.id == reservation.budget_id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            if budget is not None:
+                spent = budget.spent_amount - reservation.amount
+                if actual is not None:
+                    spent += actual
+                if spent < 0:
+                    spent = Decimal("0")
+                budget.spent_amount = spent
+        journal.add(run)
+        journal.commit()
+    return run
+
+
+def prompt_fingerprint(messages: list[dict]) -> str:
+    serialized = json.dumps(messages, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def active_revision(
+    db: Session, colleague_id: uuid.UUID
+) -> ColleagueRevision | None:
+    return db.execute(
+        select(ColleagueRevision)
+        .where(ColleagueRevision.colleague_id == colleague_id)
+        .order_by(ColleagueRevision.revision_number.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+
+
+def next_revision_number(db: Session, colleague_id: uuid.UUID) -> int:
+    revision = active_revision(db, colleague_id)
+    return 1 if revision is None else revision.revision_number + 1
+
+
+# --- Test connection -------------------------------------------------------
+
+
+def test_connection(
+    db: Session,
+    *,
+    settings: Settings,
+    provider: ModelProvider,
+    model_id: str | None = None,
+    transport: httpx.BaseTransport | None = None,
+) -> dict:
+    if provider.kind == plan_chat.KIND:
+        plan_chat.deny("chatgpt_access", 403)
+    target = resolve_egress(provider.base_url, settings)
+    base_url = target.base_url
+    proxy_url = parse_egress_proxy(settings.gateway_egress_proxy)
+    if model_id is None:
+        config = db.execute(
+            select(ModelConfig)
+            .where(
+                ModelConfig.provider_id == provider.id,
+                ModelConfig.is_enabled.is_(True),
+            )
+            .order_by(ModelConfig.is_default.desc(), ModelConfig.created_at)
+            .limit(1)
+        ).scalar_one_or_none()
+        model_id = config.model_id if config is not None else "default"
+
+    payload = {
+        "model": model_id,
+        "messages": [{"role": "user", "content": "ping"}],
+        "max_tokens": 1,
+    }
+    started = time.perf_counter()
+    try:
+        headers = _request_headers(provider, settings)
+        with _http_client(
+            target,
+            timeout=provider.timeout_seconds,
+            transport=transport,
+            proxy_url=proxy_url,
+        ) as client:
+            response = client.post(
+                f"{base_url}/chat/completions", json=payload, headers=headers
+            )
+        latency_ms = round((time.perf_counter() - started) * 1000, 2)
+        if response.status_code >= 400:
+            return {
+                "ok": False,
+                "latency_ms": latency_ms,
+                "error_code": f"http_{response.status_code}",
+            }
+        try:
+            response.json()
+        except ValueError:
+            return {
+                "ok": False,
+                "latency_ms": latency_ms,
+                "error_code": "invalid_response",
+            }
+        # Try to discover available models from /models endpoint
+        try:
+            with _http_client(
+                target,
+                timeout=provider.timeout_seconds,
+                transport=transport,
+                proxy_url=proxy_url,
+            ) as models_client:
+                models_response = models_client.get(f"{base_url}/models", headers=headers)
+                if models_response.status_code < 400:
+                    models_data = models_response.json()
+                    models_count = len(models_data.get("data", []))
+                else:
+                    models_count = None
+        except Exception:
+            models_count = None
+        return {
+            "ok": True,
+            "latency_ms": latency_ms,
+            "error_code": None,
+            "models_discovered": models_count,
+        }
+    except httpx.TimeoutException:
+        latency_ms = round((time.perf_counter() - started) * 1000, 2)
+        return {"ok": False, "latency_ms": latency_ms, "error_code": "timeout"}
+    except (httpx.HTTPError, SecretCipherError):
+        latency_ms = round((time.perf_counter() - started) * 1000, 2)
+        return {
+            "ok": False,
+            "latency_ms": latency_ms,
+            "error_code": "provider_error",
+        }
+
+
+# --- Complete --------------------------------------------------------------
+
+
+def _new_run(
+    *,
+    colleague_id: uuid.UUID | None,
+    project_id: uuid.UUID | None,
+    purpose: str,
+    provider_id: uuid.UUID,
+    requested_model_id: str,
+    actual_model_id: str,
+    config_revision_id: uuid.UUID | None,
+    prompt_tokens: int | None,
+    completion_tokens: int | None,
+    cost_amount: Decimal | None,
+    currency: str | None,
+    latency_ms: int | None,
+    status: str,
+    error_code: str | None,
+    request_fingerprint: str | None,
+    cost_unknown: bool = False,
+    budget_period: str | None = None,
+) -> ModelRun:
+    return ModelRun(
+        id=uuid.uuid4(),
+        colleague_id=colleague_id,
+        project_id=project_id,
+        purpose=purpose,
+        provider_id=provider_id,
+        requested_model_id=requested_model_id,
+        actual_model_id=actual_model_id,
+        config_revision_id=config_revision_id,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        cost_amount=cost_amount,
+        currency=currency,
+        latency_ms=latency_ms,
+        status=status,
+        error_code=error_code,
+        request_fingerprint=request_fingerprint,
+        cost_unknown=cost_unknown,
+        budget_period=budget_period,
+    )
+
+
+def complete(
+    db: Session,
+    *,
+    settings: Settings,
+    actor_id: uuid.UUID | None,
+    colleague_id: uuid.UUID | None,
+    project_id: uuid.UUID | None,
+    purpose: str,
+    messages: list[dict],
+    model_config_id: uuid.UUID | None = None,
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+    tools: list[dict] | None = None,
+    transport: httpx.BaseTransport | None = None,
+    snapshot: dict | None = None,
+    chat_run=None,
+) -> dict:
+    """Run one chat completion and journal the outcome.
+
+    Returns ``{"run": ModelRun, "content": str | None, "tool_calls": list}`` on
+    success. On budget rejection raises ``budget_exceeded``; on provider failure
+    raises ``model_unavailable``. In every case a ``model_run`` row is written.
+
+    When ``snapshot`` is supplied (a colleague turn), every step is pinned to
+    the configuration captured at run start. Explicit overrides that disagree
+    with the snapshot are rejected (``override_mismatch``) and a config/provider
+    disabled mid-run is ``config_disabled`` rather than silently substituted.
+
+    Budget handling spans three steps so the slow provider call never holds a
+    database lock: the reserve is committed in its own short transaction, the
+    provider is called with no ``model_budget`` row locked, and the actual cost
+    plus the ``model_run`` are committed in a second short transaction. Both the
+    installation and project budgets are charged. The reserve is counted as
+    spent immediately; if the process dies between reserve and settlement it
+    stays spent (conservative — never overspend, at worst over-report).
+    """
+
+    revision: ColleagueRevision | None = None
+    pinned = snapshot is not None
+    binding = db.scalar(select(plan_chat.ChatPlan).where(
+        plan_chat.ChatPlan.colleague_id == colleague_id)) if colleague_id else None
+    if binding and (not pinned or chat_run is None):
+        plan_chat.deny("chatgpt_access", 403)
+    if colleague_id is not None:
+        colleague = db.get(Colleague, colleague_id)
+        if colleague is None:
+            raise DomainError(
+                status_code=404, reason_code="not_found", message="colleague not found"
+            )
+        if colleague.status != "active":
+            raise DomainError(
+                status_code=409,
+                reason_code="colleague_disabled",
+                message="colleague is disabled",
+            )
+        if snapshot is not None:
+            revision = db.get(
+                ColleagueRevision, uuid.UUID(str(snapshot["revision_id"]))
+            )
+        else:
+            revision = active_revision(db, colleague_id)
+            if revision is None:
+                raise DomainError(
+                    status_code=409,
+                    reason_code="no_active_revision",
+                    message="colleague has no configuration revision",
+                )
+
+    if snapshot is not None:
+        params = snapshot.get("params") or {}
+        snapshot_config = uuid.UUID(str(snapshot["model_config_id"]))
+        snapshot_provider = uuid.UUID(str(snapshot["provider_id"]))
+        if model_config_id is not None and model_config_id != snapshot_config:
+            raise _override_mismatch("model_config_id differs from the run snapshot")
+        if (
+            temperature is not None
+            and float(temperature) != float(params.get("temperature", temperature))
+        ):
+            raise _override_mismatch("temperature differs from the run snapshot")
+        if (
+            max_tokens is not None
+            and int(max_tokens) != int(params.get("max_tokens", max_tokens))
+        ):
+            raise _override_mismatch("max_tokens differs from the run snapshot")
+        model_config_id = snapshot_config
+        temperature = float(params.get("temperature", 0.7))
+        max_tokens = int(params.get("max_tokens", 0))
+    else:
+        if revision is not None:
+            model_config_id = model_config_id or revision.model_config_id
+            if temperature is None:
+                temperature = float(revision.temperature)
+            if max_tokens is None:
+                max_tokens = revision.max_tokens
+
+    if model_config_id is None:
+        raise DomainError(
+            status_code=422,
+            reason_code="invalid_model_config",
+            message="a model config is required",
+        )
+    config = db.get(ModelConfig, model_config_id, populate_existing=pinned)
+    if config is None:
+        raise DomainError(
+            status_code=422,
+            reason_code="invalid_model_config",
+            message="model config not found or disabled",
+        )
+    if not config.is_enabled:
+        raise DomainError(
+            status_code=409 if pinned else 422,
+            reason_code="config_disabled" if pinned else "invalid_model_config",
+            message="model config is disabled",
+        )
+    provider = db.get(ModelProvider, config.provider_id, populate_existing=pinned)
+    if pinned and snapshot is not None:
+        expected_provider = uuid.UUID(str(snapshot["provider_id"]))
+        if provider is None or provider.id != expected_provider:
+            raise DomainError(
+                status_code=409,
+                reason_code="config_disabled",
+                message="the pinned model provider is unavailable",
+            )
+    if provider is None:
+        raise DomainError(
+            status_code=503,
+            reason_code="model_unavailable",
+            message="model provider is not available",
+        )
+    if not provider.is_enabled:
+        raise DomainError(
+            status_code=409 if pinned else 503,
+            reason_code="config_disabled" if pinned else "model_unavailable",
+            message="model provider is not available",
+        )
+
+    plan = None
+    if binding or provider.kind == plan_chat.KIND:
+        if (not binding or provider.kind != plan_chat.KIND or provider.id != binding.provider_id
+                or purpose != "chat" or tools or chat_run.colleague_id != colleague_id
+                or chat_run.project_id != project_id or config.model_id != chat_run.requested_model_id
+                or provider.base_url != plan_chat.oauth.RESOURCE or provider.api_key_encrypted
+                or not provider.unknown_cost_reserve or provider.unknown_cost_reserve <= 0):
+            plan_chat.deny("chatgpt_access", 403)
+        plan = plan_chat.authorize(db, settings, chat_run, provider.id)
+        plan_chat.parser()
+    target = resolve_egress(provider.base_url, settings)
+    base_url = target.base_url
+    proxy_url = plan_chat.proxy(settings) if plan else parse_egress_proxy(settings.gateway_egress_proxy)
+    if temperature is None:
+        temperature = 0.7
+    if max_tokens is None:
+        max_tokens = min(provider.max_output_tokens, config.context_window)
+    max_tokens = max(1, min(int(max_tokens), provider.max_output_tokens))
+
+    prompt_text = json.dumps(messages, ensure_ascii=False, sort_keys=True)
+    fingerprint = prompt_fingerprint(messages)
+    known_cost = not plan and cost_is_known(config)
+    if known_cost:
+        reserve = _reserve_amount(
+            prompt_text=prompt_text,
+            config=config,
+            max_tokens=max_tokens,
+            settings=settings,
+        )
+        assert reserve is not None
+        cost_unknown = False
+    else:
+        if not provider.allow_unknown_cost:
+            run = _new_run(
+                colleague_id=colleague_id,
+                project_id=project_id,
+                purpose=purpose,
+                provider_id=provider.id,
+                requested_model_id=config.model_id,
+                actual_model_id="unknown",
+                config_revision_id=revision.id if revision is not None else None,
+                prompt_tokens=None,
+                completion_tokens=None,
+                cost_amount=None,
+                currency=config.currency,
+                latency_ms=None,
+                status="blocked",
+                error_code="cost_unknown",
+                request_fingerprint=fingerprint,
+                cost_unknown=True,
+                budget_period="monthly",
+            )
+            _record_run(db, run)
+            raise DomainError(
+                status_code=409,
+                reason_code="cost_unknown",
+                message="the model price is unknown",
+                reasons=[
+                    {
+                        "check": "budget",
+                        "decision": "deny",
+                        "reason_code": "cost_unknown",
+                        "message": "configure a price or allow unknown-cost calls",
+                    }
+                ],
+            )
+        reserve = Decimal(str(provider.unknown_cost_reserve or 0))
+        cost_unknown = True
+
+    try:
+        reservations = _reserve_budgets(
+            db,
+            project_id=project_id,
+            reserve=reserve,
+            currency=config.currency,
+        )
+    except BudgetError as exc:
+        run = _new_run(
+            colleague_id=colleague_id,
+            project_id=project_id,
+            purpose=purpose,
+            provider_id=provider.id,
+            requested_model_id=config.model_id,
+            actual_model_id="unknown",
+            config_revision_id=revision.id if revision is not None else None,
+            prompt_tokens=None,
+            completion_tokens=None,
+            cost_amount=None,
+            currency=config.currency,
+            latency_ms=None,
+            status="blocked",
+            error_code=exc.reason,
+            request_fingerprint=fingerprint,
+            cost_unknown=cost_unknown,
+            budget_period="monthly",
+        )
+        _record_run(db, run)
+        reasons = [
+            {
+                "check": "budget",
+                "decision": "deny",
+                "reason_code": exc.reason,
+                "message": "the model budget rejected the reservation",
+            }
+        ]
+        if exc.scope is not None:
+            reasons[0]["scope"] = exc.scope
+        raise DomainError(
+            status_code=409,
+            reason_code=exc.reason,
+            message="the model budget rejected the request",
+            reasons=reasons,
+        )
+
+    payload = {
+        "model": config.model_id,
+        "messages": messages,
+        "temperature": float(temperature),
+        "max_tokens": max_tokens,
+    }
+    if tools:
+        payload["tools"] = tools
+        payload["tool_choice"] = "auto"
+
+    started = time.perf_counter()
+    latency_ms: int | None = None
+    status = "ok"
+    error_code: str | None = None
+    actual_model_id = "unknown"
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    content: str | None = None
+    tool_calls: list[dict] | None = None
+
+    try:
+        if plan:
+            token = plan_chat.chat_session.lookup(settings, plan, "access")
+            plan_chat.authorize(db, settings, chat_run, provider.id)
+            with _http_client(target, timeout=provider.timeout_seconds, transport=transport,
+                              proxy_url=proxy_url) as client:
+                content = plan_chat.request_text(client, token, config.model_id, messages,
+                                                 max_chars=min(20000, max_tokens * 4))
+            latency_ms = int(round((time.perf_counter() - started) * 1000))
+        else:
+            headers = _request_headers(provider, settings)
+            with _http_client(
+                target,
+                timeout=provider.timeout_seconds,
+                transport=transport,
+                proxy_url=proxy_url,
+            ) as client:
+                response = client.post(
+                    f"{base_url}/chat/completions", json=payload, headers=headers
+                )
+            latency_ms = int(round((time.perf_counter() - started) * 1000))
+            if response.status_code >= 400:
+                status = "error"
+                error_code = f"http_{response.status_code}"
+            else:
+                try:
+                    body = response.json()
+                except ValueError:
+                    body = None
+                if not isinstance(body, dict):
+                    status = "error"
+                    error_code = "invalid_response"
+                else:
+                    reported_model = body.get("model")
+                    actual_model_id = (
+                        reported_model
+                        if isinstance(reported_model, str) and reported_model
+                        else "unknown"
+                    )
+                    usage = body.get("usage") or {}
+                    if isinstance(usage, dict):
+                        if isinstance(usage.get("prompt_tokens"), int):
+                            prompt_tokens = usage["prompt_tokens"]
+                        if isinstance(usage.get("completion_tokens"), int):
+                            completion_tokens = usage["completion_tokens"]
+                    choices = body.get("choices")
+                    if isinstance(choices, list) and choices:
+                        message = choices[0].get("message") if isinstance(choices[0], dict) else None
+                        if isinstance(message, dict):
+                            if isinstance(message.get("content"), str):
+                                content = message["content"]
+                            raw_calls = message.get("tool_calls")
+                            if isinstance(raw_calls, list):
+                                tool_calls = [
+                                    call for call in raw_calls if isinstance(call, dict)
+                                ]
+    except DomainError as exc:
+        if not plan:
+            raise
+        latency_ms = int(round((time.perf_counter() - started) * 1000))
+        status = "error"
+        error_code = exc.reason_code
+    except httpx.TimeoutException:
+        latency_ms = int(round((time.perf_counter() - started) * 1000))
+        status = "timeout"
+        error_code = "timeout"
+    except (httpx.HTTPError, SecretCipherError):
+        latency_ms = int(round((time.perf_counter() - started) * 1000))
+        status = "error"
+        error_code = "provider_error"
+
+    cost_amount = (
+        _actual_cost(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            config=config,
+        )
+        if status == "ok"
+        else None
+    )
+    if status == "ok" and cost_amount is None:
+        cost_unknown = True
+    if status == "ok" and cost_amount is not None and reservations:
+        if cost_amount > reservations[0].amount:
+            error_code = "overage"
+
+    run = _new_run(
+        colleague_id=colleague_id,
+        project_id=project_id,
+        purpose=purpose,
+        provider_id=provider.id,
+        requested_model_id=config.model_id,
+        actual_model_id=actual_model_id,
+        config_revision_id=revision.id if revision is not None else None,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        cost_amount=cost_amount,
+        currency=config.currency,
+        latency_ms=latency_ms,
+        status=status,
+        error_code=error_code,
+        request_fingerprint=fingerprint,
+        cost_unknown=cost_unknown,
+        budget_period="monthly",
+    )
+    settled = cost_amount
+    if settled is None and cost_unknown and reservations:
+        # The price is unknown, so the conservative reserve stays charged.
+        settled = reservations[0].amount
+    _record_run(
+        db,
+        run,
+        reservations=reservations,
+        actual=settled,
+    )
+
+    if status != "ok":
+        raise DomainError(
+            status_code=503,
+            reason_code=error_code if plan else "model_unavailable",
+            message="the model provider did not complete the request",
+            reasons=[
+                {
+                    "check": "provider",
+                    "decision": "deny",
+                    "reason_code": error_code or "provider_error",
+                    "message": "provider call failed; the run was recorded",
+                    "run_id": str(run.id),
+                }
+            ],
+        )
+
+    return {"run": run, "content": content, "tool_calls": tool_calls}

@@ -1,0 +1,7 @@
+.staffing {width:100%; border-collapse:collapse; text-align:left; margin:12px 0}
+.staffing :is(th,td) {padding:10px 8px; border-bottom:1px solid var(--border, #8899aa40)}
+.staffing th {font-size:.875rem; font-weight:600}
+.staffing select,.staffing-input {width:100%; min-width:0; color:inherit; background:var(--surface, Canvas); padding:8px; border:1px solid var(--border, #8899aa70); border-radius:8px}
+.staffing td:first-child {width:35%}
+.staffing-wrap {overflow-x:auto}
+.staffing-wrap table {min-width:560px}

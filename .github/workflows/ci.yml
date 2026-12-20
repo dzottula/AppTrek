@@ -1,0 +1,123 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend tests and migrations
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: apptrek
+          POSTGRES_PASSWORD: apptrek_ci_ephemeral
+          POSTGRES_DB: apptrek
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U apptrek -d apptrek"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql+psycopg://apptrek:apptrek_ci_ephemeral@127.0.0.1:5432/apptrek
+      APPTREK_IT: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+
+      - name: Install dependencies
+        run: pip install -r backend/requirements-dev.txt
+
+      - name: Migrate a clean PostgreSQL database
+        working-directory: backend
+        run: alembic upgrade head
+
+      - name: Run backend tests
+        working-directory: backend
+        run: pytest -q
+
+      - name: Repeat migration and verify data retention
+        working-directory: backend
+        run: |
+          python - <<'PY'
+          import os
+          import subprocess
+
+          import sqlalchemy as sa
+
+          engine = sa.create_engine(os.environ["DATABASE_URL"])
+          marker = "ci-retention-marker"
+          with engine.begin() as connection:
+              connection.execute(
+                  sa.text(
+                      "INSERT INTO participant (id, kind, handle, display_name) "
+                      "VALUES (gen_random_uuid(), 'human', :handle, 'CI marker') "
+                      "ON CONFLICT (handle) DO NOTHING"
+                  ),
+                  {"handle": marker},
+              )
+
+          subprocess.run(["alembic", "upgrade", "head"], check=True)
+
+          with engine.connect() as connection:
+              count = connection.execute(
+                  sa.text("SELECT count(*) FROM participant WHERE handle = :handle"),
+                  {"handle": marker},
+              ).scalar_one()
+          engine.dispose()
+          assert count == 1, f"marker rows after repeat migration: {count}"
+          print("repeat migration preserved data, marker rows:", count)
+          PY
+
+      - name: Validate Compose configuration
+        env:
+          POSTGRES_PASSWORD: apptrek_ci_ephemeral
+        run: docker compose config --quiet
+
+  frontend:
+    name: Frontend typecheck, tests and build
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run frontend tests
+        run: npm run test
+
+      - name: Build
+        run: npm run build

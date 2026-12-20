@@ -1,0 +1,133 @@
+name: apptrek
+
+x-backend-env: &backend-env
+  DATABASE_URL: "postgresql+psycopg://${POSTGRES_USER:-apptrek}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set (see .env.example)}@db:5432/${POSTGRES_DB:-apptrek}"
+  APP_ENV: ${APP_ENV:-development}
+  APP_VERSION: ${APP_VERSION:-0.1.0}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  # Encrypts TOTP secrets at rest; required to enable TOTP.
+  APP_SECRET_KEY: ${APP_SECRET_KEY:-}
+  # Former APP_SECRET_KEY values kept readable during a key rotation.
+  APP_SECRET_PREVIOUS_KEYS: ${APP_SECRET_PREVIOUS_KEYS:-}
+  # Set to true only when the app is reachable over HTTPS.
+  SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
+  # Optional one-time token allowing owner bootstrap from a non-loopback caller.
+  # Empty keeps remote bootstrap disabled (loopback is always allowed).
+  SETUP_TOKEN: ${SETUP_TOKEN:-}
+  # Wrong second-factor codes allowed per challenge/account/IP window.
+  TOTP_MAX_ATTEMPTS: ${TOTP_MAX_ATTEMPTS:-5}
+  # Out-of-order safety window (seconds) for the outbox id/commit race in SSE.
+  SSE_GRACE_SECONDS: ${SSE_GRACE_SECONDS:-5}
+  # Maximum cursor lag before the stream answers 409 resync_required.
+  SSE_RESYNC_MAX_LAG: ${SSE_RESYNC_MAX_LAG:-1000}
+  # Only these proxies may set X-Forwarded-For. Include the Docker bridge
+  # gateway or host address that nginx connects from.
+  TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1/8,::1/128}
+  # Model Gateway: hosts (comma separated) that may be reached over plain HTTP,
+  # e.g. a LAN model server such as 192.0.2.10:8081.
+  GATEWAY_EGRESS_ALLOWLIST: ${GATEWAY_EGRESS_ALLOWLIST:-}
+  # Model Gateway: optional HTTP proxy URL for provider egress; empty = direct.
+  GATEWAY_EGRESS_PROXY: ${GATEWAY_EGRESS_PROXY:-}
+  CHATGPT_LOCAL_ORIGIN: ${CHATGPT_LOCAL_ORIGIN:-}
+  # External harness assignment lease (minutes) before an inactive claim is
+  # released back to the pool.
+  HARNESS_CLAIM_TTL_MINUTES: ${HARNESS_CLAIM_TTL_MINUTES:-60}
+  # Draft import roots seen by the backend inside the container
+  # (semicolon-separated; see the read-only /docs mounts below).
+  APPTREK_DOCS_PATH: ${APPTREK_DOCS_PATH:-}
+  # Publication reconciliation polling (see .env.example).
+  PUBLICATION_POLL_INTERVAL: ${PUBLICATION_POLL_INTERVAL:-60}
+  PUBLICATION_POLL_BATCH: ${PUBLICATION_POLL_BATCH:-10}
+  PUBLICATION_POLL_MAX_ATTEMPTS: ${PUBLICATION_POLL_MAX_ATTEMPTS:-20}
+  # Token reserve for the answer and tool schemas in a colleague context
+  # manifest; overflow blocks the step before the provider call.
+  COLLEAGUE_CONTEXT_RESERVE_TOKENS: ${COLLEAGUE_CONTEXT_RESERVE_TOKENS:-512}
+
+x-backend-build: &backend-build
+  context: .
+  dockerfile: deploy/docker/backend.Dockerfile
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-apptrek}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set (see .env.example)}
+      POSTGRES_DB: ${POSTGRES_DB:-apptrek}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  migrate:
+    build: *backend-build
+    command: ["alembic", "upgrade", "head"]
+    environment: *backend-env
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build: *backend-build
+    command:
+      - uvicorn
+      - app.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --proxy-headers
+      - --no-access-log
+    environment: *backend-env
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    volumes: &docs-mounts
+      - ./docs:/docs:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3).status == 200 else 1)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    stop_grace_period: 10s
+
+  worker:
+    build: *backend-build
+    command: ["python", "-m", "app.worker"]
+    environment: *backend-env
+    volumes: *docs-mounts
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import os, sys, time; p = '/tmp/worker-heartbeat'; sys.exit(0 if os.path.exists(p) and time.time() - os.path.getmtime(p) < 90 else 1)"
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+    stop_grace_period: 15s
+
+volumes:
+  postgres_data:

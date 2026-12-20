@@ -1,0 +1,58 @@
+/*
+ * AppTrek design tokens (APPTREK_DESIGN_SYSTEM.md §2).
+ * Default (no attribute): Observatory, dark.
+ * html[data-theme='light']: Alpine Soft.
+ */
+
+:root {
+  --bg: #101820;
+  --surface: #18242e;
+  --line: #30434e;
+  --accent: #53d9be;
+  --ink: #e7f0f3;
+  --muted: #91a7b3;
+  --side: #111d26;
+  --sel: #243b42;
+  --on: #092b26;
+  --warn: #ffc57b;
+  --green: #68e0b3;
+
+  /* Дополнительные семантические токены (обе темы задают централизованно). */
+  --danger: #ff8f80;
+  --info: #85b6ea;
+  --focus: #9be1ff;
+  --disabled: #5f7580;
+  --overlay: rgba(5, 11, 15, 0.62);
+
+  color-scheme: dark;
+
+  /* Legacy-алиасы для ещё не переписанных страниц (удаляются на следующих этапах). */
+  --surf: var(--surface);
+  --mute: var(--muted);
+  --acc: var(--accent);
+  --soft: var(--sel);
+  --blue: var(--info);
+  --purple: var(--info);
+}
+
+html[data-theme='light'] {
+  --bg: #dedfd9;
+  --surface: #f2f0e9;
+  --line: #d0d7d2;
+  --accent: #237d70;
+  --ink: #243539;
+  --muted: #657772;
+  --side: #e7e8e1;
+  --sel: #d4e4dc;
+  --on: #ffffff;
+  --warn: #9a601d;
+  --green: #237d70;
+
+  --danger: #a4341f;
+  --info: #31629e;
+  --focus: #1660b8;
+  --disabled: #96a29b;
+  --overlay: rgba(36, 53, 57, 0.42);
+
+  color-scheme: light;
+}

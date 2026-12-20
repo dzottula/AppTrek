@@ -1,0 +1,8 @@
+{
+  "origin": "https://apptrek.invalid",
+  "project": "00000000-0000-0000-0000-000000000000",
+  "state_dir": "/var/lib/apptrek-wake",
+  "poll_seconds": 60,
+  "delivery_limit": 5,
+  "handlers": {}
+}

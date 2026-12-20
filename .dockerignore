@@ -1,0 +1,18 @@
+# Build context exclusions for the backend image (deploy/docker/backend.Dockerfile).
+.git
+.gitignore
+.env
+.env.*
+.venv
+venv
+node_modules
+frontend/node_modules
+frontend/dist
+.pytest_cache
+.mypy_cache
+.ruff_cache
+__pycache__
+*.pyc
+docs
+*.md
+.github

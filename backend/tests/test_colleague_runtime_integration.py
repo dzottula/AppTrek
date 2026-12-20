@@ -1,0 +1,1419 @@
+"""Integration tests for documents and the colleague runtime (ТЗ-03 stage 2).
+
+Requires a real PostgreSQL (``APPTREK_IT=1``). The model provider is a local
+``httpx.MockTransport`` scripted per test, so no network is used and every tool
+loop step is deterministic.
+"""
+
+import hashlib
+import json
+import pathlib
+import uuid
+
+import httpx
+import pytest
+from alembic import command
+from alembic.config import Config
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.orm import sessionmaker
+
+from app import worker
+from app.config import Settings
+from app.main import create_app
+from app.models.colleague_runtime import ColleagueRun, TaskProposal
+from app.models.instance_settings import InstanceSettings
+from app.models.pipeline import Job
+from app.services import colleague_runtime
+from app.services import gateway as gateway_service
+from app.core.errors import DomainError
+from app.services.auth import utcnow
+
+BACKEND_DIR = pathlib.Path(__file__).resolve().parents[1]
+
+pytestmark = pytest.mark.integration
+
+OWNER_EMAIL = "owner@example.com"
+OWNER_PASSWORD = "correct horse battery staple"
+OWNER_HANDLE = "owner"
+
+FAKE_BASE_URL = "http://127.0.0.1:9999/v1"
+MODEL = "qwen4-35b-a3b"
+
+
+class ScriptedGateway:
+    """Queue-driven OpenAI-compatible endpoint."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+        self.queue: list[dict] = []
+        self.fail_status: int | None = None
+        self.after_call = None
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        self.calls.append(payload)
+        if self.after_call is not None:
+            self.after_call(len(self.calls))
+        if self.fail_status is not None:
+            return httpx.Response(
+                self.fail_status, json={"error": {"message": "boom"}}
+            )
+        item = self.queue.pop(0) if self.queue else {"content": "ok"}
+        message: dict = {"role": "assistant"}
+        if item.get("content") is not None:
+            message["content"] = item["content"]
+        if item.get("tool_calls"):
+            message["tool_calls"] = item["tool_calls"]
+        return httpx.Response(
+            200,
+            json={
+                "model": MODEL,
+                "choices": [{"message": message}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+            },
+        )
+
+
+def _tool(name: str, arguments: dict, call_id: str = "call_1") -> dict:
+    return {
+        "id": call_id,
+        "type": "function",
+        "function": {"name": name, "arguments": json.dumps(arguments)},
+    }
+
+
+@pytest.fixture(autouse=True)
+def _clean_database(postgres_url: str):
+    config = Config(str(BACKEND_DIR / "alembic.ini"))
+    command.upgrade(config, "head")
+    engine = create_engine(postgres_url)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "TRUNCATE TABLE "
+                    "idempotency_key, job, outbox_event, audit_event, "
+                    "login_attempt, login_challenge, totp_backup_code, "
+                    "api_token, session, invitation, membership, "
+                    "human_account, ai_profile, task_vote, decision, proposal, "
+                    "message_revision, message, discussion, instance_settings, "
+                    "task_event, evidence, approval, review, submission, run, "
+                    "assignment, spec_revision, task, project_policy, "
+                    "repository_metadata, model_budget, model_run, "
+                    "colleague_tool_call, context_manifest, task_proposal, "
+                    "colleague_run, document_revision, document, "
+                    "colleague_revision, colleague, model_config, "
+                    "model_provider, participant, project "
+                    "RESTART IDENTITY CASCADE"
+                )
+            )
+    finally:
+        engine.dispose()
+    yield
+
+
+@pytest.fixture
+def gateway() -> ScriptedGateway:
+    return ScriptedGateway()
+
+
+@pytest.fixture
+def settings(postgres_url: str) -> Settings:
+    return Settings(
+        database_url=postgres_url,
+        app_secret_key="unit-test-secret-key-for-colleague-runtime",
+        session_cookie_secure=False,
+        trust_forwarded_for=True,
+        argon2_time_cost=2,
+        argon2_memory_cost=16384,
+        argon2_parallelism=2,
+        gateway_egress_allowlist="127.0.0.1:9999",
+        worker_poll_interval_seconds=0.05,
+    )
+
+
+@pytest.fixture
+def app(settings: Settings):
+    application = create_app(settings)
+    application.state.gateway_transport = None
+    return application
+
+
+@pytest.fixture
+def engine(postgres_url: str):
+    db_engine = create_engine(postgres_url)
+    yield db_engine
+    db_engine.dispose()
+
+
+@pytest.fixture
+def session_factory(engine):
+    return sessionmaker(bind=engine, expire_on_commit=False)
+
+
+@pytest.fixture
+def client(app):
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def csrf_and_owner(client):
+    return _bootstrap(client)
+
+
+def _login(client: TestClient, *, email: str, password: str) -> str:
+    response = client.post(
+        "/api/v1/auth/login", json={"email": email, "password": password}
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["csrf_token"]
+
+
+def _bootstrap(client: TestClient) -> tuple[str, str]:
+    response = client.post(
+        "/api/v1/auth/bootstrap",
+        json={
+            "handle": OWNER_HANDLE,
+            "display_name": "Owner",
+            "email": OWNER_EMAIL,
+            "password": OWNER_PASSWORD,
+        },
+    )
+    assert response.status_code == 201, response.text
+    owner_id = response.json()["participant"]["id"]
+    csrf = _login(client, email=OWNER_EMAIL, password=OWNER_PASSWORD)
+    return csrf, owner_id
+
+
+def _create_project(client: TestClient, csrf: str, slug: str = "alpha") -> dict:
+    response = client.post(
+        "/api/v1/projects",
+        json={"slug": slug, "name": slug.title()},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["project"]
+
+
+def _create_discussion(
+    client: TestClient, csrf: str, project_id: str
+) -> dict:
+    response = client.post(
+        f"/api/v1/projects/{project_id}/discussions",
+        json={"title": "Design"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["discussion"]
+
+
+def _create_provider(client: TestClient, csrf: str) -> dict:
+    response = client.post(
+        "/api/v1/model-providers",
+        json={"name": "Local", "base_url": FAKE_BASE_URL},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["provider"]
+
+
+def _create_config(client: TestClient, csrf: str, provider_id: str) -> dict:
+    response = client.post(
+        "/api/v1/model-configs",
+        json={
+            "provider_id": provider_id,
+            "model_id": MODEL,
+            "display_name": MODEL,
+            "cost_input_per_1k": 0.0,
+            "cost_output_per_1k": 0.0,
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["config"]
+
+
+def _create_colleague(
+    client: TestClient, csrf: str, config_id: str, handle: str = "alice"
+) -> dict:
+    response = client.post(
+        "/api/v1/colleagues",
+        json={
+            "name": "Alice",
+            "handle": handle,
+            "role": "developer",
+            "persona_text": "You are Alice, a careful engineer.",
+            "model_config_id": config_id,
+            "max_tokens": 128,
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["colleague"]
+
+
+def _agent(
+    client: TestClient, csrf: str, *, handle: str = "alice"
+) -> tuple[dict, dict, dict]:
+    provider = _create_provider(client, csrf)
+    config = _create_config(client, csrf, provider["id"])
+    colleague = _create_colleague(client, csrf, config["id"], handle=handle)
+    return provider, config, colleague
+
+
+def _post_message(
+    client: TestClient, csrf: str, discussion_id: str, body: str
+) -> dict:
+    response = client.post(
+        f"/api/v1/discussions/{discussion_id}/messages",
+        json={"expected_version": _discussion_version(client, discussion_id), "body": body},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["message"]
+
+
+def _discussion_version(client: TestClient, discussion_id: str) -> int:
+    response = client.get(f"/api/v1/discussions/{discussion_id}")
+    assert response.status_code == 200, response.text
+    return response.json()["discussion"]["version"]
+
+
+def _run_worker(
+    session_factory,
+    settings: Settings,
+    gateway: ScriptedGateway,
+) -> dict:
+    colleague_runtime.set_transport_override(
+        httpx.MockTransport(gateway.handler)
+    )
+    try:
+        return worker.run_once(
+            session_factory, settings=settings, worker_id="worker-test"
+        )
+    finally:
+        colleague_runtime.set_transport_override(None)
+
+
+def _only_run(client: TestClient, discussion_id: str) -> dict:
+    response = client.get(f"/api/v1/discussions/{discussion_id}/runs")
+    assert response.status_code == 200, response.text
+    runs = response.json()["runs"]
+    assert len(runs) == 1, runs
+    return runs[0]
+
+
+def test_import_is_deduplicated_and_appends_revisions(
+    client: TestClient, settings: Settings, tmp_path: pathlib.Path
+):
+    csrf, _ = _bootstrap(client)
+    project = _create_project(client, csrf)
+
+    docs = tmp_path / "docs"
+    (docs / "nested").mkdir(parents=True)
+    (docs / "guide.md").write_text("# Guide\nfirst", encoding="utf-8")
+    (docs / "nested" / "note.md").write_text("# Note\nbody", encoding="utf-8")
+    settings.apptrek_docs_path = str(docs)
+
+    first = client.post(
+        f"/api/v1/projects/{project['id']}/documents/import",
+        json={},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert first.status_code == 200, first.text
+    body = first.json()
+    assert body["created"] == 2
+    assert body["updated"] == 0
+    assert body["unchanged"] == 0
+
+    second = client.post(
+        f"/api/v1/projects/{project['id']}/documents/import",
+        json={},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert second.json()["created"] == 0
+    assert second.json()["unchanged"] == 2
+
+    (docs / "guide.md").write_text("# Guide\nsecond", encoding="utf-8")
+    third = client.post(
+        f"/api/v1/projects/{project['id']}/documents/import",
+        json={},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert third.json()["updated"] == 1
+
+    listed = client.get(f"/api/v1/projects/{project['id']}/documents").json()
+    guide = next(d for d in listed["documents"] if d["key"].endswith("guide.md"))
+    revisions = client.get(
+        f"/api/v1/documents/{guide['id']}/revisions"
+    ).json()["revisions"]
+    assert [r["revision_number"] for r in revisions] == [2, 1]
+
+
+def test_upload_deduplicates_enforces_size_and_is_project_scoped(
+    client: TestClient, settings: Settings
+):
+    csrf, _ = _bootstrap(client)
+    first = _create_project(client, csrf)
+    second = _create_project(client, csrf, slug="beta")
+
+    created = client.post(
+        f"/api/v1/projects/{first['id']}/documents",
+        json={"key": "notes/design.md", "title": "Design", "content": "hello"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["changed"] is True
+    document_id = created.json()["document"]["id"]
+
+    duplicate = client.post(
+        f"/api/v1/projects/{first['id']}/documents",
+        json={"key": "notes/design.md", "title": "Design", "content": "hello"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert duplicate.json()["changed"] is False
+    revisions = client.get(
+        f"/api/v1/documents/{document_id}/revisions"
+    ).json()["revisions"]
+    assert len(revisions) == 1
+
+    settings.colleague_document_max_bytes = 4
+    too_large = client.post(
+        f"/api/v1/projects/{first['id']}/documents",
+        json={"key": "notes/big.md", "title": "Big", "content": "too large"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert too_large.status_code == 413, too_large.text
+    assert too_large.json()["reason_code"] == "document_too_large"
+
+    invalid = client.post(
+        f"/api/v1/projects/{first['id']}/documents",
+        json={"key": "../escape.md", "title": "Bad", "content": "x"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert invalid.status_code == 422, invalid.text
+    assert invalid.json()["reason_code"] == "invalid_document_key"
+
+    other_list = client.get(
+        f"/api/v1/projects/{second['id']}/documents"
+    ).json()["documents"]
+    assert other_list == []
+
+
+def test_mention_is_scheduled_once_and_worker_posts_reply(
+    client: TestClient,
+    csrf_and_owner,
+    session_factory,
+    settings: Settings,
+    gateway: ScriptedGateway,
+):
+    csrf, _ = csrf_and_owner
+    _agent(client, csrf)
+    project = _create_project(client, csrf)
+    discussion = _create_discussion(client, csrf, project["id"])
+    gateway.queue = [{"content": "Привет, я на связи."}]
+
+    _post_message(client, csrf, discussion["id"], "@alice помоги с задачей")
+    run = _only_run(client, discussion["id"])
+    assert run["status"] == "queued"
+
+    with session_factory() as db:
+        from app.models.collab import Discussion, Message
+
+        message = db.execute(
+            select(Message)
+            .where(Message.discussion_id == uuid.UUID(discussion["id"]))
+            .order_by(Message.number)
+        ).scalars().first()
+        discussion_model = db.get(Discussion, uuid.UUID(discussion["id"]))
+        colleague_runtime.schedule_mentions(
+            db, discussion=discussion_model, message=message
+        )
+        db.commit()
+        runs = db.execute(select(ColleagueRun)).scalars().all()
+        assert len(runs) == 1
+
+    _run_worker(session_factory, settings, gateway)
+    assert len(gateway.calls) == 1
+    assert gateway.calls[0]["tools"]
+    assert gateway.calls[0]["tool_choice"] == "auto"
+
+    run = _only_run(client, discussion["id"])
+    assert run["status"] == "completed", run
+    assert run["response_message_id"] is not None
+
+    messages = client.get(
+        f"/api/v1/discussions/{discussion['id']}/messages"
+    ).json()["messages"]
+    ai_messages = [m for m in messages if m["meta"].get("source") == "colleague"]
+    assert len(ai_messages) == 1
+    assert ai_messages[0]["body"] == "Привет, я на связи."
+    assert ai_messages[0]["meta"]["run_id"] == run["id"]
+
+    detail = client.get(f"/api/v1/runs/{run['id']}").json()
+    assert detail["manifest"] is not None
+    kinds = {item["kind"] for item in detail["manifest"]["items"]}
+    assert "colleague_persona" in kinds
+    assert "discussion_message" in kinds
+
+
+def test_tool_loop_reads_data_and_creates_only_a_proposal(
+    client: TestClient,
+    csrf_and_owner,
+    session_factory,
+    settings: Settings,
+    gateway: ScriptedGateway,
+):
+    csrf, _ = csrf_and_owner
+    _agent(client, csrf)
+    project = _create_project(client, csrf)
+    discussion = _create_discussion(client, csrf, project["id"])
+    gateway.queue = [
+        {"tool_calls": [_tool("list_tasks", {})]},
+        {
+            "tool_calls": [
+                _tool(
+                    "propose_task",
+                    {
+                        "title": "Починить импорт",
+                        "description": "Импорт падает на больших файлах",
+                        "risk": "medium",
+                        "autonomy": "a1",
+                        "formality": "l1",
+                    },
+                    call_id="call_2",
+                )
+            ]
+        },
+        {"content": "Предлагаю задачу на утверждение."},
+    ]
+
+    trigger = _post_message(
+        client, csrf, discussion["id"], "@alice предложи задачу"
+    )
+    _run_worker(session_factory, settings, gateway)
+
+    run = _only_run(client, discussion["id"])
+    assert run["status"] == "completed"
+    assert len(gateway.calls) == 3
+
+    detail = client.get(f"/api/v1/runs/{run['id']}").json()
+    assert [c["tool_name"] for c in detail["tool_calls"]] == [
+        "list_tasks",
+        "propose_task",
+    ]
+    assert all(c["allowed"] for c in detail["tool_calls"])
+
+    proposals = client.get(
+        f"/api/v1/projects/{project['id']}/task-proposals"
+    ).json()["proposals"]
+    assert len(proposals) == 1
+    assert proposals[0]["status"] == "open"
+    assert proposals[0]["title"] == "Починить импорт"
+    assert proposals[0]["run_id"] == run["id"]
+
+    tasks = client.get(f"/api/v1/projects/{project['id']}/tasks").json()
+    assert tasks["tasks"] == []
+    assert trigger["id"] == run["trigger_message_id"]
+
+
+def test_unknown_tool_extra_arguments_and_out_of_scope_are_rejected(
+    client: TestClient,
+    csrf_and_owner,
+    session_factory,
+    settings: Settings,
+    gateway: ScriptedGateway,
+):
+    csrf, _ = csrf_and_owner
+    _agent(client, csrf)
+    project = _create_project(client, csrf)
+    discussion = _create_discussion(client, csrf, project["id"])
+    outsider = _create_project(client, csrf, slug="beta")
+
+    client.post(
+        f"/api/v1/projects/{outsider['id']}/tasks",
+        json={"title": "Foreign", "risk": "low", "autonomy": "a1", "formality": "l1"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    foreign_task = client.get(
+        f"/api/v1/projects/{outsider['id']}/tasks"
+    ).json()["tasks"][0]
+
+    gateway.queue = [
+        {"tool_calls": [_tool("run_shell", {"cmd": "id"})]},
+        {
+            "tool_calls": [
+                _tool(
+                    "get_task",
+                    {"task_id": foreign_task["id"], "extra": True},
+                    call_id="call_2",
+                )
+            ]
+        },
+        {
+            "tool_calls": [
+                _tool("get_task", {"task_id": foreign_task["id"]}, call_id="call_3")
+            ]
+        },
+        {"content": "Готово."},
+    ]
+
+    _post_message(client, csrf, discussion["id"], "@alice посмотри")
+    _run_worker(session_factory, settings, gateway)
+
+    run = _only_run(client, discussion["id"])
+    assert run["status"] == "completed"
+    detail = client.get(f"/api/v1/runs/{run['id']}").json()
+    calls = detail["tool_calls"]
+    assert [c["reason_code"] for c in calls] == [
+        "tool_not_allowed",
+        "invalid_arguments",
+        "out_of_scope",
+    ]
+    assert all(c["allowed"] is False for c in calls)
+
+
+def test_model_unavailable_blocks_run_and_posts_manual_mode(
+    client: TestClient,
+    csrf_and_owner,
+    session_factory,
+    settings: Settings,
+    gateway: ScriptedGateway,
+):
+    csrf, _ = csrf_and_owner
+    _agent(client, csrf)
+    project = _create_project(client, csrf)
+    discussion = _create_discussion(client, csrf, project["id"])
+    gateway.fail_status = 500
+
+    _post_message(client, csrf, discussion["id"], "@alice ответь")
+    _run_worker(session_factory, settings, gateway)
+
+    run = _only_run(client, discussion["id"])
+    assert run["status"] == "blocked"
+    assert run["error_code"] == "model_unavailable"
+
+    messages = client.get(
+        f"/api/v1/discussions/{discussion['id']}/messages"
+    ).json()["messages"]
+    system = [m for m in messages if m["meta"].get("source") == "system"]
+    assert len(system) == 1
+    assert system[0]["meta"]["reason"] == "model_unavailable"
+    assert system[0]["meta"]["run_id"] == run["id"]
+
+    with session_factory() as db:
+        jobs = db.execute(
+            select(Job).where(Job.kind == "colleague_turn")
+        ).scalars().all()
+        assert len(jobs) == 1
+        assert jobs[0].status == "succeeded"
+
+
+def test_installation_stop_blocks_without_calling_provider(
+    client: TestClient,
+    csrf_and_owner,
+    session_factory,
+    settings: Settings,
+    gateway: ScriptedGateway,
+):
+    csrf, _ = csrf_and_owner
+    _agent(client, csrf)
+    project = _create_project(client, csrf)
+    discussion = _create_discussion(client, csrf, project["id"])
+
+    with session_factory() as db:
+        db.add(InstanceSettings(id=1, stopped_all=True, stopped_reason="maintenance"))
+        db.commit()
+
+    _post_message(client, csrf, discussion["id"], "@alice ты здесь?")
+    _run_worker(session_factory, settings, gateway)
+
+    assert gateway.calls == []
+    run = _only_run(client, discussion["id"])
+    assert run["status"] == "blocked"
+    assert run["error_code"] == "stopped_installation"
+
+    messages = client.get(
+        f"/api/v1/discussions/{discussion['id']}/messages"
+    ).json()["messages"]
+    system = [m for m in messages if m["meta"].get("source") == "system"]
+    assert system[0]["meta"]["reason"] == "stopped_installation"
+
+
+def _stopper(engine, project_id: str):
+    def hook(_calls: int) -> None:
+        with engine.begin() as connection:
+            connection.execute(
+                text("UPDATE project SET stopped = true WHERE id = :id"),
+                {"id": uuid.UUID(project_id)},
+            )
+
+    return hook
+
+
+def test_mid_turn_stop_denies_side_effect_and_skips_final_message(
+    client: TestClient,
+    csrf_and_owner,
+    session_factory,
+    settings: Settings,
+    gateway: ScriptedGateway,
+    engine,
+):
+    csrf, _ = csrf_and_owner
+    _agent(client, csrf)
+    project = _create_project(client, csrf)
+    discussion = _create_discussion(client, csrf, project["id"])
+    gateway.queue = [
+        {
+            "tool_calls": [
+                _tool(
+                    "propose_task",
+                    {
+                        "title": "Should not exist",
+                        "description": "stopped mid-turn",
+                        "risk": "low",
+                        "autonomy": "a1",
+                        "formality": "l1",
+                    },
+                )
+            ]
+        },
+        {"content": "never used"},
+    ]
+    gateway.after_call = _stopper(engine, project["id"])
+
+    _post_message(client, csrf, discussion["id"], "@alice предложи задачу")
+    _run_worker(session_factory, settings, gateway)
+
+    run = _only_run(client, discussion["id"])
+    assert run["status"] == "blocked"
+    assert run["error_code"] == "stopped_project"
+
+    detail = client.get(f"/api/v1/runs/{run['id']}").json()
+    denied = detail["tool_calls"]
+    assert len(denied) == 1
+    assert denied[0]["allowed"] is False
+    assert denied[0]["reason_code"] == "stopped_project"
+
+    proposals = client.get(
+        f"/api/v1/projects/{project['id']}/task-proposals"
+    ).json()["proposals"]
+    assert proposals == []
+
+    messages = client.get(
+        f"/api/v1/discussions/{discussion['id']}/messages"
+    ).json()["messages"]
+    assert [m["meta"].get("source") for m in messages] == [None]
+
+
+def test_stop_before_final_message_appends_nothing(
+    client: TestClient,
+    csrf_and_owner,
+    session_factory,
+    settings: Settings,
+    gateway: ScriptedGateway,
+    engine,
+):
+    csrf, _ = csrf_and_owner
+    _agent(client, csrf)
+    project = _create_project(client, csrf)
+    discussion = _create_discussion(client, csrf, project["id"])
+    gateway.queue = [{"content": "late reply"}]
+    gateway.after_call = _stopper(engine, project["id"])
+
+    _post_message(client, csrf, discussion["id"], "@alice ты здесь?")
+    _run_worker(session_factory, settings, gateway)
+
+    run = _only_run(client, discussion["id"])
+    assert run["status"] == "blocked"
+    assert run["error_code"] == "stopped_project"
+    messages = client.get(
+        f"/api/v1/discussions/{discussion['id']}/messages"
+    ).json()["messages"]
+    assert [m["meta"].get("source") for m in messages] == [None]
+
+
+def test_proposal_approve_creates_one_task_and_reject_sets_status(
+    client: TestClient, csrf_and_owner, session_factory
+):
+    csrf, owner_id = csrf_and_owner
+    project = _create_project(client, csrf)
+
+    with session_factory() as db:
+        proposals = [
+            TaskProposal(
+                id=uuid.uuid4(),
+                project_id=uuid.UUID(project["id"]),
+                title="Approve me",
+                description="body",
+                risk="low",
+                autonomy="a1",
+                formality="l1",
+                source_refs=[],
+                status="open",
+                created_at=utcnow(),
+            ),
+            TaskProposal(
+                id=uuid.uuid4(),
+                project_id=uuid.UUID(project["id"]),
+                title="Reject me",
+                description=None,
+                risk="low",
+                autonomy="a1",
+                formality="l1",
+                source_refs=[],
+                status="open",
+                created_at=utcnow(),
+            ),
+        ]
+        db.add_all(proposals)
+        db.commit()
+        approve_id, reject_id = proposals[0].id, proposals[1].id
+
+    approved = client.post(
+        f"/api/v1/task-proposals/{approve_id}/approve",
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert approved.status_code == 200, approved.text
+    body = approved.json()
+    assert body["proposal"]["status"] == "accepted"
+    assert body["proposal"]["created_task_id"] == body["task"]["id"]
+    assert body["proposal"]["decided_by"] == owner_id
+
+    tasks = client.get(f"/api/v1/projects/{project['id']}/tasks").json()
+    assert len(tasks["tasks"]) == 1
+    assert tasks["tasks"][0]["title"] == "Approve me"
+
+    repeated = client.post(
+        f"/api/v1/task-proposals/{approve_id}/approve",
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert repeated.status_code == 409
+    assert repeated.json()["reason_code"] == "invalid_state"
+
+    rejected = client.post(
+        f"/api/v1/task-proposals/{reject_id}/reject",
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["proposal"]["status"] == "rejected"
+    remaining = client.get(f"/api/v1/projects/{project['id']}/tasks").json()
+    assert len(remaining["tasks"]) == 1
+
+
+def test_manifest_truncates_low_priority_sources(
+    client: TestClient,
+    csrf_and_owner,
+    session_factory,
+    settings: Settings,
+    gateway: ScriptedGateway,
+):
+    csrf, _ = csrf_and_owner
+    _agent(client, csrf)
+    project = _create_project(client, csrf)
+    discussion = _create_discussion(client, csrf, project["id"])
+
+    doc = client.post(
+        f"/api/v1/projects/{project['id']}/documents",
+        json={
+            "key": "notes/design.md",
+            "title": "Design",
+            "content": "A long design document body " * 50,
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert doc.status_code == 201, doc.text
+
+    for index in range(4):
+        _post_message(client, csrf, discussion["id"], f"message {index}")
+    settings.colleague_context_token_limit = 30
+    gateway.queue = [{"content": "ok"}]
+
+    _post_message(
+        client, csrf, discussion["id"], "@alice посмотри doc:notes/design.md"
+    )
+    _run_worker(session_factory, settings, gateway)
+
+    run = _only_run(client, discussion["id"])
+    assert run["status"] == "completed"
+    manifest = client.get(f"/api/v1/runs/{run['id']}").json()["manifest"]
+    assert manifest["token_limit"] == 30
+    assert manifest["truncated"] is True
+    assert manifest["dropped_items"]
+
+    kinds = [item["kind"] for item in manifest["items"]]
+    assert kinds.count("colleague_persona") == 1
+    assert "discussion_message" in kinds
+    dropped_kinds = {item["kind"] for item in manifest["dropped_items"]}
+    assert "document" in dropped_kinds
+
+
+def _disable_config(engine, config_id: str):
+    def hook(_calls: int) -> None:
+        with engine.begin() as connection:
+            connection.execute(
+                text("UPDATE model_config SET is_enabled = false WHERE id = :id"),
+                {"id": uuid.UUID(config_id)},
+            )
+
+    return hook
+
+
+def _archive_owner_membership(engine, project_id: str, participant_id: str):
+    def hook(_calls: int) -> None:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "UPDATE membership SET archived_at = now() "
+                    "WHERE scope_kind = 'project' AND scope_id = :project "
+                    "AND participant_id = :participant"
+                ),
+                {"project": uuid.UUID(project_id), "participant": uuid.UUID(participant_id)},
+            )
+
+    return hook
+
+
+def test_snapshot_pins_config_and_blocks_when_it_is_disabled_mid_run(
+    client: TestClient,
+    csrf_and_owner,
+    session_factory,
+    settings: Settings,
+    gateway: ScriptedGateway,
+    engine,
+):
+    csrf, _ = csrf_and_owner
+    _, config, _ = _agent(client, csrf)
+    project = _create_project(client, csrf)
+    discussion = _create_discussion(client, csrf, project["id"])
+    gateway.queue = [
+        {"tool_calls": [_tool("list_tasks", {})]},
+        {"content": "never reached"},
+    ]
+    gateway.after_call = _disable_config(engine, config["id"])
+
+    _post_message(client, csrf, discussion["id"], "@alice посмотри")
+    _run_worker(session_factory, settings, gateway)
+
+    run = _only_run(client, discussion["id"])
+    assert run["status"] == "blocked"
+    assert run["error_code"] == "config_disabled"
+    assert run["config_hash"] is not None
+    assert run["snapshot_at"] is not None
+    assert run["requested_model_id"] == run["requested_model_id"]
+    assert len(gateway.calls) == 1
+
+
+def test_membership_revoked_mid_run_blocks_next_step(
+    client: TestClient,
+    csrf_and_owner,
+    session_factory,
+    settings: Settings,
+    gateway: ScriptedGateway,
+    engine,
+):
+    csrf, owner_id = csrf_and_owner
+    _agent(client, csrf)
+    project = _create_project(client, csrf)
+    discussion = _create_discussion(client, csrf, project["id"])
+    gateway.queue = [
+        {"tool_calls": [_tool("list_tasks", {})]},
+        {"content": "never reached"},
+    ]
+    gateway.after_call = _archive_owner_membership(
+        engine, project["id"], owner_id
+    )
+
+    _post_message(client, csrf, discussion["id"], "@alice посмотри")
+    _run_worker(session_factory, settings, gateway)
+
+    # Access was revoked, so the run must be read directly, not through the API.
+    with session_factory() as db:
+        run = db.execute(select(ColleagueRun)).scalar_one()
+        assert run.status == "blocked"
+        assert run.error_code == "membership_revoked"
+    assert len(gateway.calls) == 1
+
+
+def test_manifest_is_recorded_per_step_with_tool_output_digests(
+    client: TestClient,
+    csrf_and_owner,
+    session_factory,
+    settings: Settings,
+    gateway: ScriptedGateway,
+):
+    csrf, _ = csrf_and_owner
+    _agent(client, csrf)
+    project = _create_project(client, csrf)
+    discussion = _create_discussion(client, csrf, project["id"])
+    gateway.queue = [
+        {"tool_calls": [_tool("list_tasks", {})]},
+        {"content": "Готово."},
+    ]
+
+    _post_message(client, csrf, discussion["id"], "@alice посмотри")
+    _run_worker(session_factory, settings, gateway)
+
+    run = _only_run(client, discussion["id"])
+    detail = client.get(f"/api/v1/runs/{run['id']}").json()
+    assert [m["step"] for m in detail["manifests"]] == [1, 2]
+    second = detail["manifests"][1]
+    assert set(second["breakdown"]) == {
+        "system",
+        "schemas",
+        "history",
+        "tool_outputs",
+        "reserve",
+    }
+    assert second["tool_outputs"]
+    assert len(second["tool_outputs"][0]["sha256"]) == 64
+
+
+def test_context_overflow_on_a_later_step_blocks_before_provider(
+    client: TestClient,
+    csrf_and_owner,
+    session_factory,
+    settings: Settings,
+    gateway: ScriptedGateway,
+):
+    csrf, _ = csrf_and_owner
+    _agent(client, csrf)
+    project = _create_project(client, csrf)
+    discussion = _create_discussion(client, csrf, project["id"])
+    gateway.queue = [
+        {"tool_calls": [_tool("list_tasks", {})]},
+        {"content": "never reached"},
+    ]
+    settings.colleague_context_token_limit = 30
+
+    _post_message(client, csrf, discussion["id"], "@alice посмотри")
+    _run_worker(session_factory, settings, gateway)
+
+    run = _only_run(client, discussion["id"])
+    assert run["status"] == "blocked"
+    assert run["error_code"] == "context_overflow"
+    assert len(gateway.calls) == 1
+    detail = client.get(f"/api/v1/runs/{run['id']}").json()
+    assert detail["manifest"]["token_limit"] == 30
+
+
+def test_propose_task_rejects_invalid_source_ref(
+    client: TestClient,
+    csrf_and_owner,
+    session_factory,
+    settings: Settings,
+    gateway: ScriptedGateway,
+):
+    csrf, _ = csrf_and_owner
+    _agent(client, csrf)
+    project = _create_project(client, csrf)
+    discussion = _create_discussion(client, csrf, project["id"])
+    gateway.queue = [
+        {
+            "tool_calls": [
+                _tool(
+                    "propose_task",
+                    {"title": "Bad ref", "source_refs": ["document:missing"]},
+                )
+            ]
+        },
+        {"content": "Не смог сослаться."},
+    ]
+
+    _post_message(client, csrf, discussion["id"], "@alice предложи задачу")
+    _run_worker(session_factory, settings, gateway)
+
+    run = _only_run(client, discussion["id"])
+    assert run["status"] == "completed"
+    detail = client.get(f"/api/v1/runs/{run['id']}").json()
+    assert detail["tool_calls"][0]["allowed"] is False
+    assert detail["tool_calls"][0]["reason_code"] == "invalid_source_ref"
+    proposals = client.get(
+        f"/api/v1/projects/{project['id']}/task-proposals"
+    ).json()["proposals"]
+    assert proposals == []
+
+
+def test_explicit_override_that_differs_from_snapshot_is_rejected(
+    client: TestClient,
+    csrf_and_owner,
+    session_factory,
+    settings: Settings,
+    engine,
+):
+    csrf, _ = csrf_and_owner
+    _, config, colleague = _agent(client, csrf)
+    project = _create_project(client, csrf)
+    revision_id = colleague["revision"]["id"]
+    snapshot = {
+        "revision_id": revision_id,
+        "model_config_id": config["id"],
+        "provider_id": config["provider_id"],
+        "requested_model_id": config["model_id"],
+        "params": {"temperature": 0.7, "max_tokens": 64, "context_window": 8192},
+    }
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200,
+            json={
+                "model": config["model_id"],
+                "choices": [{"message": {"role": "assistant", "content": "x"}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+            },
+        )
+    )
+    with session_factory() as db:
+        with pytest.raises(DomainError) as excinfo:
+            gateway_service.complete(
+                db,
+                settings=settings,
+                actor_id=None,
+                colleague_id=uuid.UUID(colleague["id"]),
+                project_id=uuid.UUID(project["id"]),
+                purpose="chat",
+                messages=[{"role": "user", "content": "hi"}],
+                temperature=1.5,
+                transport=transport,
+                snapshot=snapshot,
+            )
+    assert excinfo.value.reason_code == "override_mismatch"
+
+
+def _count_rows(session_factory, table: str) -> int:
+    with session_factory() as db:
+        return db.execute(text(f"SELECT count(*) FROM {table}")).scalar_one()
+
+
+def _import_draft_batch(
+    client: TestClient,
+    csrf: str,
+    project_id: str,
+    documents: list[dict],
+    *,
+    import_batch: str = "tz-draft",
+):
+    return client.post(
+        f"/api/v1/projects/{project_id}/documents/import",
+        json={
+            "kind": "draft_tz",
+            "import_batch": import_batch,
+            "documents": documents,
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+
+
+def test_draft_import_is_idempotent_and_stores_dependencies(
+    client: TestClient,
+    settings: Settings,
+    tmp_path: pathlib.Path,
+    session_factory,
+):
+    csrf, _ = _bootstrap(client)
+    project = _create_project(client, csrf)
+
+    docs = tmp_path / "tz"
+    docs.mkdir()
+    (docs / "TZ-01.md").write_text("# ТЗ-01 Foundation", encoding="utf-8")
+    (docs / "TZ-02.md").write_text("# ТЗ-02 Project", encoding="utf-8")
+    settings.apptrek_docs_path = str(docs)
+
+    before = {
+        table: _count_rows(session_factory, table)
+        for table in ("task", "assignment", "approval", "submission")
+    }
+
+    documents = [
+        {
+            "key": "TZ-01",
+            "source_path": str(docs / "TZ-01.md"),
+            "dependency_keys": [],
+        },
+        {
+            "key": "TZ-02",
+            "source_path": str(docs / "TZ-02.md"),
+            "dependency_keys": ["TZ-01"],
+        },
+    ]
+    first = _import_draft_batch(client, csrf, project["id"], documents)
+    assert first.status_code == 200, first.text
+    body = first.json()
+    assert body["kind"] == "draft_tz"
+    assert body["import_batch"] == "tz-draft"
+    assert (body["created"], body["updated"], body["unchanged"]) == (2, 0, 0)
+    by_key = {item["key"]: item for item in body["documents"]}
+    assert by_key["TZ-01"]["sha256"] == hashlib.sha256(
+        (docs / "TZ-01.md").read_text(encoding="utf-8").encode("utf-8")
+    ).hexdigest()
+    assert by_key["TZ-02"]["dependency_keys"] == ["TZ-01"]
+
+    listed = client.get(
+        f"/api/v1/projects/{project['id']}/documents"
+    ).json()["documents"]
+    stored = {document["key"]: document for document in listed}
+    assert stored["TZ-02"]["kind"] == "draft_tz"
+    assert stored["TZ-02"]["import_batch"] == "tz-draft"
+    assert stored["TZ-02"]["dependency_keys"] == ["TZ-01"]
+    assert stored["TZ-02"]["sha256"] == by_key["TZ-02"]["sha256"]
+
+    second = _import_draft_batch(client, csrf, project["id"], documents)
+    assert second.status_code == 200, second.text
+    assert (second.json()["created"], second.json()["unchanged"]) == (0, 2)
+
+    (docs / "TZ-02.md").write_text("# ТЗ-02 Project v2", encoding="utf-8")
+    third = _import_draft_batch(client, csrf, project["id"], documents)
+    assert third.status_code == 200, third.text
+    assert (third.json()["created"], third.json()["updated"]) == (0, 1)
+    assert third.json()["unchanged"] == 1
+
+    revisions = client.get(
+        f"/api/v1/documents/{stored['TZ-02']['id']}/revisions"
+    ).json()["revisions"]
+    assert [revision["revision_number"] for revision in revisions] == [2, 1]
+
+    after = {
+        table: _count_rows(session_factory, table)
+        for table in ("task", "assignment", "approval", "submission")
+    }
+    assert after == before
+    assert _count_rows(session_factory, "document") == 2
+    assert _count_rows(session_factory, "document_revision") == 3
+
+
+def test_draft_import_rejects_bad_dependencies_paths_and_hashes(
+    client: TestClient,
+    settings: Settings,
+    tmp_path: pathlib.Path,
+    session_factory,
+):
+    csrf, _ = _bootstrap(client)
+    project = _create_project(client, csrf)
+
+    docs = tmp_path / "tz"
+    docs.mkdir()
+    (docs / "TZ-04.md").write_text("# ТЗ-04", encoding="utf-8")
+    (docs / "TZ-05.md").write_text("# ТЗ-05", encoding="utf-8")
+    outside = tmp_path / "outside.md"
+    outside.write_text("# Outside", encoding="utf-8")
+    settings.apptrek_docs_path = str(docs)
+
+    unknown = _import_draft_batch(
+        client,
+        csrf,
+        project["id"],
+        [
+            {
+                "key": "TZ-04",
+                "source_path": str(docs / "TZ-04.md"),
+                "dependency_keys": [],
+            },
+            {
+                "key": "TZ-05",
+                "source_path": str(docs / "TZ-05.md"),
+                "dependency_keys": ["TZ-99"],
+            },
+        ],
+    )
+    assert unknown.status_code == 422, unknown.text
+    assert unknown.json()["reason_code"] == "unknown_dependency"
+    assert client.get(
+        f"/api/v1/projects/{project['id']}/documents"
+    ).json()["documents"] == []
+
+    missing_batch_dependency = _import_draft_batch(
+        client,
+        csrf,
+        project["id"],
+        [
+            {
+                "key": "TZ-05",
+                "source_path": str(docs / "TZ-05.md"),
+                "dependency_keys": ["TZ-04"],
+            }
+        ],
+    )
+    assert missing_batch_dependency.status_code == 422
+    assert (
+        missing_batch_dependency.json()["reason_code"] == "unknown_dependency"
+    )
+
+    escape = _import_draft_batch(
+        client,
+        csrf,
+        project["id"],
+        [
+            {
+                "key": "TZ-04",
+                "source_path": str(outside),
+                "dependency_keys": [],
+            }
+        ],
+    )
+    assert escape.status_code == 422
+    assert escape.json()["reason_code"] == "invalid_source_path"
+
+    bad_hash = _import_draft_batch(
+        client,
+        csrf,
+        project["id"],
+        [
+            {
+                "key": "TZ-04",
+                "source_path": str(docs / "TZ-04.md"),
+                "dependency_keys": [],
+                "sha256": "0" * 64,
+            }
+        ],
+    )
+    assert bad_hash.status_code == 422
+    assert bad_hash.json()["reason_code"] == "sha256_mismatch"
+
+    assert _count_rows(session_factory, "document") == 0
+    assert _count_rows(session_factory, "task") == 0
+    assert _count_rows(session_factory, "assignment") == 0
+    assert _count_rows(session_factory, "approval") == 0
+
+
+@pytest.mark.parametrize("mode", ["reply", "disconnect", "quota", "missing", "budget", "revoked", "other", "delegated", "author", "partial", "restart"])
+def test_chat_plan(client, csrf_and_owner, session_factory, settings, gateway, monkeypatch, mode):
+    from app.models.collab import Message
+    from app.models.ai_profile import AIProfile
+    from app.models.participant import Participant
+    from app.models.gateway import ChatPlan
+    from app.services import plan_chat, chat_oauth, gateway as service
+    from app.services.auth import utcnow
+    from app.services.membership import upsert_membership
+    from app.services import chat_session
+    from urllib.parse import parse_qs, urlsplit
+
+    csrf, _ = csrf_and_owner
+    project = _create_project(client, csrf)
+    discussion = _create_discussion(client, csrf, project["id"])
+    pid = uuid.UUID(project["id"])
+    actor = uuid.uuid4()
+    with session_factory() as db:
+        db.add(Participant(id=actor, kind="ai", handle="codex", display_name="Codex"))
+        db.flush()
+        db.add(AIProfile(participant_id=actor, persona="Codex",
+                         model_config={"runtime": "external_codex"}))
+        upsert_membership(db, participant_id=actor, scope_kind="project", scope_id=pid,
+                          role="member", now=utcnow())
+        db.commit()
+
+    settings.chatgpt_local_origin = "http://127.0.0.1:5173"
+    path = f"/api/v1/projects/{pid}/chatgpt/"
+    headers = {"X-CSRF-Token": csrf, "Origin": settings.chatgpt_local_origin}
+    setup = {"participant_id": str(actor), "model_id": "test-model", "consent": True}
+    assert client.post(path+"authorize", json=setup, headers=headers).status_code == 403
+    settings.gateway_egress_proxy = "http://proxy.test:8080"
+    monkeypatch.setattr(chat_session, "_post", lambda packet: client.post(
+        chat_session.PATH, content=packet, headers={"Host": "api:8000"}))
+    assert client.post(chat_session.PATH, content=b"invalid", headers={"Host": "api:8000"}).status_code == 403
+    assert client.post(path+"authorize", json=setup, headers={**headers, "Origin":"https://else.invalid"}).status_code == 403
+    if mode == "missing":
+        monkeypatch.setattr(plan_chat, "parser", lambda: chat_oauth.deny("chatgpt_stream_unavailable", 503))
+        assert client.post(path+"authorize", json=setup, headers=headers).status_code == 503
+        return
+
+    monkeypatch.setattr(service, "_resolve_addresses", lambda *_: ["8.8.8.8"])
+    original_client = service._http_client
+    proxies = []
+    def routed(target, **kwargs):
+        proxies.append(kwargs["proxy_url"])
+        assert kwargs["proxy_url"] == settings.gateway_egress_proxy
+        if kwargs["transport"] is None:
+            kwargs["transport"] = httpx.MockTransport(lambda r: httpx.Response(500))
+        return original_client(target, **kwargs)
+    monkeypatch.setattr(service, "_http_client", routed)
+    monkeypatch.setattr(chat_oauth, "exchange", lambda *_: {"access_token": "fixture-only", "expires": 9999999999, "client_id": "test", "sub": "u"})
+    if mode == "delegated":
+        from app.models.auth import ApiToken
+        with session_factory() as db:
+            db.add(ApiToken(participant_id=uuid.UUID(csrf_and_owner[1]), lead_participant_id=actor,
+                            project_id=pid, name="existing", token_hash="a"*64))
+            db.commit()
+        denied = client.post(path+"authorize", json=setup, headers=headers)
+        assert denied.status_code == 409 and "codex_delegation_active" in denied.text
+        return
+    start = client.post(path+"authorize", json=setup, headers=headers)
+    assert start.status_code == 200, start.text
+    state = parse_qs(urlsplit(start.json()["url"]).query)["state"][0]
+    callback = {"state": state, "code": "fake"}
+    assert client.post(path+"callback", json={**callback, "state": "x"*32}, headers=headers).status_code == 409
+    response = client.post(path+"callback", json=callback, headers=headers)
+    assert response.json() == {"connected": True}, response.text
+    assert client.post(path+"callback", json=callback, headers=headers).status_code == 409
+    with session_factory() as db:
+        plan = db.scalar(select(ChatPlan))
+        assert chat_oauth.unseal(settings, plan.credentials) == {"client_id": "test", "sub": "u"}
+        assert not plan.pending
+        assert client.patch(f"/api/v1/model-providers/{plan.provider_id}",
+                            json={"name":"other"}, headers=headers).status_code == 403
+    calls = []
+    def handler(request):
+        calls.append(request)
+        assert request.headers["authorization"] == "Bearer fixture-only"
+        assert str(request.url) == chat_oauth.RESOURCE + "/responses"
+        payload = json.loads(request.content)
+        assert payload["stream"] and not payload["store"] and "tools" not in payload
+        assert "@codex привет" in payload["input"][0]["content"]
+        assert "later-message" not in payload["input"][0]["content"]
+        if mode == "quota":
+            return httpx.Response(429, text="subscription_sharing_usage_limit_exceeded")
+        events = [{"type": "response.output_text.delta", "delta": "Ответ"}]
+        if mode != "partial":
+            events.append({"type": "response.completed", "response": {
+                "status": "completed", "output": [{"type": "message", "role": "assistant",
+                "content": [{"type": "output_text", "text": "Ответ"}]}]}})
+        stream = "".join("data: " + json.dumps(event) + "\n\n" for event in events)
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=stream)
+    gateway.handler = handler
+    if mode == "other":
+        another = _create_project(client, csrf, "other")
+        other = _create_discussion(client, csrf, another["id"])
+        _post_message(client, csrf, other["id"], "@codex привет")
+        assert client.get(f"/api/v1/discussions/{other['id']}/runs").json()["runs"] == []
+        return
+    if mode == "author":
+        from app.models.collab import Discussion, Message
+        from app.models.gateway import Colleague
+        with session_factory() as db:
+            thread = db.get(Discussion, uuid.UUID(discussion["id"]))
+            message = Message(id=uuid.uuid4(), author_participant_id=actor, body="@codex ping")
+            assert db.scalar(select(Colleague).where(Colleague.participant_id == actor))
+            assert not colleague_runtime.schedule_mentions(db, discussion=thread, message=message, interactive=True)
+            message.author_participant_id = uuid.UUID(csrf_and_owner[1])
+            assert not colleague_runtime.schedule_mentions(db, discussion=thread, message=message)
+        return
+    if mode == "budget":
+        from app.models.gateway import ModelBudget
+        with session_factory() as db:
+            db.add(ModelBudget(scope="project", scope_id=pid, limit_amount=0))
+            db.commit()
+    if mode == "revoked":
+        def revoke(request):
+            result = handler(request)
+            assert client.post(path+"disconnect", headers=headers).status_code == 200
+            return result
+        gateway.handler = revoke
+    _post_message(client, csrf, discussion["id"], "@codex привет")
+    _post_message(client, csrf, discussion["id"], "later-message")
+    if mode == "restart":
+        client.app.state.chat_sessions = chat_session.Sessions()
+        assert not client.post(path+"status", headers=headers).json()["connected"]
+    if mode == "disconnect":
+        assert client.post(path+"disconnect", headers=headers).json() == {"connected": False}
+    _run_worker(session_factory, settings, gateway)
+    run = _only_run(client, discussion["id"])
+    assert run["status"] == ("completed" if mode == "reply" else "blocked"), run["error_code"]
+    assert len(calls) == int(mode not in ("disconnect", "budget", "restart"))
+    assert len(proxies) == 1 + len(calls)
+    if mode == "quota":
+        assert run["error_code"] == "chatgpt_quota"
+    if mode == "partial":
+        assert run["error_code"] == "chatgpt_incomplete"
+    with session_factory() as db:
+        replies = db.scalars(select(Message.body).where(Message.author_participant_id == actor)).all()
+        assert replies == (["Ответ"] if mode == "reply" else [])

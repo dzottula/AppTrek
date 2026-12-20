@@ -1,0 +1,16 @@
+{
+  "enabled": false,
+  "origin": "https://apptrek.invalid",
+  "state_dir": "/var/lib/apptrek-coder",
+  "project": "00000000-0000-0000-0000-000000000000",
+  "assignment": "00000000-0000-0000-0000-000000000000",
+  "participant": null,
+  "spec": null,
+  "version": null,
+  "fingerprint": null,
+  "base_sha": null,
+  "repo": "synthetic",
+  "profile": "test-synthetic-mock",
+  "bin": "/opt/apptrek-bridge/bin",
+  "gateway_budget_confirmed": false
+}

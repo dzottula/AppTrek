@@ -1,0 +1,609 @@
+"""Pydantic request/response schemas for identity and auth endpoints."""
+
+import uuid
+from typing import Annotated, Literal
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
+
+HANDLE_PATTERN = r"^[a-z0-9_.-]{3,32}$"
+SLUG_PATTERN = r"^[a-z0-9][a-z0-9-]{1,63}$"
+
+Handle = Annotated[
+    str, StringConstraints(pattern=HANDLE_PATTERN, min_length=3, max_length=32)
+]
+DisplayName = Annotated[str, Field(min_length=1, max_length=200)]
+Password = Annotated[str, Field(min_length=8, max_length=256)]
+Email = Annotated[str, Field(min_length=3, max_length=320)]
+
+
+class BootstrapRequest(BaseModel):
+    handle: Handle | None = None
+    display_name: DisplayName
+    email: Email
+    password: Password
+
+
+class LoginRequest(BaseModel):
+    email: Email
+    password: str
+
+
+class LoginTotpRequest(BaseModel):
+    challenge_id: uuid.UUID
+    code: Annotated[str, Field(min_length=1, max_length=64)]
+
+
+class TotpVerifyRequest(BaseModel):
+    code: Annotated[str, Field(min_length=1, max_length=64)]
+
+
+class TotpDisableRequest(BaseModel):
+    password: str
+
+
+class ParticipantCreateRequest(BaseModel):
+    handle: Handle | None = None
+    display_name: DisplayName
+    email: Email
+    password: Password
+
+
+class ParticipantPatchRequest(BaseModel):
+    display_name: DisplayName | None = None
+    archived: bool | None = None
+
+
+FunctionName = Literal["manager", "architect", "coder", "reviewer"]
+Team = dict[FunctionName, uuid.UUID | None]
+
+
+class ProjectFunctionsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected: dict[uuid.UUID, list[FunctionName]]
+    functions: dict[uuid.UUID, list[FunctionName]]
+
+
+class MembershipUpsertRequest(BaseModel):
+    initial_function: FunctionName | None = None
+    require_new: bool = False
+    expected_role: str | None = None
+    expected_functions: list[FunctionName] | None = None
+    participant_id: uuid.UUID
+    role: Annotated[str, Field(min_length=1, max_length=16)]
+
+
+class ProjectOwnerTransferRequest(BaseModel):
+    participant_id: uuid.UUID
+
+
+class TokenCreateRequest(BaseModel):
+    name: Annotated[str, Field(min_length=1, max_length=120)]
+    scopes: list[str] = Field(default_factory=list)
+    expires_in_days: int | None = Field(default=None, ge=1, le=3650)
+
+
+class ProjectTokenCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: Annotated[str, Field(min_length=1, max_length=120)]
+    scopes: list[str] = Field(min_length=1)
+    assignment_id: uuid.UUID | None = None
+    repository_fingerprint: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")] | None = None
+    document_revision_ids: list[uuid.UUID] = Field(default_factory=list, max_length=16)
+    expires_in_days: int = Field(default=30, ge=1, le=30)
+
+
+class LeadCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    project_id: uuid.UUID
+    action: Literal["create", "plan", "start"]
+    title: str | None = Field(default=None, min_length=1, max_length=300)
+    description: str | None = Field(default=None, max_length=20000)
+    task_id: uuid.UUID | None = None
+    version: int | None = Field(default=None, ge=1, strict=True)
+    assignee_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def fields_for_action(self):
+        if self.action == "create":
+            if not self.title or self.version or self.task_id or self.assignee_id:
+                raise ValueError("create requires only title and optional description")
+        elif (not self.task_id or not self.version or self.title or self.description is not None
+              or (self.action == "start") != (self.assignee_id is not None)):
+            raise ValueError("expected task_id, version and for start only assignee_id")
+        return self
+
+
+class HarnessClaimRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=1)
+
+
+class HarnessPreflightRequest(HarnessClaimRequest):
+    spec_revision_id: uuid.UUID
+    manifest_sha256: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
+
+
+class HarnessCriterionReport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: Annotated[str, Field(min_length=1, max_length=64)]
+    status: Literal["passed", "failed", "not_run"] = "passed"
+
+
+class HarnessEvidenceReport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Annotated[str, Field(min_length=1, max_length=64)] = "harness"
+    uri_or_text: Annotated[str, Field(min_length=1)]
+    criterion: Annotated[str, Field(min_length=1, max_length=200)] | None = None
+    hash: str | None = Field(default=None, max_length=128)
+    status: Literal["passed", "failed", "not_run"] = "passed"
+
+
+class HarnessSubmissionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=1)
+    branch: Annotated[str, Field(min_length=1, max_length=255)]
+    head_sha: Annotated[
+        str, StringConstraints(pattern=r"^[0-9a-fA-F]{7,64}$")
+    ]
+    summary: Annotated[str, Field(min_length=1, max_length=20000)] | None = None
+    criteria: list[HarnessCriterionReport] = Field(default_factory=list)
+    evidence: list[HarnessEvidenceReport] = Field(default_factory=list)
+
+
+class HarnessBlockerRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=1)
+    reason: Annotated[str, Field(min_length=1, max_length=20000)]
+    needs_human: bool = True
+    links: list[str] = Field(default_factory=list, max_length=50)
+
+
+class HarnessReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=1)
+
+
+class BlockerResolveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    comment: Annotated[str, Field(min_length=1, max_length=20000)] | None = None
+
+
+class InvitationCreateRequest(BaseModel):
+    email: Email
+    project_id: uuid.UUID | None = None
+    role: Annotated[str, Field(min_length=1, max_length=16)]
+
+
+class InvitationAcceptRequest(BaseModel):
+    email: Email
+    handle: Handle | None = None
+    display_name: DisplayName | None = None
+    password: Password
+    token: Annotated[str, Field(min_length=1, max_length=256)] | None = None
+
+
+class InvitationAcceptTotpRequest(BaseModel):
+    challenge_id: uuid.UUID
+    code: Annotated[str, Field(min_length=1, max_length=64)]
+    token: Annotated[str, Field(min_length=1, max_length=256)] | None = None
+
+
+RiskLevel = Literal["low", "medium", "high", "critical"]
+AutonomyLevel = Literal["a0", "a1", "a2", "a3"]
+FormalityLevel = Literal["l0", "l1", "l2"]
+TaskCommand = Literal[
+    "plan",
+    "start",
+    "submit_review",
+    "approve",
+    "request_changes",
+    "reopen",
+    "archive",
+]
+ReviewVerdict = Literal["approve", "request_changes", "reject"]
+
+
+class ProjectCreateRequest(BaseModel):
+    slug: Annotated[
+        str,
+        StringConstraints(pattern=SLUG_PATTERN, min_length=2, max_length=64),
+    ]
+    name: Annotated[str, Field(min_length=1, max_length=200)]
+    description: str | None = Field(default=None, max_length=4000)
+
+
+class ProjectArchiveRequest(BaseModel):
+    expected_version: int = Field(ge=1)
+
+
+class TaskCreateRequest(BaseModel):
+    complexity: int = Field(default=1, ge=1, le=3)
+    priority: Literal["low", "normal", "high", "blocker"] = "normal"
+    acceptance_criteria: str | None = Field(default=None, max_length=20000)
+    team: Team | None = None
+    title: Annotated[str, Field(min_length=1, max_length=300)]
+    description: str | None = Field(default=None, max_length=20000)
+    risk: RiskLevel = "low"
+    autonomy: AutonomyLevel = "a1"
+    formality: FormalityLevel = "l1"
+
+
+class TaskPatchRequest(BaseModel):
+    team: Team | None = None
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(ge=1)
+    title: Annotated[str, Field(min_length=1, max_length=300)] | None = None
+    description: str | None = Field(default=None, max_length=20000)
+
+
+class TaskProfileRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(ge=1)
+    risk: RiskLevel | None = None
+    autonomy: AutonomyLevel | None = None
+    formality: FormalityLevel | None = None
+    reason: str | None = Field(default=None, max_length=255)
+
+
+class TaskCommandRequest(BaseModel):
+    command: TaskCommand
+    expected_version: int = Field(ge=1)
+    assignee_participant_id: uuid.UUID | None = None
+    reason: str | None = Field(default=None, max_length=255)
+
+
+CriterionKey = Annotated[str, Field(min_length=1, max_length=64)]
+
+
+class CriterionSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: CriterionKey
+    title: Annotated[str, Field(min_length=1, max_length=200)]
+    required: bool = True
+    evidence_kind: Annotated[str, Field(min_length=1, max_length=64)] = "manual"
+
+
+class SpecRevisionCreateRequest(BaseModel):
+    body: Annotated[str, Field(min_length=1)]
+    expected_version: int = Field(ge=1)
+    criteria: list[CriterionSpec] | None = None
+
+
+class SubmissionCreateRequest(BaseModel):
+    summary: Annotated[str, Field(min_length=1)]
+    payload: dict = Field(default_factory=dict)
+    on_behalf_of: uuid.UUID | None = None
+    spec_revision_id: uuid.UUID | None = None
+
+
+class ReviewCreateRequest(BaseModel):
+    submission_id: uuid.UUID
+    verdict: ReviewVerdict
+    comment: str | None = Field(default=None, max_length=20000)
+
+
+class ReviewResolveRequest(BaseModel):
+    comment: Annotated[str, Field(min_length=1, max_length=20000)]
+
+
+class ApprovalCreateRequest(BaseModel):
+    kind: Literal["risk", "review", "merge"]
+    decision: Literal["approve", "reject"]
+    comment: str | None = Field(default=None, max_length=20000)
+
+
+class EvidenceCreateRequest(BaseModel):
+    kind: Annotated[str, Field(min_length=1, max_length=64)]
+    uri_or_text: Annotated[str, Field(min_length=1)]
+    hash: str | None = Field(default=None, max_length=128)
+    submission_id: uuid.UUID | None = None
+    criterion: Annotated[str, Field(min_length=1, max_length=200)] | None = None
+    status: Literal["passed", "failed", "not_run"] = "not_run"
+    source_kind: Annotated[str, Field(min_length=1, max_length=32)] = "manual"
+    source_ref: str | None = Field(default=None, max_length=1024)
+
+
+class EvidenceResolveRequest(BaseModel):
+    status: Literal["passed", "failed", "not_run"]
+    reason: Annotated[str, Field(min_length=1, max_length=2000)]
+
+
+# --- Collaboration (ТЗ-02 C1) --------------------------------------------
+ProposalDecision = Literal["accept", "reject"]
+StopScope = Literal["installation", "project", "participant"]
+
+
+class DiscussionCreateRequest(BaseModel):
+    title: Annotated[str, Field(min_length=1, max_length=300)]
+    task_id: uuid.UUID | None = None
+
+
+class DiscussionPatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(ge=1)
+    title: Annotated[str, Field(min_length=1, max_length=300)] | None = None
+    archived: bool | None = None
+
+
+class DiscussionArchiveRequest(BaseModel):
+    expected_version: int = Field(ge=1)
+
+
+class MessageCreateRequest(BaseModel):
+    expected_version: int = Field(ge=1)
+    body: Annotated[str, Field(min_length=1)]
+
+
+class MessagePatchRequest(BaseModel):
+    expected_revision: int = Field(ge=1)
+    body: Annotated[str, Field(min_length=1)]
+
+
+class MessageModerateRequest(BaseModel):
+    reason: Annotated[str, Field(min_length=1, max_length=2000)]
+    hidden: bool = True
+
+
+class ProposalCreateRequest(BaseModel):
+    title: Annotated[str, Field(min_length=1, max_length=300)]
+    body: Annotated[str, Field(min_length=1)]
+    message_id: uuid.UUID | None = None
+
+
+class DecisionCreateRequest(BaseModel):
+    decision: ProposalDecision
+    rationale: Annotated[str, Field(min_length=1, max_length=20000)]
+
+
+class VoteCreateRequest(BaseModel):
+    weight: int = Field(default=1, ge=1)
+
+
+class StopRequest(BaseModel):
+    scope: StopScope
+    id: uuid.UUID | None = None
+    reason: Annotated[str, Field(min_length=1, max_length=2000)]
+
+
+class ResumeRequest(BaseModel):
+    scope: StopScope
+    id: uuid.UUID | None = None
+
+
+# --- Model Gateway (ТЗ-03 stage 1) --------------------------------------
+ProviderKind = Literal["openai_compatible"]
+ColleagueRole = Literal["system_secretary", "developer", "reviewer"]
+RunPurpose = Literal["chat", "proposal", "summary", "review"]
+
+
+class PlanSetup(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    participant_id: uuid.UUID
+    model_id: str = Field(pattern=r"^[a-zA-Z0-9._-]{1,128}$")
+    consent: Literal[True]
+
+
+class PlanCallback(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    state: str = Field(min_length=16, max_length=256, pattern=r"^[a-zA-Z0-9_-]+$")
+    code: str | None = Field(default=None, max_length=4096, repr=False)
+    client_id: str | None = Field(default=None, max_length=256)
+    error: str | None = Field(default=None, max_length=128)
+
+
+class ModelProviderCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: Annotated[str, Field(min_length=1, max_length=200)]
+    kind: ProviderKind = "openai_compatible"
+    base_url: Annotated[str, Field(min_length=1, max_length=500)]
+    api_key: Annotated[str | None, Field(default=None, max_length=4096)] = None
+    timeout_seconds: int = Field(default=30, ge=1, le=600)
+    max_output_tokens: int = Field(default=1024, ge=1, le=200000)
+    allow_unknown_cost: bool = False
+    unknown_cost_reserve: float = Field(default=0, ge=0)
+
+
+class ModelProviderPatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: Annotated[str, Field(min_length=1, max_length=200)] | None = None
+    base_url: Annotated[str, Field(min_length=1, max_length=500)] | None = None
+    api_key: Annotated[str | None, Field(default=None, max_length=4096)] = None
+    timeout_seconds: int | None = Field(default=None, ge=1, le=600)
+    max_output_tokens: int | None = Field(default=None, ge=1, le=200000)
+    is_enabled: bool | None = None
+    allow_unknown_cost: bool | None = None
+    unknown_cost_reserve: float | None = Field(default=None, ge=0)
+
+
+class ModelProviderTestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model_id: Annotated[str, Field(min_length=1, max_length=255)] | None = None
+
+
+class ModelConfigCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider_id: uuid.UUID
+    model_id: Annotated[str, Field(min_length=1, max_length=255)]
+    display_name: Annotated[str, Field(min_length=1, max_length=200)]
+    capabilities: dict = Field(default_factory=dict)
+    context_window: int = Field(default=8192, ge=1, le=2000000)
+    is_default: bool = False
+    cost_input_per_1k: float | None = Field(default=None, ge=0)
+    cost_output_per_1k: float | None = Field(default=None, ge=0)
+    currency: Annotated[str, Field(min_length=3, max_length=3)] = "USD"
+
+
+class ModelConfigPatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: Annotated[str, Field(min_length=1, max_length=200)] | None = None
+    capabilities: dict | None = None
+    context_window: int | None = Field(default=None, ge=1, le=2000000)
+    is_default: bool | None = None
+    is_enabled: bool | None = None
+    cost_input_per_1k: float | None = Field(default=None, ge=0)
+    cost_output_per_1k: float | None = Field(default=None, ge=0)
+    currency: Annotated[str, Field(min_length=3, max_length=3)] | None = None
+
+
+class ColleagueCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: Annotated[str, Field(min_length=1, max_length=200)]
+    handle: Handle
+    role: ColleagueRole
+    portrait_path: Annotated[str | None, Field(default=None, max_length=500)] = None
+    persona_text: Annotated[str, Field(min_length=1)]
+    model_config_id: uuid.UUID
+    temperature: float = Field(default=0.7, ge=0, le=2)
+    max_tokens: int = Field(default=1024, ge=1, le=200000)
+
+
+class ColleagueRevisionCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    persona_text: Annotated[str, Field(min_length=1)]
+    model_config_id: uuid.UUID
+    temperature: float = Field(default=0.7, ge=0, le=2)
+    max_tokens: int = Field(default=1024, ge=1, le=200000)
+
+
+class CompleteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    purpose: RunPurpose = "chat"
+    messages: Annotated[list[dict], Field(min_length=1)]
+    project_id: uuid.UUID | None = None
+    model_config_id: uuid.UUID | None = None
+    temperature: float | None = Field(default=None, ge=0, le=2)
+    max_tokens: int | None = Field(default=None, ge=1, le=200000)
+
+
+class BudgetUpsertRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    limit_amount: float = Field(ge=0)
+    currency: Annotated[str, Field(min_length=3, max_length=3)] = "USD"
+
+
+# --- Documents & colleague runtime (ТЗ-03 stage 2) ---------------------
+class DocumentImportItem(BaseModel):
+    """One draft document inside an explicit import batch.
+
+    ``source_path`` must point at a Markdown file inside the configured import
+    roots; ``sha256`` is optional and, when supplied, must match the file bytes.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: Annotated[str, Field(min_length=1, max_length=255)]
+    title: Annotated[str | None, Field(default=None, max_length=500)] = None
+    dependency_keys: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=255)]],
+        Field(default_factory=list, max_length=500),
+    ]
+    source_path: Annotated[str, Field(min_length=1, max_length=1000)]
+    sha256: Annotated[
+        str | None,
+        StringConstraints(pattern=r"^[0-9a-fA-F]{64}$"),
+    ] = None
+
+
+class DocumentImportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source: Annotated[str | None, Field(default=None, max_length=200)] = None
+    kind: Literal["repository", "draft_tz"] = "repository"
+    import_batch: Annotated[
+        str | None, Field(default=None, max_length=200)
+    ] = None
+    # When present, an explicit batch replaces the directory scan. Existing
+    # clients sending only ``source`` keep the previous repository import.
+    documents: Annotated[
+        list[DocumentImportItem],
+        Field(default_factory=list, max_length=500),
+    ]
+
+
+class DocumentUploadRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: Annotated[str, Field(min_length=1, max_length=255)]
+    title: Annotated[str, Field(min_length=1, max_length=500)]
+    content: str
+
+
+# --- Verified GitHub adapter (ТЗ-03 stage 3) ---------------------------
+
+
+class RepositoryUpsertRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    owner: Annotated[str, Field(min_length=1, max_length=255)]
+    name: Annotated[str, Field(min_length=1, max_length=255)]
+    base_branch: Annotated[str, Field(min_length=1, max_length=255)] = "main"
+    # None leaves the stored token untouched, "" clears it, any other value is
+    # encrypted and replaces it.
+    token: Annotated[str | None, Field(max_length=2048)] = None
+    api_base_url: Annotated[str | None, Field(max_length=500)] = None
+    is_enabled: bool = True
+
+
+class GitVerifyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sha: Annotated[str | None, Field(default=None, max_length=64)] = None
+    branch: Annotated[str | None, Field(default=None, max_length=255)] = None
+    base_branch: Annotated[str | None, Field(default=None, max_length=255)] = (
+        None
+    )
+
+
+class PublicationCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    merged_sha: Annotated[str, Field(min_length=1, max_length=64)]
+    branch: Annotated[str | None, Field(default=None, max_length=255)] = None
+    manual: bool = False
+    # When true, an as-yet-unobserved merge is stored as a pending publication
+    # and the worker reconciles it; default false keeps the strict 409 path.
+    await_merge: bool = False
+    reason: Annotated[str | None, Field(default=None, max_length=2000)] = None
+    # Optional pull request whose head must match the reviewed commit.
+    pr_number: Annotated[int | None, Field(default=None, ge=1)] = None
+
+    @model_validator(mode="after")
+    def _manual_requires_reason(self) -> "PublicationCreateRequest":
+        if self.manual and (self.reason is None or len(self.reason.strip()) < 10):
+            raise ValueError(
+                "manual publication requires a reason of at least 10 characters"
+            )
+        return self
+
+
+class PublicationRecheckRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: Annotated[str, Field(min_length=10, max_length=2000)]

@@ -1,0 +1,34 @@
+Arhive/
+/Archive/local/
+.next/
+node_modules/
+dist/
+frontend/.tmp/
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+
+# Секреты и токены доступа — не попадают в историю ни в каком виде
+ghtoken.txt
+*.pat
+*.token
+*.log
+.DS_Store
+Thumbs.db
+.hermes/
+/.codex/config.toml
+
+# local run artifacts
+.uvicorn-shots.*
+.seed_shots.py

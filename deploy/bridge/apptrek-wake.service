@@ -1,0 +1,25 @@
+[Unit]
+Description=AppTrek project wake notifications
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=apptrek-wake
+Group=apptrek-wake
+EnvironmentFile=/etc/apptrek-bridge/coordination.env
+ExecStart=/usr/bin/python3 -I /opt/apptrek-bridge/colleague_bridge.py wake /etc/apptrek-bridge/coordination.json --watch
+StateDirectory=apptrek-wake
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

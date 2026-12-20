@@ -1,0 +1,1193 @@
+import type {
+  Approval,
+  ApprovalCreateRequest,
+  BootstrapRequest,
+  BudgetUpsertRequest,
+  Colleague,
+  ColleagueCreateRequest,
+  ColleagueRevision,
+  ColleagueRevisionCreateRequest,
+  ColleagueRun,
+  ColleagueRunDetail,
+  CompleteRequest,
+  CompleteResult,
+  Decision,
+  Discussion,
+  DiscussionCreateRequest,
+  DiscussionPatchRequest,
+  DocumentImportRequest,
+  DocumentImportResult,
+  DocumentRevisionSummary,
+  DocumentUploadRequest,
+  DocumentUploadResult,
+  Evidence,
+  EvidenceCreateRequest,
+  GitVerifyResult,
+  SubmissionComparison,
+  Invitation,
+  InvitationAcceptRequest,
+  InvitationAcceptResult,
+  InvitationAcceptSuccess,
+  InvitationAcceptTotpRequest,
+  InvitationCreateRequest,
+  Job,
+  LoginRequest,
+  LoginResult,
+  LoginSuccess,
+  LoginTotpRequest,
+  MeResponse,
+  Message,
+  MessageCreateRequest,
+  MessagePatchRequest,
+  MessageRevision,
+  ModelBudget,
+  ModelConfig,
+  ModelConfigCreateRequest,
+  ModelProvider,
+  ModelProviderCreateRequest,
+  ModelProviderTestResult,
+  ModelRun,
+  ModelRunsPage,
+  Participant,
+  PolicyDecision,
+  Project,
+  ProjectCreateRequest,
+  ProjectMember,
+  ProjectDocument,
+  ProjectToken,
+  ProjectTokenCreateRequest,
+  ProjectTokenCreated,
+  ProjectTokenList,
+  TokenOptions,
+  Proposal,
+  Publication,
+  PublicationCreateRequest,
+  PublicationRecheckRequest,
+  PublicationRecheckResult,
+  PublicationResult,
+  RepositoryBinding,
+  RepositoryTestResult,
+  RepositoryUpsertRequest,
+  ProposalCreateRequest,
+  ProposalDecisionRequest,
+  ResumeRequest,
+  Review,
+  ReviewCreateRequest,
+  SpecRevision,
+  SpecRevisionCreateRequest,
+  StopRequest,
+  StopState,
+  Submission,
+  SubmissionCreateRequest,
+  Task,
+  TaskCommandRequest,
+  TaskCreateRequest,
+  TaskEvent,
+  TaskProposal,
+  TaskProposalDecisionResult,
+  TaskProposalStatus,
+  TotpDisableResponse,
+  TotpEnableResponse,
+  TotpVerifyResponse,
+  VoteList,
+  VoteResult,
+} from './types';
+
+export interface HealthResponse {
+  status: string;
+}
+
+export interface ReadyResponse {
+  status: string;
+  database: string;
+}
+
+export interface VersionResponse {
+  name: string;
+  version: string;
+  environment: string;
+}
+
+export interface SystemApiClient {
+  getHealth: () => Promise<HealthResponse>;
+  getReady: () => Promise<ReadyResponse>;
+  getVersion: () => Promise<VersionResponse>;
+}
+
+export interface AppTrekApiClient extends SystemApiClient {
+  bootstrap: (body: BootstrapRequest, setupToken?: string) => Promise<Participant>;
+  login: (body: LoginRequest) => Promise<LoginResult>;
+  loginTotp: (body: LoginTotpRequest) => Promise<LoginSuccess>;
+  logout: () => Promise<void>;
+  getMe: () => Promise<MeResponse>;
+
+  listProjects: () => Promise<Project[]>;
+  getProject: (projectId: string) => Promise<Project>;
+  createProject: (body: ProjectCreateRequest) => Promise<Project>;
+  archiveProject: (
+    projectId: string,
+    body: { expected_version: number },
+  ) => Promise<Project>;
+
+  getProjectBudget: (projectId: string) => Promise<ModelBudget | null>;
+  putProjectBudget: (
+    projectId: string,
+    body: BudgetUpsertRequest,
+  ) => Promise<ModelBudget>;
+
+  listTasks: (projectId: string) => Promise<Task[]>;
+  changeTeam: (task: Task, team: NonNullable<Task['team']>) => Promise<Task>;
+  createTask: (projectId: string, body: TaskCreateRequest) => Promise<Task>;
+  getTask: (taskId: string) => Promise<Task>;
+  runTaskCommand: (taskId: string, body: TaskCommandRequest) => Promise<Task>;
+  createSpecRevision: (
+    taskId: string,
+    body: SpecRevisionCreateRequest,
+  ) => Promise<SpecRevision>;
+  listSpecRevisions: (taskId: string) => Promise<SpecRevision[]>;
+  listTaskEvents: (taskId: string) => Promise<TaskEvent[]>;
+  getPolicyDecision: (taskId: string, action: string) => Promise<PolicyDecision>;
+
+  createSubmission: (
+    taskId: string,
+    body: SubmissionCreateRequest,
+  ) => Promise<Submission>;
+  listTaskSubmissions: (taskId: string) => Promise<Submission[]>;
+  createReview: (taskId: string, body: ReviewCreateRequest) => Promise<Review>;
+  createApproval: (
+    taskId: string,
+    body: ApprovalCreateRequest,
+  ) => Promise<Approval>;
+  verifyCiEvidence: (taskId: string, submissionId: string, key: string) => Promise<Evidence>;
+  createEvidence: (
+    taskId: string,
+    body: EvidenceCreateRequest,
+  ) => Promise<Evidence>;
+
+  listDiscussions: (projectId: string) => Promise<Discussion[]>;
+  createDiscussion: (
+    projectId: string,
+    body: DiscussionCreateRequest,
+  ) => Promise<Discussion>;
+  getDiscussion: (discussionId: string) => Promise<Discussion>;
+  patchDiscussion: (
+    discussionId: string,
+    body: DiscussionPatchRequest,
+  ) => Promise<Discussion>;
+  listMessages: (discussionId: string) => Promise<Message[]>;
+  createMessage: (
+    discussionId: string,
+    body: MessageCreateRequest,
+  ) => Promise<Message>;
+  editMessage: (messageId: string, body: MessagePatchRequest) => Promise<Message>;
+  listMessageRevisions: (messageId: string) => Promise<MessageRevision[]>;
+  listProposals: (discussionId: string) => Promise<Proposal[]>;
+  createProposal: (
+    discussionId: string,
+    body: ProposalCreateRequest,
+  ) => Promise<Proposal>;
+  decideProposal: (
+    proposalId: string,
+    body: ProposalDecisionRequest,
+  ) => Promise<Decision>;
+
+  listDocuments: (projectId: string) => Promise<ProjectDocument[]>;
+  uploadDocument: (
+    projectId: string,
+    body: DocumentUploadRequest,
+  ) => Promise<DocumentUploadResult>;
+  importDocuments: (
+    projectId: string,
+    body?: DocumentImportRequest,
+  ) => Promise<DocumentImportResult>;
+  getDocument: (documentId: string) => Promise<ProjectDocument>;
+  listDocumentRevisions: (
+    documentId: string,
+  ) => Promise<DocumentRevisionSummary[]>;
+
+  listDiscussionRuns: (discussionId: string) => Promise<ColleagueRun[]>;
+  getRun: (runId: string) => Promise<ColleagueRunDetail>;
+  listTaskProposals: (
+    projectId: string,
+    status?: TaskProposalStatus,
+  ) => Promise<TaskProposal[]>;
+  approveTaskProposal: (
+    proposalId: string,
+  ) => Promise<TaskProposalDecisionResult>;
+  rejectTaskProposal: (
+    proposalId: string,
+  ) => Promise<TaskProposalDecisionResult>;
+
+  listVotes: (taskId: string) => Promise<VoteList>;
+  castVote: (taskId: string, weight?: number) => Promise<VoteResult>;
+  removeVote: (taskId: string) => Promise<void>;
+
+  listParticipants: () => Promise<Participant[]>;
+  listProjectMembers: (projectId: string) => Promise<ProjectMember[]>;
+  setFunctions: (projectId: string, members: ProjectMember[], updated: ProjectMember[]) => Promise<ProjectMember[]>;
+  addProjectMember: (
+    projectId: string,
+    participantId: string,
+    role: string,
+    options?: {require_new?: boolean; initial_function?: import('./types').FunctionName; expected_functions?: ProjectMember['functions']; expected_role?: string},
+  ) => Promise<ProjectMember>;
+  removeProjectMember: (
+    projectId: string,
+    participantId: string,
+  ) => Promise<void>;
+  createInvitation: (body: InvitationCreateRequest) => Promise<Invitation>;
+  acceptInvitation: (
+    invitationId: string,
+    body: InvitationAcceptRequest,
+  ) => Promise<InvitationAcceptResult>;
+  acceptInvitationTotp: (
+    invitationId: string,
+    body: InvitationAcceptTotpRequest,
+  ) => Promise<InvitationAcceptSuccess>;
+
+  listModelProviders: () => Promise<ModelProvider[]>;
+  createModelProvider: (
+    body: ModelProviderCreateRequest,
+  ) => Promise<ModelProvider>;
+  patchModelProvider: (
+    providerId: string,
+    body: Partial<ModelProviderCreateRequest> & { is_enabled?: boolean },
+  ) => Promise<ModelProvider>;
+  deleteModelProvider: (providerId: string) => Promise<void>;
+  testModelProvider: (
+    providerId: string,
+    modelId?: string,
+  ) => Promise<ModelProviderTestResult>;
+
+  listModelConfigs: () => Promise<ModelConfig[]>;
+  createModelConfig: (
+    body: ModelConfigCreateRequest,
+  ) => Promise<ModelConfig>;
+  patchModelConfig: (
+    configId: string,
+    body: Partial<ModelConfigCreateRequest> & { is_enabled?: boolean },
+  ) => Promise<ModelConfig>;
+  deleteModelConfig: (configId: string) => Promise<void>;
+
+  listJobs: (limit?: number) => Promise<Job[]>;
+
+  listColleagues: () => Promise<Colleague[]>;
+  getColleague: (colleagueId: string) => Promise<Colleague>;
+  listColleagueRevisions: (colleagueId: string) => Promise<ColleagueRevision[]>;
+  createColleague: (body: ColleagueCreateRequest) => Promise<Colleague>;
+  addColleagueRevision: (
+    colleagueId: string,
+    body: ColleagueRevisionCreateRequest,
+  ) => Promise<ColleagueRevision>;
+  disableColleague: (colleagueId: string) => Promise<Colleague>;
+  completeColleague: (
+    colleagueId: string,
+    body: CompleteRequest,
+  ) => Promise<CompleteResult>;
+
+  listModelRuns: (
+    limit?: number,
+    offset?: number,
+    projectId?: string | null,
+  ) => Promise<ModelRunsPage>;
+  getModelRun: (runId: string) => Promise<ModelRun>;
+
+  getInstallationBudget: () => Promise<ModelBudget | null>;
+  putInstallationBudget: (body: BudgetUpsertRequest) => Promise<ModelBudget>;
+
+  totpEnable: () => Promise<TotpEnableResponse>;
+  totpVerify: (code: string) => Promise<TotpVerifyResponse>;
+  totpDisable: (password: string) => Promise<TotpDisableResponse>;
+
+  getStopState: () => Promise<StopState>;
+  stop: (body: StopRequest) => Promise<StopState>;
+  resume: (body: ResumeRequest) => Promise<StopState>;
+
+  getRepository: (projectId: string) => Promise<RepositoryBinding | null>;
+  putRepository: (
+    projectId: string,
+    body: RepositoryUpsertRequest,
+  ) => Promise<RepositoryBinding>;
+  testRepository: (projectId: string) => Promise<RepositoryTestResult>;
+  tokenOptions: (projectId: string) => Promise<TokenOptions>;
+  listProjectTokens: (projectId: string) => Promise<ProjectToken[]>;
+  createProjectToken: (
+    projectId: string,
+    body: ProjectTokenCreateRequest,
+  ) => Promise<ProjectTokenCreated>;
+  revokeProjectToken: (
+    projectId: string,
+    tokenId: string,
+  ) => Promise<ProjectToken>;
+  compareSubmission: (taskId: string, submissionId: string) => Promise<SubmissionComparison>;
+  verifyGit: (
+    projectId: string,
+    body: { sha?: string; branch?: string; base_branch?: string },
+  ) => Promise<GitVerifyResult>;
+  getPublication: (taskId: string) => Promise<Publication | null>;
+  confirmPublication: (
+    taskId: string,
+    body: PublicationCreateRequest,
+  ) => Promise<PublicationResult>;
+  recheckPublication: (
+    taskId: string,
+    body: PublicationRecheckRequest,
+  ) => Promise<PublicationRecheckResult>;
+}
+
+export function eventStreamUrl(lastEventId?: number | null): string {
+  const base = `${API_BASE}/api/v1/events/stream`;
+  if (lastEventId && lastEventId > 0) {
+    return `${base}?last_event_id=${lastEventId}`;
+  }
+  return base;
+}
+
+const API_BASE = import.meta.env.VITE_API_BASE ?? '';
+
+let csrfToken: string | null = null;
+
+export function setCsrfToken(token: string | null): void {
+  csrfToken = token;
+}
+
+export function getCsrfToken(): string | null {
+  return csrfToken;
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly reason_code: string;
+  readonly detail: string;
+  readonly reasons: unknown[];
+
+  constructor(
+    status: number,
+    reason_code: string,
+    detail: string,
+    reasons: unknown[] = [],
+  ) {
+    super(detail);
+    this.name = 'ApiError';
+    this.status = status;
+    this.reason_code = reason_code;
+    this.detail = detail;
+    this.reasons = reasons;
+  }
+}
+
+function extractDetail(detail: unknown): string | null {
+  if (typeof detail === 'string') {
+    return detail;
+  }
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map((item) => {
+        if (item && typeof item === 'object') {
+          const record = item as Record<string, unknown>;
+          const loc = Array.isArray(record.loc) ? record.loc.join('.') : '';
+          const msg = typeof record.msg === 'string' ? record.msg : '';
+          if (msg) {
+            return loc ? `${loc}: ${msg}` : msg;
+          }
+        }
+        return typeof item === 'string' ? item : '';
+      })
+      .filter(Boolean);
+    return parts.length ? parts.join('; ') : null;
+  }
+  return null;
+}
+
+async function toApiError(response: Response): Promise<ApiError> {
+  let payload: Record<string, unknown> = {};
+  try {
+    const body: unknown = await response.json();
+    if (body && typeof body === 'object') {
+      payload = body as Record<string, unknown>;
+    }
+  } catch {
+    // A non-JSON error body is still surfaced through the status code.
+  }
+
+  const reasonCode =
+    typeof payload.reason_code === 'string'
+      ? payload.reason_code
+      : `http_${response.status}`;
+  const detail =
+    extractDetail(payload.detail) ??
+    (response.statusText || `HTTP ${response.status}`);
+  const reasons = Array.isArray(payload.reasons) ? payload.reasons : [];
+
+  return new ApiError(response.status, reasonCode, detail, reasons);
+}
+
+interface RequestOptions {
+  method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+  body?: unknown;
+  headers?: Record<string, string>;
+}
+
+async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const method = options.method ?? 'GET';
+  const headers: Record<string, string> = { Accept: 'application/json' };
+
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (method !== 'GET' && csrfToken) {
+    headers['X-CSRF-Token'] = csrfToken;
+  }
+  if (options.headers) {
+    Object.assign(headers, options.headers);
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      method,
+      credentials: 'include',
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+  } catch (error) {
+    throw new ApiError(
+      0,
+      'network_error',
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+
+  if (!response.ok) {
+    throw await toApiError(response);
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  const text = await response.text();
+  if (!text) {
+    return undefined as T;
+  }
+
+  return JSON.parse(text) as T;
+}
+
+function unwrap<T>(payload: Record<string, T>, key: string): T {
+  return payload[key];
+}
+
+function newIdempotencyKey(): string {
+  if (typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ).join('');
+}
+
+export const apiClient: AppTrekApiClient = {
+  getHealth: () => request<HealthResponse>('/api/v1/health'),
+  getReady: () => request<ReadyResponse>('/api/v1/ready'),
+  getVersion: () => request<VersionResponse>('/api/v1/version'),
+
+  bootstrap: async (body, setupToken) => {
+    const token = setupToken?.trim();
+    return unwrap(
+      await request<{ participant: Participant }>('/api/v1/auth/bootstrap', {
+        method: 'POST',
+        body,
+        headers: token ? { 'X-Setup-Token': token } : undefined,
+      }),
+      'participant',
+    );
+  },
+
+  login: (body) =>
+    request<LoginResult>('/api/v1/auth/login', { method: 'POST', body }),
+
+  loginTotp: (body) =>
+    request<LoginSuccess>('/api/v1/auth/login/totp', { method: 'POST', body }),
+
+  logout: () =>
+    request<void>('/api/v1/auth/logout', { method: 'POST' }),
+
+  getMe: () => request<MeResponse>('/api/v1/auth/me'),
+
+  listProjects: async () =>
+    unwrap(
+      await request<{ projects: Project[] }>('/api/v1/projects'),
+      'projects',
+    ),
+
+  getProject: async (projectId) =>
+    unwrap(
+      await request<{ project: Project }>(`/api/v1/projects/${projectId}`),
+      'project',
+    ),
+
+  createProject: async (body) =>
+    unwrap(
+      await request<{ project: Project }>('/api/v1/projects', {
+        method: 'POST',
+        body,
+      }),
+      'project',
+    ),
+
+  archiveProject: async (projectId, body) =>
+    unwrap(
+      await request<{ project: Project }>(
+        `/api/v1/projects/${projectId}/archive`,
+        { method: 'POST', body },
+      ),
+      'project',
+    ),
+
+  getProjectBudget: async (projectId) =>
+    unwrap(
+      await request<{ budget: ModelBudget | null }>(
+        `/api/v1/projects/${projectId}/budget`,
+      ),
+      'budget',
+    ),
+
+  putProjectBudget: async (projectId, body) =>
+    unwrap(
+      await request<{ budget: ModelBudget }>(
+        `/api/v1/projects/${projectId}/budget`,
+        { method: 'PUT', body },
+      ),
+      'budget',
+    ),
+
+  listTasks: async (projectId) =>
+    unwrap(
+      await request<{ tasks: Task[] }>(
+        `/api/v1/projects/${projectId}/tasks`,
+      ),
+      'tasks',
+    ),
+
+  changeTeam: async (task, team) =>
+    unwrap(await request<{ task: Task }>(`/api/v1/tasks/${task.id}`, {
+      method: 'PATCH', body: { expected_version: task.version, team },
+    }), 'task'),
+
+  createTask: async (projectId, body) =>
+    unwrap(
+      await request<{ task: Task }>(`/api/v1/projects/${projectId}/tasks`, {
+        method: 'POST',
+        body,
+      }),
+      'task',
+    ),
+
+  getTask: async (taskId) =>
+    unwrap(await request<{ task: Task }>(`/api/v1/tasks/${taskId}`), 'task'),
+
+  runTaskCommand: async (taskId, body) =>
+    unwrap(
+      await request<{ task: Task }>(`/api/v1/tasks/${taskId}/commands`, {
+        method: 'POST',
+        body,
+      }),
+      'task',
+    ),
+
+  createSpecRevision: async (taskId, body) =>
+    unwrap(
+      await request<{ spec_revision: SpecRevision }>(
+        `/api/v1/tasks/${taskId}/spec-revisions`,
+        { method: 'POST', body },
+      ),
+      'spec_revision',
+    ),
+
+  listSpecRevisions: async (taskId) =>
+    unwrap(
+      await request<{ spec_revisions: SpecRevision[] }>(
+        `/api/v1/tasks/${taskId}/spec-revisions`,
+      ),
+      'spec_revisions',
+    ),
+
+  listTaskEvents: async (taskId) =>
+    unwrap(
+      await request<{ events: TaskEvent[] }>(`/api/v1/tasks/${taskId}/events`),
+      'events',
+    ),
+
+  getPolicyDecision: (taskId, action) =>
+    request<PolicyDecision>(
+      `/api/v1/tasks/${taskId}/policy-decisions?action=${encodeURIComponent(action)}`,
+    ),
+
+  createSubmission: async (taskId, body) =>
+    unwrap(
+      await request<{ submission: Submission }>(
+        `/api/v1/tasks/${taskId}/submissions`,
+        { method: 'POST', body },
+      ),
+      'submission',
+    ),
+
+  listTaskSubmissions: async (taskId) =>
+    unwrap(
+      await request<{ submissions: Submission[] }>(
+        `/api/v1/tasks/${taskId}/submissions`,
+      ),
+      'submissions',
+    ),
+
+  createReview: async (taskId, body) =>
+    unwrap(
+      await request<{ review: Review }>(`/api/v1/tasks/${taskId}/reviews`, {
+        method: 'POST',
+        body,
+      }),
+      'review',
+    ),
+
+  createApproval: async (taskId, body) =>
+    unwrap(
+      await request<{ approval: Approval }>(
+        `/api/v1/tasks/${taskId}/approvals`,
+        { method: 'POST', body },
+      ),
+      'approval',
+    ),
+
+  verifyCiEvidence: async (taskId, submissionId, key) =>
+    unwrap(
+      await request<{ evidence: Evidence }>(
+        `/api/v1/tasks/${taskId}/submissions/${submissionId}/ci-evidence?criterion=${encodeURIComponent(key)}`,
+        { method: 'POST' },
+      ), 'evidence',
+    ),
+
+  createEvidence: async (taskId, body) =>
+    unwrap(
+      await request<{ evidence: Evidence }>(`/api/v1/tasks/${taskId}/evidence`, {
+        method: 'POST',
+        body,
+      }),
+      'evidence',
+    ),
+
+  listDiscussions: async (projectId) =>
+    unwrap(
+      await request<{ discussions: Discussion[] }>(
+        `/api/v1/projects/${projectId}/discussions`,
+      ),
+      'discussions',
+    ),
+
+  createDiscussion: async (projectId, body) =>
+    unwrap(
+      await request<{ discussion: Discussion }>(
+        `/api/v1/projects/${projectId}/discussions`,
+        { method: 'POST', body },
+      ),
+      'discussion',
+    ),
+
+  getDiscussion: async (discussionId) =>
+    unwrap(
+      await request<{ discussion: Discussion }>(
+        `/api/v1/discussions/${discussionId}`,
+      ),
+      'discussion',
+    ),
+
+  patchDiscussion: async (discussionId, body) =>
+    unwrap(
+      await request<{ discussion: Discussion }>(
+        `/api/v1/discussions/${discussionId}`,
+        { method: 'PATCH', body },
+      ),
+      'discussion',
+    ),
+
+  listMessages: async (discussionId) =>
+    unwrap(
+      await request<{ messages: Message[] }>(
+        `/api/v1/discussions/${discussionId}/messages`,
+      ),
+      'messages',
+    ),
+
+  createMessage: async (discussionId, body) =>
+    unwrap(
+      await request<{ message: Message }>(
+        `/api/v1/discussions/${discussionId}/messages`,
+        { method: 'POST', body },
+      ),
+      'message',
+    ),
+
+  editMessage: async (messageId, body) =>
+    unwrap(
+      await request<{ message: Message }>(`/api/v1/messages/${messageId}`, {
+        method: 'PATCH',
+        body,
+      }),
+      'message',
+    ),
+
+  listMessageRevisions: async (messageId) =>
+    unwrap(
+      await request<{ revisions: MessageRevision[] }>(
+        `/api/v1/messages/${messageId}/revisions`,
+      ),
+      'revisions',
+    ),
+
+  listProposals: async (discussionId) =>
+    unwrap(
+      await request<{ proposals: Proposal[] }>(
+        `/api/v1/discussions/${discussionId}/proposals`,
+      ),
+      'proposals',
+    ),
+
+  createProposal: async (discussionId, body) =>
+    unwrap(
+      await request<{ proposal: Proposal }>(
+        `/api/v1/discussions/${discussionId}/proposals`,
+        { method: 'POST', body },
+      ),
+      'proposal',
+    ),
+
+  decideProposal: async (proposalId, body) =>
+    unwrap(
+      await request<{ decision: Decision }>(
+        `/api/v1/proposals/${proposalId}/decisions`,
+        { method: 'POST', body },
+      ),
+      'decision',
+    ),
+
+  listDocuments: async (projectId) =>
+    unwrap(
+      await request<{ documents: ProjectDocument[] }>(
+        `/api/v1/projects/${projectId}/documents`,
+      ),
+      'documents',
+    ),
+
+  uploadDocument: (projectId, body) =>
+    request<DocumentUploadResult>(
+      `/api/v1/projects/${projectId}/documents`,
+      { method: 'POST', body },
+    ),
+
+  importDocuments: (projectId, body = {}) =>
+    request<DocumentImportResult>(
+      `/api/v1/projects/${projectId}/documents/import`,
+      { method: 'POST', body },
+    ),
+
+  getDocument: async (documentId) =>
+    unwrap(
+      await request<{ document: ProjectDocument }>(
+        `/api/v1/documents/${documentId}`,
+      ),
+      'document',
+    ),
+
+  listDocumentRevisions: async (documentId) =>
+    unwrap(
+      await request<{ revisions: DocumentRevisionSummary[] }>(
+        `/api/v1/documents/${documentId}/revisions`,
+      ),
+      'revisions',
+    ),
+
+  listDiscussionRuns: async (discussionId) =>
+    unwrap(
+      await request<{ runs: ColleagueRun[] }>(
+        `/api/v1/discussions/${discussionId}/runs`,
+      ),
+      'runs',
+    ),
+
+  getRun: (runId) => request<ColleagueRunDetail>(`/api/v1/runs/${runId}`),
+
+  listTaskProposals: async (projectId, status) => {
+    const query = status ? `?status=${encodeURIComponent(status)}` : '';
+    return unwrap(
+      await request<{ proposals: TaskProposal[] }>(
+        `/api/v1/projects/${projectId}/task-proposals${query}`,
+      ),
+      'proposals',
+    );
+  },
+
+  approveTaskProposal: (proposalId) =>
+    request<TaskProposalDecisionResult>(
+      `/api/v1/task-proposals/${proposalId}/approve`,
+      { method: 'POST' },
+    ),
+
+  rejectTaskProposal: (proposalId) =>
+    request<TaskProposalDecisionResult>(
+      `/api/v1/task-proposals/${proposalId}/reject`,
+      { method: 'POST' },
+    ),
+
+  listVotes: (taskId) =>
+    request<VoteList>(`/api/v1/tasks/${taskId}/votes`),
+
+  castVote: (taskId, weight = 1) =>
+    request<VoteResult>(`/api/v1/tasks/${taskId}/votes`, {
+      method: 'POST',
+      body: { weight },
+    }),
+
+  removeVote: async (taskId) => {
+    await request(`/api/v1/tasks/${taskId}/votes`, { method: 'DELETE' });
+  },
+
+  listParticipants: async () =>
+    unwrap(
+      await request<{ participants: Participant[] }>('/api/v1/participants'),
+      'participants',
+    ),
+
+  listProjectMembers: async (projectId) =>
+    unwrap(
+      await request<{ members: ProjectMember[] }>(
+        `/api/v1/projects/${projectId}/members`,
+      ),
+      'members',
+    ),
+
+  setFunctions: async (projectId, members, updated) => {
+    const matrix = (list: ProjectMember[]) => Object.fromEntries(list.map(m => [m.participant_id, m.functions ?? []]));
+    return (await request<{members: ProjectMember[]}>(`/api/v1/projects/${projectId}/functions`, {
+      method: 'PUT', body: {expected: matrix(members), functions: matrix(updated)},
+    })).members;
+  },
+
+  addProjectMember: async (projectId, participantId, role, options) =>
+    unwrap(
+      await request<{ member: ProjectMember }>(
+        `/api/v1/projects/${projectId}/members`,
+        { method: 'POST', body: { participant_id: participantId, role, ...options } },
+      ),
+      'member',
+    ),
+
+  removeProjectMember: async (projectId, participantId) => {
+    await request(
+      `/api/v1/projects/${projectId}/members/${participantId}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  createInvitation: (body) =>
+    request<Invitation>('/api/v1/invitations', { method: 'POST', body }),
+
+  acceptInvitation: (invitationId, body) =>
+    request<InvitationAcceptResult>(
+      `/api/v1/invitations/${encodeURIComponent(invitationId)}/accept`,
+      { method: 'POST', body },
+    ),
+
+  acceptInvitationTotp: (invitationId, body) =>
+    request<InvitationAcceptSuccess>(
+      `/api/v1/invitations/${encodeURIComponent(invitationId)}/accept/totp`,
+      { method: 'POST', body },
+    ),
+
+  listModelProviders: async () =>
+    unwrap(
+      await request<{ providers: ModelProvider[] }>('/api/v1/model-providers'),
+      'providers',
+    ),
+
+  createModelProvider: async (body) =>
+    unwrap(
+      await request<{ provider: ModelProvider }>('/api/v1/model-providers', {
+        method: 'POST',
+        body,
+      }),
+      'provider',
+    ),
+
+  patchModelProvider: async (providerId, body) =>
+    unwrap(
+      await request<{ provider: ModelProvider }>(
+        `/api/v1/model-providers/${providerId}`,
+        { method: 'PATCH', body },
+      ),
+      'provider',
+    ),
+
+  deleteModelProvider: (providerId) =>
+    request<void>(`/api/v1/model-providers/${providerId}`, {
+      method: 'DELETE',
+    }),
+
+  testModelProvider: (providerId, modelId) =>
+    request<ModelProviderTestResult>(
+      `/api/v1/model-providers/${providerId}/test`,
+      {
+        method: 'POST',
+        body: { model_id: modelId ?? null },
+      },
+    ),
+
+  listModelConfigs: async () =>
+    unwrap(
+      await request<{ configs: ModelConfig[] }>('/api/v1/model-configs'),
+      'configs',
+    ),
+
+  createModelConfig: async (body) =>
+    unwrap(
+      await request<{ config: ModelConfig }>('/api/v1/model-configs', {
+        method: 'POST',
+        body,
+      }),
+      'config',
+    ),
+
+  patchModelConfig: async (configId, body) =>
+    unwrap(
+      await request<{ config: ModelConfig }>(
+        `/api/v1/model-configs/${configId}`,
+        { method: 'PATCH', body },
+      ),
+      'config',
+    ),
+
+  deleteModelConfig: async (configId) => {
+    await request(`/api/v1/model-configs/${configId}`, { method: 'DELETE' });
+  },
+
+  listJobs: async (limit = 20) =>
+    unwrap(await request<{ jobs: Job[] }>(`/api/v1/jobs?limit=${limit}`), 'jobs'),
+
+  listColleagues: async () =>
+    unwrap(
+      await request<{ colleagues: Colleague[] }>('/api/v1/colleagues'),
+      'colleagues',
+    ),
+
+  getColleague: async (colleagueId) =>
+    unwrap(
+      await request<{ colleague: Colleague }>(
+        `/api/v1/colleagues/${colleagueId}`,
+      ),
+      'colleague',
+    ),
+
+  listColleagueRevisions: async (colleagueId) =>
+    unwrap(
+      await request<{ revisions: ColleagueRevision[] }>(
+        `/api/v1/colleagues/${colleagueId}/revisions`,
+      ),
+      'revisions',
+    ),
+
+  createColleague: async (body) =>
+    unwrap(
+      await request<{ colleague: Colleague }>('/api/v1/colleagues', {
+        method: 'POST',
+        body,
+      }),
+      'colleague',
+    ),
+
+  addColleagueRevision: async (colleagueId, body) =>
+    unwrap(
+      await request<{ revision: ColleagueRevision }>(
+        `/api/v1/colleagues/${colleagueId}/revisions`,
+        { method: 'POST', body },
+      ),
+      'revision',
+    ),
+
+  disableColleague: async (colleagueId) =>
+    unwrap(
+      await request<{ colleague: Colleague }>(
+        `/api/v1/colleagues/${colleagueId}/disable`,
+        { method: 'POST' },
+      ),
+      'colleague',
+    ),
+
+  completeColleague: (colleagueId, body) =>
+    request<CompleteResult>(`/api/v1/colleagues/${colleagueId}/complete`, {
+      method: 'POST',
+      body,
+    }),
+
+  // Сервер поддерживает фильтр project_id (gateway.py /model-runs): статистика
+  // проекта не должна собираться по первым N глобальным прогонам (CR-07).
+  listModelRuns: async (limit = 20, offset = 0, projectId?: string | null) =>
+    request<ModelRunsPage>(
+      `/api/v1/model-runs?limit=${limit}&offset=${offset}${
+        projectId ? `&project_id=${encodeURIComponent(projectId)}` : ''
+      }`,
+    ),
+
+  getModelRun: async (runId) =>
+    unwrap(
+      await request<{ run: ModelRun }>(`/api/v1/model-runs/${runId}`),
+      'run',
+    ),
+
+  getInstallationBudget: async () =>
+    unwrap(
+      await request<{ budget: ModelBudget | null }>('/api/v1/budget'),
+      'budget',
+    ),
+
+  putInstallationBudget: async (body) =>
+    unwrap(
+      await request<{ budget: ModelBudget }>('/api/v1/budget', {
+        method: 'PUT',
+        body,
+      }),
+      'budget',
+    ),
+
+  totpEnable: () =>
+    request<TotpEnableResponse>('/api/v1/auth/totp/enable', {
+      method: 'POST',
+    }),
+
+  totpVerify: (code) =>
+    request<TotpVerifyResponse>('/api/v1/auth/totp/verify', {
+      method: 'POST',
+      body: { code },
+    }),
+
+  totpDisable: (password) =>
+    request<TotpDisableResponse>('/api/v1/auth/totp/disable', {
+      method: 'POST',
+      body: { password },
+    }),
+
+  getStopState: async () =>
+    unwrap(
+      await request<{ stop_state: StopState }>('/api/v1/admin/stop-state'),
+      'stop_state',
+    ),
+
+  stop: async (body) =>
+    unwrap(
+      await request<{ stop_state: StopState }>('/api/v1/admin/stop', {
+        method: 'POST',
+        body,
+      }),
+      'stop_state',
+    ),
+
+  resume: async (body) =>
+    unwrap(
+      await request<{ stop_state: StopState }>('/api/v1/admin/resume', {
+        method: 'POST',
+        body,
+      }),
+      'stop_state',
+    ),
+
+  getRepository: async (projectId) =>
+    unwrap(
+      await request<{ repository: RepositoryBinding | null }>(
+        `/api/v1/projects/${projectId}/repository`,
+      ),
+      'repository',
+    ),
+
+  putRepository: async (projectId, body) =>
+    unwrap(
+      await request<{ repository: RepositoryBinding }>(
+        `/api/v1/projects/${projectId}/repository`,
+        { method: 'PUT', body },
+      ),
+      'repository',
+    ),
+
+  testRepository: (projectId) =>
+    request<RepositoryTestResult>(
+      `/api/v1/projects/${projectId}/repository/test`,
+      { method: 'POST' },
+    ),
+
+  tokenOptions: (projectId) =>
+    request<TokenOptions>(`/api/v1/projects/${projectId}/token-options`),
+
+  listProjectTokens: async (projectId) =>
+    unwrap(
+      await request<ProjectTokenList>(`/api/v1/projects/${projectId}/tokens`),
+      'tokens',
+    ),
+
+  createProjectToken: (projectId, body) =>
+    request<ProjectTokenCreated>(`/api/v1/projects/${projectId}/tokens`, {
+      method: 'POST',
+      body,
+      headers: { 'Idempotency-Key': newIdempotencyKey() },
+    }),
+
+  revokeProjectToken: async (projectId, tokenId) =>
+    unwrap(
+      await request<{ token: ProjectToken }>(
+        `/api/v1/projects/${projectId}/tokens/${tokenId}`,
+        { method: 'DELETE' },
+      ),
+      'token',
+    ),
+
+  compareSubmission: (taskId, submissionId) =>
+    request<SubmissionComparison>(
+      `/api/v1/tasks/${taskId}/submissions/${submissionId}/comparison`,
+      { method: 'POST' },
+    ),
+
+  verifyGit: (projectId, body) =>
+    request<GitVerifyResult>(
+      `/api/v1/projects/${projectId}/git/verify`,
+      { method: 'POST', body },
+    ),
+
+  getPublication: async (taskId) =>
+    unwrap(
+      await request<{ publication: Publication | null }>(
+        `/api/v1/tasks/${taskId}/publication`,
+      ),
+      'publication',
+    ),
+
+  confirmPublication: (taskId, body) =>
+    request<PublicationResult>(`/api/v1/tasks/${taskId}/publication`, {
+      method: 'POST',
+      body,
+    }),
+
+  recheckPublication: (taskId, body) =>
+    request<PublicationRecheckResult>(
+      `/api/v1/tasks/${taskId}/publication/recheck`,
+      { method: 'POST', body },
+    ),
+};
+
+
+export interface ChatPlanStatus {
+  enabled: boolean;
+  connected: boolean;
+  model: string | null;
+}
+
+export function chatPlanRequest<T>(projectId: string,
+  action: 'authorize' | 'callback' | 'disconnect' | 'status', body?: unknown) {
+  return request<T>(`/api/v1/projects/${projectId}/chatgpt/${action}`, { method: 'POST', body });
+}

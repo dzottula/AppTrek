@@ -1,0 +1,736 @@
+import { vi } from 'vitest';
+import type { AppTrekApiClient } from './api/client';
+import { ApiError } from './api/client';
+import type {
+  Colleague,
+  ColleagueRevision,
+  Job,
+  MeResponse,
+  ModelBudget,
+  ModelConfig,
+  ModelProvider,
+  ModelRun,
+  Participant,
+  Project,
+  ProjectDocument,
+  Publication,
+  ProjectToken,
+  RepositoryBinding,
+  Task,
+  TaskEvent,
+  TaskProposal,
+} from './api/types';
+
+export function makeRepository(
+  overrides: Partial<RepositoryBinding> = {},
+): RepositoryBinding {
+  return {
+    id: 'repo1',
+    project_id: 'p1',
+    provider: 'github',
+    owner: 'acme',
+    name: 'widgets',
+    base_branch: 'main',
+    api_base_url: 'https://api.github.com',
+    is_enabled: true,
+    token: '***',
+    created_by: testParticipant.id,
+    created_at: '2026-01-01T00:00:00+00:00',
+    updated_at: '2026-01-01T00:00:00+00:00',
+    ...overrides,
+  };
+}
+
+export function makePublication(
+  overrides: Partial<Publication> = {},
+): Publication {
+  return {
+    id: 'pub1',
+    project_id: 'p1',
+    task_id: 't1',
+    submission_id: 'sub1',
+    branch: 'task/1',
+    head_sha: 'a'.repeat(40),
+    reviewed_head_sha: 'a'.repeat(40),
+    repo_full_name: 'acme/widgets',
+    base_branch: 'main',
+    base_branch_snapshot: 'main',
+    merged_sha: 'a'.repeat(40),
+    base_sha_at_create: 'a'.repeat(40),
+    base_sha_at_confirm: 'a'.repeat(40),
+    ancestry_proof: { kind: 'identical' },
+    deadline_at: '2026-01-02T00:00:00+00:00',
+    reason: null,
+    confirmed_at: '2026-01-01T00:00:00+00:00',
+    confirmed_by: testParticipant.id,
+    method: 'github_confirmed',
+    checks_state: 'success',
+    checks_alternative_evidence: null,
+    state: 'confirmed',
+    reconcile_attempts: 0,
+    reconcile_error: null,
+    last_reconcile_at: null,
+    ...overrides,
+  };
+}
+
+export function makeToken(overrides: Partial<ProjectToken> = {}): ProjectToken {
+  return {
+    id: 'tok1',
+    project_id: 'p1',
+    assignment_id: null,
+    name: 'ci-runner',
+    scopes: ['assignment:read', 'submission:write'],
+    created_at: '2026-01-01T00:00:00+00:00',
+    last_used_at: null,
+    expires_at: '2099-01-01T00:00:00+00:00',
+    revoked_at: null,
+    ...overrides,
+  };
+}
+
+export const testParticipant: Participant = {
+  id: '11111111-1111-1111-1111-111111111111',
+  handle: 'owner',
+  kind: 'human',
+  display_name: 'Owner',
+  archived: false,
+};
+
+export const testMe: MeResponse = {
+  participant: testParticipant,
+  auth: 'session',
+  totp_enabled: false,
+  memberships: [
+    { scope_kind: 'project', scope_id: 'p1', role: 'owner' },
+  ],
+};
+
+export function makeProject(overrides: Partial<Project> = {}): Project {
+  return {
+    id: 'p1',
+    slug: 'alpha',
+    name: 'Alpha',
+    description: null,
+    owner_participant_id: testParticipant.id,
+    status: 'active',
+    version: 1,
+    archived: false,
+    created_at: '2026-01-01T00:00:00+00:00',
+    updated_at: '2026-01-01T00:00:00+00:00',
+    ...overrides,
+  };
+}
+
+export function makeTask(overrides: Partial<Task> = {}): Task {
+  return {
+    id: 't1',
+    project_id: 'p1',
+    number: 1,
+    title: 'Task one',
+    description: null,
+    state: 'idea',
+    risk: 'low',
+    autonomy: 'a1',
+    formality: 'l1',
+    assignee_participant_id: null,
+    version: 1,
+    created_by: testParticipant.id,
+    created_at: '2026-01-01T00:00:00+00:00',
+    updated_at: '2026-01-01T00:00:00+00:00',
+    done_at: null,
+    archived_at: null,
+    archived: false,
+    ...overrides,
+  };
+}
+
+export function makeEvent(overrides: Partial<TaskEvent> = {}): TaskEvent {
+  return {
+    id: 'e1',
+    task_id: 't1',
+    from_state: 'idea',
+    to_state: 'planned',
+    command: 'plan',
+    actor_participant_id: testParticipant.id,
+    at: '2026-01-01T00:00:00+00:00',
+    reason: null,
+    version_before: 1,
+    version_after: 2,
+    ...overrides,
+  };
+}
+
+export function unauthorized(): ApiError {
+  return new ApiError(401, 'http_401', 'authentication required');
+}
+
+export function makeApi(
+  overrides: Partial<AppTrekApiClient> = {},
+): AppTrekApiClient {
+  return {
+    getHealth: vi.fn().mockResolvedValue({ status: 'ok' }),
+    getReady: vi.fn().mockResolvedValue({ status: 'ready', database: 'ok' }),
+    getVersion: vi
+      .fn()
+      .mockResolvedValue({ name: 'AppTrek', version: '9.9.9', environment: 'test' }),
+    bootstrap: vi.fn().mockResolvedValue(testParticipant),
+    login: vi.fn().mockResolvedValue({
+      totp_required: false,
+      csrf_token: 'csrf-test',
+      participant: testParticipant,
+    }),
+    loginTotp: vi.fn().mockResolvedValue({
+      totp_required: false,
+      csrf_token: 'csrf-test',
+      participant: testParticipant,
+    }),
+    logout: vi.fn().mockResolvedValue(undefined),
+    getMe: vi.fn().mockResolvedValue(testMe),
+    listProjects: vi.fn().mockResolvedValue([]),
+    getProject: vi.fn().mockResolvedValue(makeProject()),
+    createProject: vi.fn().mockResolvedValue(makeProject()),
+    archiveProject: vi
+      .fn()
+      .mockResolvedValue(makeProject({ archived: true, status: 'archived' })),
+    getProjectBudget: vi.fn().mockResolvedValue(null),
+    putProjectBudget: vi.fn().mockResolvedValue(makeProjectBudget()),
+    listTasks: vi.fn().mockResolvedValue([]),
+    setFunctions: vi.fn(),
+    changeTeam: vi.fn().mockResolvedValue(makeTask()),
+    createTask: vi.fn().mockResolvedValue(makeTask()),
+    getTask: vi.fn().mockResolvedValue(makeTask()),
+    runTaskCommand: vi.fn().mockResolvedValue(makeTask()),
+    createSpecRevision: vi.fn().mockResolvedValue({
+      id: 's1',
+      task_id: 't1',
+      number: 1,
+      body: 'spec',
+      created_by: testParticipant.id,
+      created_at: '2026-01-01T00:00:00+00:00',
+    }),
+    listSpecRevisions: vi.fn().mockResolvedValue([]),
+    listTaskEvents: vi.fn().mockResolvedValue([]),
+    getPolicyDecision: vi.fn().mockResolvedValue({
+      decision: 'allow',
+      reason_code: 'allowed',
+      reasons: [],
+    }),
+    createSubmission: vi.fn().mockResolvedValue({
+      id: 'sub1',
+      task_id: 't1',
+      run_id: 'run1',
+      spec_revision_id: 's1',
+      summary: 'done',
+      payload: {},
+      created_by: testParticipant.id,
+      created_at: '2026-01-01T00:00:00+00:00',
+    }),
+    listTaskSubmissions: vi.fn().mockResolvedValue([]),
+    createReview: vi.fn().mockResolvedValue({
+      id: 'rev1',
+      submission_id: 'sub1',
+      reviewer_participant_id: testParticipant.id,
+      verdict: 'approve',
+      comment: null,
+      created_at: '2026-01-01T00:00:00+00:00',
+    }),
+    createApproval: vi.fn().mockResolvedValue({
+      id: 'app1',
+      task_id: 't1',
+      kind: 'risk',
+      approver_participant_id: testParticipant.id,
+      decision: 'approve',
+      comment: null,
+      created_at: '2026-01-01T00:00:00+00:00',
+      invalidated_at: null,
+    }),
+    verifyCiEvidence: vi.fn(),
+    createEvidence: vi.fn().mockResolvedValue({
+      id: 'ev1',
+      task_id: 't1',
+      kind: 'link',
+      uri_or_text: 'https://example.test',
+      hash: null,
+      created_by: testParticipant.id,
+      created_at: '2026-01-01T00:00:00+00:00',
+    }),
+    listDiscussions: vi.fn().mockResolvedValue([]),
+    createDiscussion: vi.fn().mockResolvedValue({
+      id: 'd1',
+      project_id: 'p1',
+      task_id: null,
+      title: 'Discussion',
+      version: 1,
+      created_by: testParticipant.id,
+      created_at: '2026-01-01T00:00:00+00:00',
+      archived_at: null,
+      archived: false,
+    }),
+    getDiscussion: vi.fn().mockResolvedValue({
+      id: 'd1',
+      project_id: 'p1',
+      task_id: null,
+      title: 'Discussion',
+      version: 1,
+      created_by: testParticipant.id,
+      created_at: '2026-01-01T00:00:00+00:00',
+      archived_at: null,
+      archived: false,
+    }),
+    patchDiscussion: vi.fn().mockResolvedValue({
+      id: 'd1',
+      project_id: 'p1',
+      task_id: null,
+      title: 'Discussion',
+      version: 2,
+      created_by: testParticipant.id,
+      created_at: '2026-01-01T00:00:00+00:00',
+      archived_at: null,
+      archived: true,
+    }),
+    listMessages: vi.fn().mockResolvedValue([]),
+    createMessage: vi.fn().mockResolvedValue({
+      id: 'm1',
+      discussion_id: 'd1',
+      number: 1,
+      author_participant_id: testParticipant.id,
+      body: 'hello',
+      current_revision: 1,
+      created_at: '2026-01-01T00:00:00+00:00',
+    }),
+    editMessage: vi.fn().mockResolvedValue({
+      id: 'm1',
+      discussion_id: 'd1',
+      number: 1,
+      author_participant_id: testParticipant.id,
+      body: 'edited',
+      current_revision: 2,
+      created_at: '2026-01-01T00:00:00+00:00',
+    }),
+    listMessageRevisions: vi.fn().mockResolvedValue([]),
+    listProposals: vi.fn().mockResolvedValue([]),
+    createProposal: vi.fn().mockResolvedValue({
+      id: 'pr1',
+      discussion_id: 'd1',
+      message_id: null,
+      title: 'Proposal',
+      body: 'Body',
+      status: 'open',
+      created_by: testParticipant.id,
+      created_at: '2026-01-01T00:00:00+00:00',
+      decided_at: null,
+    }),
+    decideProposal: vi.fn().mockResolvedValue({
+      id: 'dec1',
+      proposal_id: 'pr1',
+      decision: 'accept',
+      rationale: 'ok',
+      decided_by: testParticipant.id,
+      created_at: '2026-01-01T00:00:00+00:00',
+    }),
+    listDocuments: vi.fn().mockResolvedValue([]),
+    uploadDocument: vi.fn().mockResolvedValue({
+      document: makeDocument(),
+      changed: true,
+    }),
+    importDocuments: vi.fn().mockResolvedValue({
+      created: 0,
+      updated: 0,
+      unchanged: 0,
+      documents: [],
+    }),
+    getDocument: vi.fn().mockResolvedValue(makeDocument()),
+    listDocumentRevisions: vi.fn().mockResolvedValue([]),
+    listDiscussionRuns: vi.fn().mockResolvedValue([]),
+    getRun: vi.fn().mockResolvedValue({
+      run: {
+        id: 'cr1',
+        colleague_id: 'col1',
+        project_id: 'p1',
+        discussion_id: 'd1',
+        trigger_message_id: 'm1',
+        response_message_id: 'm2',
+        status: 'completed',
+        error_code: null,
+        steps: 1,
+        created_at: '2026-01-01T00:00:00+00:00',
+        updated_at: '2026-01-01T00:00:00+00:00',
+      },
+      manifest: null,
+      tool_calls: [],
+    }),
+    listTaskProposals: vi.fn().mockResolvedValue([]),
+    approveTaskProposal: vi.fn().mockResolvedValue({
+      proposal: makeTaskProposal({ status: 'accepted' }),
+      task: makeTask(),
+    }),
+    rejectTaskProposal: vi.fn().mockResolvedValue({
+      proposal: makeTaskProposal({ status: 'rejected' }),
+    }),
+    listVotes: vi.fn().mockResolvedValue({ votes: [], total_weight: 0 }),
+    castVote: vi.fn().mockResolvedValue({
+      vote: {
+        id: 'v1',
+        task_id: 't1',
+        participant_id: testParticipant.id,
+        participant_handle: testParticipant.handle,
+        weight: 1,
+        created_at: '2026-01-01T00:00:00+00:00',
+      },
+      created: true,
+    }),
+    removeVote: vi.fn().mockResolvedValue(undefined),
+    listParticipants: vi.fn().mockResolvedValue([testParticipant]),
+    listProjectMembers: vi.fn().mockResolvedValue([]),
+    addProjectMember: vi.fn().mockResolvedValue({
+      participant_id: testParticipant.id,
+      scope_kind: 'project',
+      scope_id: 'p1',
+      role: 'member',
+      archived: false,
+      created_at: '2026-01-01T00:00:00+00:00',
+    }),
+    removeProjectMember: vi.fn().mockResolvedValue(undefined),
+    createInvitation: vi.fn().mockResolvedValue({
+      id: 'inv1',
+      token: 'token',
+      email: 'new@example.test',
+      project_id: 'p1',
+      role: 'member',
+      expires_at: '2026-01-08T00:00:00+00:00',
+    }),
+    acceptInvitation: vi.fn().mockResolvedValue({
+      participant: testParticipant,
+      csrf_token: 'csrf-test',
+      role: 'member',
+      deprecated: false,
+    }),
+    acceptInvitationTotp: vi.fn().mockResolvedValue({
+      participant: testParticipant,
+      csrf_token: 'csrf-test',
+      role: 'member',
+      deprecated: false,
+    }),
+    getStopState: vi.fn().mockResolvedValue({
+      installation: { stopped: false, reason: null },
+      projects: [],
+      participants: [],
+    }),
+    stop: vi.fn().mockResolvedValue({
+      installation: { stopped: true, reason: 'maintenance' },
+      projects: [],
+      participants: [],
+    }),
+    resume: vi.fn().mockResolvedValue({
+      installation: { stopped: false, reason: null },
+      projects: [],
+      participants: [],
+    }),
+    listModelProviders: vi.fn().mockResolvedValue([]),
+    createModelProvider: vi.fn().mockResolvedValue(makeProvider()),
+    patchModelProvider: vi.fn().mockResolvedValue(makeProvider()),
+    deleteModelProvider: vi.fn().mockResolvedValue(undefined),
+    testModelProvider: vi
+      .fn()
+      .mockResolvedValue({ ok: true, latency_ms: 12, error_code: null }),
+    listModelConfigs: vi.fn().mockResolvedValue([]),
+    createModelConfig: vi.fn().mockResolvedValue(makeConfig()),
+    patchModelConfig: vi.fn().mockResolvedValue(makeConfig()),
+    deleteModelConfig: vi.fn().mockResolvedValue(undefined),
+    listJobs: vi.fn().mockResolvedValue([]),
+    listColleagues: vi.fn().mockResolvedValue([]),
+    getColleague: vi.fn().mockResolvedValue(makeColleague()),
+    listColleagueRevisions: vi
+      .fn()
+      .mockResolvedValue([makeRevision()]),
+    createColleague: vi.fn().mockResolvedValue(makeColleague()),
+    addColleagueRevision: vi.fn().mockResolvedValue(makeRevision()),
+    disableColleague: vi
+      .fn()
+      .mockResolvedValue(makeColleague({ status: 'disabled' })),
+    completeColleague: vi
+      .fn()
+      .mockResolvedValue({ run: makeRun(), content: 'hello!' }),
+    listModelRuns: vi
+      .fn()
+      .mockResolvedValue({ runs: [], total: 0, limit: 20, offset: 0 }),
+    getModelRun: vi.fn().mockResolvedValue(makeRun()),
+    getInstallationBudget: vi.fn().mockResolvedValue(makeBudget()),
+    putInstallationBudget: vi.fn().mockResolvedValue(makeBudget()),
+    totpEnable: vi.fn().mockResolvedValue({
+      secret: 'JBSWY3DPEHPK3PXP',
+      provisioning_uri: 'otpauth://totp/AppTrek:owner?secret=JBSWY3DPEHPK3PXP',
+      backup_codes: ['ABCD-1234', 'EFGH-5678'],
+    }),
+    totpVerify: vi.fn().mockResolvedValue({ totp_enabled: true }),
+    totpDisable: vi.fn().mockResolvedValue({ totp_enabled: false }),
+    getRepository: vi.fn().mockResolvedValue(null),
+    putRepository: vi.fn().mockResolvedValue(makeRepository()),
+    testRepository: vi.fn().mockResolvedValue({
+      ok: true,
+      error_code: null,
+      branch: 'main',
+      sha: 'a'.repeat(40),
+    }),
+    tokenOptions: vi.fn().mockResolvedValue({ assignments: [], documents: [] }),
+    listProjectTokens: vi.fn().mockResolvedValue([]),
+    createProjectToken: vi.fn().mockResolvedValue({
+      token: makeToken(),
+      raw_token: 'ap_TESTTOKENmock',
+    }),
+    revokeProjectToken: vi
+      .fn()
+      .mockResolvedValue(makeToken({ revoked_at: '2026-01-02T00:00:00+00:00' })),
+    compareSubmission: vi.fn(),
+    verifyGit: vi.fn().mockResolvedValue({
+      ok: true,
+      error_code: null,
+      verify: {
+        ok: true,
+        error_code: null,
+        contained_in_base: true,
+        rebase_required: false,
+        base_drift: false,
+      },
+      commit: {
+        ok: true,
+        error_code: null,
+        exists: true,
+        sha: 'a'.repeat(40),
+        parents: [],
+        message_subject: 'commit',
+        author_date: null,
+      },
+      compare: {
+        ok: true,
+        error_code: null,
+        status: 'ahead',
+        ahead_by: 1,
+        behind_by: 0,
+        files_changed: 1,
+        additions: 1,
+        deletions: 0,
+        truncated: false,
+        files: ['app.py'],
+      },
+      checks: {
+        ok: true,
+        error_code: null,
+        state: 'success',
+        source: 'checks',
+        total: 1,
+        failed_names: [],
+      },
+      protection: {
+        ok: true,
+        error_code: null,
+        protected: true,
+        required_checks: ['unit'],
+        required_reviews: 1,
+        weak_protection: false,
+      },
+      sha: 'a'.repeat(40),
+      base_branch: 'main',
+      manual_merge_required: false,
+    }),
+    getPublication: vi.fn().mockResolvedValue(null),
+    confirmPublication: vi.fn().mockResolvedValue({
+      publication: makePublication(),
+      created: true,
+      warning: null,
+      reason_code: null,
+    }),
+    recheckPublication: vi.fn().mockResolvedValue({
+      publication: makePublication(),
+    }),
+    ...overrides,
+  };
+}
+
+export function makeDocument(
+  overrides: Partial<ProjectDocument> = {},
+): ProjectDocument {
+  return {
+    id: 'doc1',
+    project_id: 'p1',
+    key: 'docs/readme.md',
+    title: 'Readme',
+    source_kind: 'upload',
+    path: null,
+    created_by: testParticipant.id,
+    created_at: '2026-01-01T00:00:00+00:00',
+    latest: {
+      id: 'dr1',
+      document_id: 'doc1',
+      revision_number: 1,
+      sha256: 'a'.repeat(64),
+      source: 'upload',
+      created_by: testParticipant.id,
+      created_at: '2026-01-01T00:00:00+00:00',
+    },
+    content: '# Readme',
+    ...overrides,
+  };
+}
+
+export function makeTaskProposal(
+  overrides: Partial<TaskProposal> = {},
+): TaskProposal {
+  return {
+    id: 'tp1',
+    project_id: 'p1',
+    colleague_id: 'col1',
+    run_id: 'cr1',
+    discussion_id: 'd1',
+    title: 'Proposed task',
+    description: 'Do the thing',
+    risk: 'low',
+    autonomy: 'a1',
+    formality: 'l1',
+    source_refs: [],
+    status: 'open',
+    created_task_id: null,
+    decided_by: null,
+    decided_at: null,
+    created_at: '2026-01-01T00:00:00+00:00',
+    ...overrides,
+  };
+}
+
+export function makeProvider(
+  overrides: Partial<ModelProvider> = {},
+): ModelProvider {
+  return {
+    id: 'prov1',
+    name: 'Local',
+    kind: 'openai_compatible',
+    base_url: 'http://127.0.0.1:9999/v1',
+    has_api_key: false,
+    masked_api_key: null,
+    timeout_seconds: 30,
+    max_output_tokens: 1024,
+    is_enabled: true,
+    created_at: '2026-01-01T00:00:00+00:00',
+    updated_at: '2026-01-01T00:00:00+00:00',
+    ...overrides,
+  };
+}
+
+export function makeConfig(overrides: Partial<ModelConfig> = {}): ModelConfig {
+  return {
+    id: 'cfg1',
+    provider_id: 'prov1',
+    model_id: 'qwen4-35b-a3b',
+    display_name: 'Qwen',
+    capabilities: {},
+    context_window: 8192,
+    is_default: false,
+    is_enabled: true,
+    cost_input_per_1k: '0.000000',
+    cost_output_per_1k: '0.000000',
+    currency: 'USD',
+    created_at: '2026-01-01T00:00:00+00:00',
+    ...overrides,
+  };
+}
+
+export function makeRevision(
+  overrides: Partial<ColleagueRevision> = {},
+): ColleagueRevision {
+  return {
+    id: 'rev1',
+    colleague_id: 'col1',
+    revision_number: 1,
+    persona_text: 'You are Alice.',
+    model_config_id: 'cfg1',
+    temperature: '0.700',
+    max_tokens: 64,
+    created_by: testParticipant.id,
+    created_at: '2026-01-01T00:00:00+00:00',
+    ...overrides,
+  };
+}
+
+export function makeColleague(overrides: Partial<Colleague> = {}): Colleague {
+  return {
+    id: 'col1',
+    name: 'Alice',
+    handle: 'alice',
+    portrait_path: null,
+    role: 'developer',
+    status: 'active',
+    created_at: '2026-01-01T00:00:00+00:00',
+    revision: makeRevision(),
+    ...overrides,
+  };
+}
+
+export function makeRun(overrides: Partial<ModelRun> = {}): ModelRun {
+  return {
+    id: 'run1',
+    colleague_id: 'col1',
+    project_id: null,
+    purpose: 'chat',
+    provider_id: 'prov1',
+    requested_model_id: 'qwen4-35b-a3b',
+    actual_model_id: 'qwen4-35b-a3b',
+    config_revision_id: 'rev1',
+    prompt_tokens: 11,
+    completion_tokens: 5,
+    cost_amount: '0.000000',
+    currency: 'USD',
+    latency_ms: 42,
+    status: 'ok',
+    error_code: null,
+    request_fingerprint: 'f'.repeat(64),
+    created_at: '2026-01-01T00:00:00+00:00',
+    ...overrides,
+  };
+}
+
+export function makeJob(overrides: Partial<Job> = {}): Job {
+  return {
+    id: 'job1',
+    kind: 'model_run',
+    payload: {},
+    status: 'pending',
+    run_at: '2026-01-01T00:00:00+00:00',
+    attempts: 0,
+    max_attempts: 5,
+    lease_owner: null,
+    lease_expires_at: null,
+    lease_epoch: null,
+    last_error: null,
+    created_at: '2026-01-01T00:00:00+00:00',
+    updated_at: '2026-01-01T00:00:00+00:00',
+    ...overrides,
+  };
+}
+
+export function makeBudget(overrides: Partial<ModelBudget> = {}): ModelBudget {
+  return {
+    id: 'budget1',
+    scope: 'installation',
+    scope_id: null,
+    period: 'monthly',
+    limit_amount: '0.000000',
+    spent_amount: '0.000000',
+    currency: 'USD',
+    updated_at: '2026-01-01T00:00:00+00:00',
+    ...overrides,
+  };
+}
+
+export function makeProjectBudget(
+  overrides: Partial<ModelBudget> = {},
+): ModelBudget {
+  return makeBudget({
+    id: 'pbudget1',
+    scope: 'project',
+    scope_id: 'p1',
+    limit_amount: '100.000000',
+    spent_amount: '42.500000',
+    ...overrides,
+  });
+}

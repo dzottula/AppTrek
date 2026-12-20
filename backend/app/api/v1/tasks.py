@@ -1,0 +1,492 @@
+"""Kanban task API: lifecycle commands, specs and work artefacts."""
+
+import uuid
+
+from fastapi import APIRouter, Depends, Header, Query, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy.orm import Session
+
+from app.api import idempotency as idem
+from app.api.deps import (
+    Principal,
+    client_ip,
+    enforce_scope,
+    get_db,
+    get_principal,
+    get_settings,
+    require_csrf,
+)
+from app.api.v1.schemas import (
+    ApprovalCreateRequest,
+    EvidenceCreateRequest,
+    EvidenceResolveRequest,
+    ReviewCreateRequest,
+    ReviewResolveRequest,
+    SpecRevisionCreateRequest,
+    SubmissionCreateRequest,
+    TaskCommandRequest,
+    TaskCreateRequest,
+    TaskPatchRequest,
+    TaskProfileRequest,
+)
+from app.api.v1.serializers import (
+    approval_dict,
+    evidence_dict,
+    review_dict,
+    review_resolution_dict,
+    spec_revision_dict,
+    submission_dict,
+    task_dict,
+    task_event_dict,
+)
+from app.config import Settings
+from app.core.logging import request_id_var
+from app.services import tasks as service
+from app.services.auth import utcnow
+
+router = APIRouter()
+
+
+@router.post("/projects/{project_id}/tasks", status_code=201)
+def create_task(
+    project_id: uuid.UUID,
+    body: TaskCreateRequest,
+    request: Request,
+    idempotency_key: str | None = Header(
+        default=None, alias="Idempotency-Key"
+    ),
+    principal: Principal = Depends(require_csrf),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    enforce_scope(principal, "tasks:write")
+    service.require_project_access(
+        db, actor_id=principal.participant_id, project_id=project_id
+    )
+    guard, replay = idem.begin(
+        db,
+        principal=principal,
+        request=request,
+        key=idempotency_key,
+        body=body,
+        ttl_hours=settings.idempotency_ttl_hours,
+    )
+    if replay is not None:
+        db.commit()
+        return JSONResponse(
+            status_code=replay["status"], content=replay["body"]
+        )
+    try:
+        task = service.create_task(
+            db,
+            actor=principal.participant,
+            project_id=project_id,
+            title=body.title,
+            complexity=body.complexity,
+            priority=body.priority,
+            acceptance_criteria=body.acceptance_criteria,
+            team=body.team,
+            description=body.description,
+            risk=body.risk,
+            autonomy=body.autonomy,
+            formality=body.formality,
+            now=utcnow(),
+            request_id=request_id_var.get(),
+            ip=client_ip(request),
+        )
+        payload = {"task": task_dict(task)}
+        idem.store(db, guard, status=201, body=payload)
+        db.commit()
+    except Exception:
+        idem.discard(db, guard)
+        raise
+    return payload
+
+
+@router.get("/projects/{project_id}/tasks")
+def list_tasks(
+    project_id: uuid.UUID,
+    state: str | None = Query(default=None),
+    principal: Principal = Depends(get_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    enforce_scope(principal, "tasks:read")
+    tasks = service.list_tasks(
+        db, actor=principal.participant, project_id=project_id, state=state
+    )
+    return {"tasks": [task_dict(t) for t in tasks]}
+
+
+@router.get("/tasks/{task_id}")
+def get_task(
+    task_id: uuid.UUID,
+    principal: Principal = Depends(get_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    enforce_scope(principal, "tasks:read")
+    task, _membership = service.get_task_for_actor(
+        db, actor=principal.participant, task_id=task_id
+    )
+    return {"task": task_dict(task)}
+
+
+@router.patch("/tasks/{task_id}")
+def patch_task(
+    task_id: uuid.UUID,
+    body: TaskPatchRequest,
+    request: Request,
+    principal: Principal = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> dict:
+    enforce_scope(principal, "tasks:write")
+    changes = body.model_dump(
+        exclude={"expected_version"}, exclude_none=True
+    )
+    task = service.patch_task(
+        db,
+        actor=principal.participant,
+        task_id=task_id,
+        expected_version=body.expected_version,
+        changes=changes,
+        now=utcnow(),
+        request_id=request_id_var.get(),
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {"task": task_dict(task)}
+
+
+@router.post("/tasks/{task_id}/profile")
+def change_profile(
+    task_id: uuid.UUID,
+    body: TaskProfileRequest,
+    request: Request,
+    principal: Principal = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> dict:
+    enforce_scope(principal, "tasks:write")
+    changes = body.model_dump(
+        exclude={"expected_version", "reason"}, exclude_none=True
+    )
+    task = service.change_profile(
+        db,
+        actor=principal.participant,
+        task_id=task_id,
+        expected_version=body.expected_version,
+        changes=changes,
+        reason=body.reason,
+        now=utcnow(),
+        request_id=request_id_var.get(),
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {"task": task_dict(task)}
+
+
+@router.post("/tasks/{task_id}/commands")
+def run_command(
+    task_id: uuid.UUID,
+    body: TaskCommandRequest,
+    request: Request,
+    idempotency_key: str | None = Header(
+        default=None, alias="Idempotency-Key"
+    ),
+    principal: Principal = Depends(require_csrf),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    enforce_scope(principal, "tasks:write")
+    guard, replay = idem.begin(
+        db,
+        principal=principal,
+        request=request,
+        key=idempotency_key,
+        body=body,
+        ttl_hours=settings.idempotency_ttl_hours,
+    )
+    if replay is not None:
+        db.commit()
+        return JSONResponse(
+            status_code=replay["status"], content=replay["body"]
+        )
+    try:
+        task = service.run_command(
+            db,
+            actor=principal.participant,
+            task_id=task_id,
+            command=body.command,
+            expected_version=body.expected_version,
+            assignee_participant_id=body.assignee_participant_id,
+            reason=body.reason,
+            now=utcnow(),
+            request_id=request_id_var.get(),
+            ip=client_ip(request),
+        )
+        payload = {"task": task_dict(task)}
+        idem.store(db, guard, status=200, body=payload)
+        db.commit()
+    except Exception:
+        idem.discard(db, guard)
+        raise
+    return payload
+
+
+@router.get("/tasks/{task_id}/spec-revisions")
+def list_spec_revisions(
+    task_id: uuid.UUID,
+    principal: Principal = Depends(get_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    enforce_scope(principal, "tasks:read")
+    revisions = service.list_spec_revisions(
+        db, actor=principal.participant, task_id=task_id
+    )
+    return {"spec_revisions": [spec_revision_dict(r) for r in revisions]}
+
+
+@router.post("/tasks/{task_id}/spec-revisions", status_code=201)
+def create_spec_revision(
+    task_id: uuid.UUID,
+    body: SpecRevisionCreateRequest,
+    request: Request,
+    principal: Principal = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> dict:
+    enforce_scope(principal, "tasks:write")
+    revision = service.create_spec_revision(
+        db,
+        actor=principal.participant,
+        task_id=task_id,
+        body=body.body,
+        expected_version=body.expected_version,
+        criteria=(
+            [item.model_dump() for item in body.criteria]
+            if body.criteria is not None
+            else None
+        ),
+        now=utcnow(),
+        request_id=request_id_var.get(),
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {"spec_revision": spec_revision_dict(revision)}
+
+
+@router.post("/tasks/{task_id}/submissions", status_code=201)
+def create_submission(
+    task_id: uuid.UUID,
+    body: SubmissionCreateRequest,
+    request: Request,
+    principal: Principal = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> dict:
+    enforce_scope(principal, "tasks:write")
+    submission = service.create_submission(
+        db,
+        actor=principal.participant,
+        task_id=task_id,
+        summary=body.summary,
+        payload=body.payload,
+        on_behalf_of=body.on_behalf_of,
+        spec_revision_id=body.spec_revision_id,
+        now=utcnow(),
+        request_id=request_id_var.get(),
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {"submission": submission_dict(submission)}
+
+
+@router.get("/tasks/{task_id}/submissions")
+def list_submissions(
+    task_id: uuid.UUID,
+    principal: Principal = Depends(get_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    enforce_scope(principal, "tasks:read")
+    submissions = service.list_submissions(
+        db, actor=principal.participant, task_id=task_id
+    )
+    evidence = service.evidence_by_submission(db, task_id=task_id, submissions=submissions)
+    return {"submissions": [
+        {**submission_dict(s), "evidence": [evidence_dict(e) for e in evidence[s.id]]}
+        for s in submissions
+    ]}
+
+
+@router.post("/tasks/{task_id}/reviews", status_code=201)
+def create_review(
+    task_id: uuid.UUID,
+    body: ReviewCreateRequest,
+    request: Request,
+    principal: Principal = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> dict:
+    enforce_scope(principal, "tasks:write")
+    review = service.create_review(
+        db,
+        actor=principal.participant,
+        task_id=task_id,
+        submission_id=body.submission_id,
+        verdict=body.verdict,
+        comment=body.comment,
+        now=utcnow(),
+        request_id=request_id_var.get(),
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {"review": review_dict(review)}
+
+
+@router.post(
+    "/tasks/{task_id}/reviews/{review_id}/resolve", status_code=201
+)
+def resolve_review(
+    task_id: uuid.UUID,
+    review_id: uuid.UUID,
+    body: ReviewResolveRequest,
+    request: Request,
+    principal: Principal = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> dict:
+    enforce_scope(principal, "tasks:write")
+    resolution = service.resolve_review(
+        db,
+        actor=principal.participant,
+        task_id=task_id,
+        review_id=review_id,
+        comment=body.comment,
+        now=utcnow(),
+        request_id=request_id_var.get(),
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {"review_resolution": review_resolution_dict(resolution)}
+
+
+@router.post("/tasks/{task_id}/approvals", status_code=201)
+def create_approval(
+    task_id: uuid.UUID,
+    body: ApprovalCreateRequest,
+    request: Request,
+    principal: Principal = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> dict:
+    enforce_scope(principal, "tasks:write")
+    approval = service.create_approval(
+        db,
+        actor=principal.participant,
+        task_id=task_id,
+        kind=body.kind,
+        decision=body.decision,
+        comment=body.comment,
+        now=utcnow(),
+        request_id=request_id_var.get(),
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {"approval": approval_dict(approval)}
+
+
+@router.post("/tasks/{task_id}/submissions/{submission_id}/ci-evidence", status_code=201)
+def verify_ci_evidence(
+    task_id: uuid.UUID,
+    submission_id: uuid.UUID,
+    request: Request,
+    criterion: str = Query(min_length=1, max_length=64),
+    principal: Principal = Depends(require_csrf),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    enforce_scope(principal, "tasks:write")
+    enforce_scope(principal, "projects:read")
+    evidence = service.create_evidence(
+        db, actor=principal.participant, task_id=task_id, submission_id=submission_id,
+        criterion=criterion, kind="ci", uri_or_text="", hash_value=None,
+        verify_ci_settings=settings, github_transport=getattr(request.app.state, "github_transport", None),
+        now=utcnow(), request_id=request_id_var.get(), ip=client_ip(request),
+    )
+    db.commit()
+    return {"evidence": evidence_dict(evidence)}
+
+
+@router.post("/tasks/{task_id}/evidence", status_code=201)
+def create_evidence(
+    task_id: uuid.UUID,
+    body: EvidenceCreateRequest,
+    request: Request,
+    principal: Principal = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> dict:
+    enforce_scope(principal, "tasks:write")
+    evidence = service.create_evidence(
+        db,
+        actor=principal.participant,
+        task_id=task_id,
+        kind=body.kind,
+        uri_or_text=body.uri_or_text,
+        hash_value=body.hash,
+        submission_id=body.submission_id,
+        criterion=body.criterion,
+        status=body.status,
+        source_kind=body.source_kind,
+        source_ref=body.source_ref,
+        now=utcnow(),
+        request_id=request_id_var.get(),
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {"evidence": evidence_dict(evidence)}
+
+
+@router.post(
+    "/tasks/{task_id}/evidence/{evidence_id}/resolve", status_code=201
+)
+def resolve_evidence(
+    task_id: uuid.UUID,
+    evidence_id: uuid.UUID,
+    body: EvidenceResolveRequest,
+    request: Request,
+    principal: Principal = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> dict:
+    enforce_scope(principal, "tasks:write")
+    resolution = service.resolve_evidence(
+        db,
+        actor=principal.participant,
+        task_id=task_id,
+        evidence_id=evidence_id,
+        status=body.status,
+        reason=body.reason,
+        now=utcnow(),
+        request_id=request_id_var.get(),
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {"evidence": evidence_dict(resolution)}
+
+
+@router.get("/tasks/{task_id}/events")
+def list_events(
+    task_id: uuid.UUID,
+    principal: Principal = Depends(get_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    enforce_scope(principal, "tasks:read")
+    events = service.list_events(
+        db, actor=principal.participant, task_id=task_id
+    )
+    return {"events": [task_event_dict(e) for e in events]}
+
+
+@router.get("/tasks/{task_id}/policy-decisions")
+def policy_decision(
+    task_id: uuid.UUID,
+    action: str = Query(...),
+    principal: Principal = Depends(get_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    enforce_scope(principal, "tasks:read")
+    return service.policy_decision(
+        db, actor=principal.participant, task_id=task_id, action=action
+    )

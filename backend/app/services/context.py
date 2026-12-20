@@ -1,0 +1,414 @@
+"""Deterministic context manifest builder for colleague runs.
+
+Only explicit sources are placed into the prompt: the colleague persona, the
+task and its latest spec, documents referenced by ``doc:<key>`` in the trigger
+message, and recent discussion messages. The manifest stores source identifiers
+and revision numbers but never the prompt or document bodies; it is an audit
+record, not a copy of the private context.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.config import Settings
+from app.models.collab import Discussion, Message
+from app.models.colleague_runtime import ContextManifest
+from app.models.gateway import Colleague, ColleagueRevision, ModelConfig
+from app.models.participant import Participant
+from app.models.task import Task
+from app.models.work import SpecRevision
+from app.services import documents as documents_service
+
+POLICY_TEXT = (
+    "You are a collaborator inside the AppTrek project management system.\n"
+    "Rules:\n"
+    "- Read project data only through the provided tools.\n"
+    "- You cannot execute code, run shell commands, access the network or "
+    "write files.\n"
+    "- Never invent task, document, message or proposal identifiers.\n"
+    "- Create tasks only through the propose_task tool; a human must approve.\n"
+    "- Keep answers concise and match the language of the trigger message.\n"
+)
+
+_DOC_REFERENCE = re.compile(r"doc:([A-Za-z0-9._/-]{1,255})")
+
+
+@dataclass
+class _Block:
+    kind: str
+    item_id: str | None
+    revision: int | None
+    sha256: str
+    text: str
+    priority: int
+    order: float
+    section: str
+    mandatory: bool = False
+
+    def item(self) -> dict:
+        return {
+            "kind": self.kind,
+            "id": self.item_id,
+            "revision": self.revision,
+            "sha256": self.sha256,
+            "chars": len(self.text),
+        }
+
+
+def _digest(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _message_author_handles(
+    db: Session, messages: list[Message]
+) -> dict[uuid.UUID, str]:
+    ids = {message.author_participant_id for message in messages}
+    if not ids:
+        return {}
+    rows = db.execute(
+        select(Participant.id, Participant.handle).where(Participant.id.in_(ids))
+    ).all()
+    return {row[0]: row[1] for row in rows}
+
+
+def _render_blocks(
+    *,
+    kept: list[_Block],
+    messages_by_id: dict[uuid.UUID, Message],
+    handles: dict[uuid.UUID, str],
+) -> str:
+    sections: dict[str, list[str]] = {
+        "task": [],
+        "spec": [],
+        "document": [],
+        "discussion": [],
+    }
+    kept_messages: list[_Block] = []
+    for block in kept:
+        if block.section == "discussion":
+            kept_messages.append(block)
+        elif block.section in sections:
+            sections[block.section].append(block.text)
+
+    if kept_messages:
+        kept_messages.sort(key=lambda block: block.order)
+        for block in kept_messages:
+            message = messages_by_id.get(uuid.UUID(block.item_id)) if block.item_id else None
+            if message is None:
+                sections["discussion"].append(block.text)
+                continue
+            handle = handles.get(message.author_participant_id, "unknown")
+            sections["discussion"].append(
+                f"[{message.number}] @{handle}: {message.body}"
+            )
+
+    parts: list[str] = []
+    if sections["task"]:
+        parts.append("## Task\n" + "\n\n".join(sections["task"]))
+    if sections["spec"]:
+        parts.append("## Task specification\n" + "\n\n".join(sections["spec"]))
+    if sections["document"]:
+        parts.append("## Referenced documents\n" + "\n\n".join(sections["document"]))
+    if sections["discussion"]:
+        parts.append(
+            "## Recent discussion\n" + "\n".join(sections["discussion"])
+        )
+    if not parts:
+        parts.append("No project context was found for this request.")
+    return "\n\n".join(parts)
+
+
+def build_context(
+    db: Session,
+    *,
+    run,
+    colleague: Colleague,
+    revision: ColleagueRevision,
+    discussion: Discussion,
+    trigger_message: Message,
+    settings: Settings,
+    now: datetime,
+    step: int = 1,
+    token_limit: int | None = None,
+    persist: bool = True,
+    personal_chat: bool = False,
+) -> tuple[ContextManifest | None, list[dict]]:
+    """Build a bounded prompt and persist its manifest."""
+
+    divisor = max(1, settings.gateway_prompt_chars_per_token)
+    token_limit = token_limit or settings.colleague_context_token_limit
+    budget_chars = max(0, token_limit * divisor - len(POLICY_TEXT) - 500)
+
+    blocks: list[_Block] = []
+
+    persona = revision.persona_text
+    blocks.append(
+        _Block(
+            kind="colleague_persona",
+            item_id=str(revision.id),
+            revision=revision.revision_number,
+            sha256=_digest(persona),
+            text=persona,
+            priority=0,
+            order=0,
+            section="persona",
+            mandatory=True,
+        )
+    )
+
+    task: Task | None = None
+    if discussion.task_id is not None:
+        task = db.get(Task, discussion.task_id)
+
+    if task is not None:
+        task_text = (
+            f"#{task.number} {task.title}\n"
+            f"state={task.state} risk={task.risk} autonomy={task.autonomy} "
+            f"formality={task.formality}\n"
+            f"{task.description or ''}"
+        ).strip()
+        blocks.append(
+            _Block(
+                kind="task",
+                item_id=str(task.id),
+                revision=task.version,
+                sha256=_digest(task_text),
+                text=task_text,
+                priority=1,
+                order=0,
+                section="task",
+            )
+        )
+        spec = db.execute(
+            select(SpecRevision)
+            .where(SpecRevision.task_id == task.id)
+            .order_by(SpecRevision.number.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        if spec is not None:
+            blocks.append(
+                _Block(
+                    kind="spec_revision",
+                    item_id=str(spec.id),
+                    revision=spec.number,
+                    sha256=_digest(spec.body),
+                    text=spec.body,
+                    priority=1,
+                    order=1,
+                    section="spec",
+                )
+            )
+
+    for index, key in enumerate(
+        dict.fromkeys(_DOC_REFERENCE.findall(trigger_message.body or ""))
+    ):
+        document = documents_service.get_document_by_key(
+            db, project_id=run.project_id, key=key
+        )
+        if document is None:
+            continue
+        latest = documents_service.latest_revision(db, document.id)
+        if latest is None:
+            continue
+        text = f"### {document.title} ({document.key})\n{latest.content}"
+        blocks.append(
+            _Block(
+                kind="document",
+                item_id=str(document.id),
+                revision=latest.revision_number,
+                sha256=latest.sha256,
+                text=text,
+                priority=2,
+                order=index,
+                section="document",
+            )
+        )
+
+    message_limit = max(1, settings.colleague_context_message_limit)
+    history = select(Message).where(Message.discussion_id == run.discussion_id)
+    if personal_chat:
+        history = history.where(Message.hidden_at.is_(None), Message.moderated_at.is_(None),
+                                Message.number <= trigger_message.number)
+    recent = list(
+        db.execute(
+            history.order_by(Message.number.desc())
+            .limit(message_limit)
+        ).scalars()
+    )
+    recent.reverse()
+    messages_by_id = {message.id: message for message in recent}
+    handles = _message_author_handles(db, recent)
+
+    for message in recent:
+        body = message.body or ""
+        blocks.append(
+            _Block(
+                kind="discussion_message",
+                item_id=str(message.id),
+                revision=message.current_revision_number,
+                sha256=_digest(body),
+                text=body,
+                priority=3,
+                order=-float(message.number),
+                section="discussion",
+                mandatory=message.id == trigger_message.id,
+            )
+        )
+
+    used = 0
+    kept: list[_Block] = []
+    dropped: list[_Block] = []
+    for block in sorted(blocks, key=lambda item: (item.priority, item.order)):
+        cost = len(block.text)
+        if block.mandatory or used + cost <= budget_chars:
+            used += cost
+            kept.append(block)
+        else:
+            dropped.append(block)
+
+    system_text = f"{persona}\n\n{POLICY_TEXT}"
+    user_text = _render_blocks(
+        kept=kept,
+        messages_by_id=messages_by_id,
+        handles=handles,
+    )
+
+    prompt_chars = len(system_text) + len(user_text)
+    token_estimate = (prompt_chars + divisor - 1) // divisor
+
+    manifest: ContextManifest | None = None
+    if persist:
+        config = db.get(ModelConfig, revision.model_config_id)
+        manifest = ContextManifest(
+            id=uuid.uuid4(),
+            run_id=run.id,
+            project_id=run.project_id,
+            colleague_revision_id=revision.id,
+            model_config_id=revision.model_config_id,
+            provider_id=config.provider_id if config is not None else None,
+            purpose="chat",
+            step=step,
+            breakdown={
+                "system": _estimate_tokens(system_text, divisor),
+                "schemas": 0,
+                "history": _estimate_tokens(user_text, divisor),
+                "tool_outputs": 0,
+                "reserve": settings.colleague_context_reserve_tokens,
+            },
+            items=[block.item() for block in kept],
+            dropped_items=[block.item() for block in dropped],
+            token_estimate=token_estimate,
+            token_limit=token_limit,
+            truncated=bool(dropped),
+            created_at=now,
+        )
+        db.add(manifest)
+        db.flush()
+
+    messages = [
+        {"role": "system", "content": system_text},
+        {"role": "user", "content": user_text},
+    ]
+    return manifest, messages
+
+
+def _estimate_tokens(text: str, divisor: int) -> int:
+    return (len(text) + divisor - 1) // divisor
+
+
+def build_step_manifest(
+    db: Session,
+    *,
+    run,
+    step: int,
+    messages: list[dict],
+    tools: list[dict] | None,
+    revision: ColleagueRevision,
+    settings: Settings,
+    now: datetime,
+    token_limit: int,
+) -> tuple[ContextManifest, bool]:
+    """Record the manifest for one model call and report context overflow.
+
+    The token count is a deterministic character-based estimate split into the
+    system prompt, tool schemas, conversation history and tool outputs, plus a
+    fixed reserve for the answer. When the estimate exceeds the limit the caller
+    blocks the run (``context_overflow``) without reaching the provider. Tool
+    output bodies are never stored, only their digests and call ids.
+    """
+
+    divisor = max(1, settings.gateway_prompt_chars_per_token)
+    system_chars = 0
+    history_chars = 0
+    tool_chars = 0
+    tool_outputs: list[dict] = []
+    for message in messages:
+        role = message.get("role")
+        content = message.get("content")
+        text = content if isinstance(content, str) else json.dumps(
+            content, ensure_ascii=False
+        )
+        if role == "system":
+            system_chars += len(text)
+        elif role == "tool":
+            tool_chars += len(text)
+            tool_outputs.append(
+                {
+                    "tool_call_id": message.get("tool_call_id"),
+                    "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                }
+            )
+        else:
+            history_chars += len(text)
+    schema_chars = len(json.dumps(tools or [], ensure_ascii=False))
+    breakdown = {
+        "system": (system_chars + divisor - 1) // divisor,
+        "schemas": (schema_chars + divisor - 1) // divisor,
+        "history": (history_chars + divisor - 1) // divisor,
+        "tool_outputs": (tool_chars + divisor - 1) // divisor,
+        "reserve": settings.colleague_context_reserve_tokens,
+    }
+    total = sum(breakdown.values())
+    config = db.get(ModelConfig, revision.model_config_id)
+    manifest = ContextManifest(
+        id=uuid.uuid4(),
+        run_id=run.id,
+        project_id=run.project_id,
+        colleague_revision_id=revision.id,
+        model_config_id=revision.model_config_id,
+        provider_id=config.provider_id if config is not None else None,
+        purpose="chat",
+        step=step,
+        items=[
+            {
+                "kind": "prompt",
+                "id": f"step:{step}",
+                "revision": None,
+                "sha256": hashlib.sha256(
+                    json.dumps(messages, ensure_ascii=False, sort_keys=True).encode(
+                        "utf-8"
+                    )
+                ).hexdigest(),
+                "chars": system_chars + history_chars + tool_chars,
+            }
+        ],
+        dropped_items=[],
+        breakdown=breakdown,
+        tool_outputs=tool_outputs,
+        token_estimate=total,
+        token_limit=token_limit,
+        truncated=False,
+        created_at=now,
+    )
+    db.add(manifest)
+    db.flush()
+    return manifest, total > token_limit
