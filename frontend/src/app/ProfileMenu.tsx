@@ -16,6 +16,7 @@ const ITEMS: ProfileItem[] = [
   { to: '/skills', labelKey: 'nav.skills' },
   { to: '/knowledge', labelKey: 'nav.knowledge' },
   { to: '/statistics', labelKey: 'nav.globalStatistics' },
+  { to: '/logs', labelKey: 'nav.logs' },
   { to: '/settings', labelKey: 'nav.settings' },
 ];
 

@@ -14,6 +14,7 @@ from app.api.v1 import (
     instance,
     invitations,
     jobs,
+    logs,
     participants,
     projects,
     repository,
@@ -24,6 +25,7 @@ from app.api.v1 import (
 )
 
 api_router = APIRouter(prefix="/api/v1")
+api_router.include_router(logs.router, tags=["logs"])
 api_router.include_router(system.router, tags=["system"])
 api_router.include_router(auth.router, tags=["auth"])
 api_router.include_router(participants.router, tags=["participants"])

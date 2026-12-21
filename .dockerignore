@@ -15,4 +15,15 @@ __pycache__
 *.pyc
 docs
 *.md
+*.env
+*.pem
+*.key
+*.dump
+*.enc
+*.gpg
+*.log
+backups
+frontend
+tools
+scripts
 .github

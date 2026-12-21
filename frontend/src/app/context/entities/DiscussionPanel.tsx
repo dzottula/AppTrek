@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { describeApiError } from '../../../api/errors';
 import type {
+  ColleagueRun,
   Discussion,
   Message,
   MessageRevision,
@@ -61,6 +62,26 @@ export function DiscussionPanel({ discussionId }: { discussionId: string }) {
   // Переписка свёрнута по умолчанию (DISC-01); предложения тоже раскрываются
   // по явной команде (CR-14).
   const [threadOpen, setThreadOpen] = useState(false);
+  const [turns, setTurns] = useState<ColleagueRun[]>([]);
+  useEffect(() => {
+    setTurns([]);
+    if (!threadOpen || !client.listDiscussionRuns || !messages.some(m => m.body?.includes('@'))) return;
+    let live = true;
+    let busy = false;
+    async function read() {
+      if (busy || document.hidden) return;
+      busy = true;
+      try {
+        const result = await client.listDiscussionRuns(discussionId);
+        if (live) setTurns(result ?? []);
+      } catch {
+        if (live) setTurns([]);
+      } finally { busy = false; }
+    }
+    void read();
+    const timer = setInterval(read, 7000);
+    return () => { live = false; clearInterval(timer); };
+  }, [threadOpen, client, discussionId, messages]);
   const [proposalsOpen, setProposalsOpen] = useState(false);
 
   const [messageBody, setMessageBody] = useState('');
@@ -416,6 +437,10 @@ export function DiscussionPanel({ discussionId }: { discussionId: string }) {
                       {formatDateTime(message.created_at, lang)}
                     </span>
                   </div>
+                  {turns.filter(r => r.trigger_message_id === message.id).map(r =>
+                    <Link className="link" key={r.id} to={'/logs?operation=' + r.id}>
+                      {lang === 'ru' ? 'Диагностика' : 'Diagnostics'} · {r.error_code || r.status}
+                    </Link>)}
                   {system ? (
                     <div className="notice">
                       <strong>{t('discussions.systemMessage')}</strong>

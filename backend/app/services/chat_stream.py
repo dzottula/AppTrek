@@ -398,7 +398,7 @@ class _ResponseAccumulator:
         _fail("tool_call")
 
 
-def parse_text_stream(lines: Iterable[str], *, max_chars: int) -> str:
+def parse_text_stream(lines: Iterable[str], *, max_chars: int, metrics=None) -> str:
     """Parse an OpenAI Responses API SSE stream into the final answer text.
 
     ``lines`` is an iterable of decoded SSE lines without line endings (as
@@ -473,7 +473,21 @@ def parse_text_stream(lines: Iterable[str], *, max_chars: int) -> str:
             if not isinstance(payload, dict):
                 _fail("malformed")
             result = accumulator.handle(payload)
+            if metrics is not None and payload.get("type") == "response.output_text.delta":
+                import time
+                metrics.setdefault("first", time.perf_counter())
             if result is not None:
+                if metrics is not None:
+                    response = payload.get("response") or {}
+                    usage = response.get("usage")
+                    if isinstance(usage, dict):
+                        for name in ("input_tokens", "output_tokens"):
+                            count = usage.get(name)
+                            if type(count) is int and 0 <= count < 2**31:
+                                metrics[name] = count
+                    model = response.get("model")
+                    if isinstance(model, str) and 0 < len(model) <= 255:
+                        metrics["model"] = model
                 return result
             continue
 

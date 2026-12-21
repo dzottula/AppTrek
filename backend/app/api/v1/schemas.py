@@ -389,7 +389,7 @@ class ResumeRequest(BaseModel):
 
 
 # --- Model Gateway (ТЗ-03 stage 1) --------------------------------------
-ProviderKind = Literal["openai_compatible"]
+ProviderKind = Literal["openai_compatible", "openai_responses", "anthropic_messages"]
 ColleagueRole = Literal["system_secretary", "developer", "reviewer"]
 RunPurpose = Literal["chat", "proposal", "summary", "review"]
 
@@ -423,6 +423,7 @@ class ModelProviderCreateRequest(BaseModel):
 
 
 class ModelProviderPatchRequest(BaseModel):
+    kind: ProviderKind | None = None
     model_config = ConfigDict(extra="forbid")
 
     name: Annotated[str, Field(min_length=1, max_length=200)] | None = None
@@ -438,6 +439,26 @@ class ModelProviderPatchRequest(BaseModel):
 class ModelProviderTestRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    model_id: Annotated[str, Field(min_length=1, max_length=255)] | None = None
+
+
+class ModelProviderDraftTestRequest(BaseModel):
+    """Connection test against the current (unsaved) form values.
+
+    ``api_key`` semantics: when the field is present in the request the draft
+    key is used verbatim (empty string/null means "no key"); when it is absent
+    and ``provider_id`` points at an existing provider, that provider's stored
+    encrypted key is used instead.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    base_url: Annotated[str, Field(min_length=1, max_length=500)]
+    api_key: Annotated[str | None, Field(default=None, max_length=4096)] = None
+    timeout_seconds: int = Field(default=30, ge=1, le=600)
+    kind: ProviderKind | None = None
+    discover_only: bool = False
+    provider_id: uuid.UUID | None = None
     model_id: Annotated[str, Field(min_length=1, max_length=255)] | None = None
 
 
@@ -468,6 +489,9 @@ class ModelConfigPatchRequest(BaseModel):
     currency: Annotated[str, Field(min_length=3, max_length=3)] | None = None
 
 
+ColleagueKind = Literal["internal", "external"]
+
+
 class ColleagueCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -475,17 +499,30 @@ class ColleagueCreateRequest(BaseModel):
     handle: Handle
     role: ColleagueRole
     portrait_path: Annotated[str | None, Field(default=None, max_length=500)] = None
-    persona_text: Annotated[str, Field(min_length=1)]
-    model_config_id: uuid.UUID
+    # ADR-057: ``internal`` requires a persona and an AppTrek model config;
+    # ``external`` works through an external harness and takes neither.
+    kind: ColleagueKind = "internal"
+    persona_text: Annotated[str | None, Field(min_length=1)] = None
+    model_config_id: uuid.UUID | None = None
     temperature: float = Field(default=0.7, ge=0, le=2)
     max_tokens: int = Field(default=1024, ge=1, le=200000)
+
+
+class ColleaguePatchRequest(BaseModel):
+    """Authorized kind change (ADR-057). Identity, revisions and links persist."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: ColleagueKind | None = None
+    model_config_id: uuid.UUID | None = None
+    persona_text: Annotated[str | None, Field(min_length=1)] = None
 
 
 class ColleagueRevisionCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     persona_text: Annotated[str, Field(min_length=1)]
-    model_config_id: uuid.UUID
+    model_config_id: uuid.UUID | None = None
     temperature: float = Field(default=0.7, ge=0, le=2)
     max_tokens: int = Field(default=1024, ge=1, le=200000)
 

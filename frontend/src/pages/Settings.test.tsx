@@ -578,8 +578,8 @@ describe('settings: honest read-only groups', () => {
       screen.getByRole('button', { name: ru['settings.group.audit'] }),
     );
     expect(
-      await screen.findByText(ru['settings.auditNotConnected']),
-    ).toBeInTheDocument();
+      await screen.findByRole('link', {name: ru['nav.logs'] + ' · ' + ru['settings.group.audit']}),
+    ).toHaveAttribute('href', '/logs?tab=audit');
     expect(screen.queryByText(ru['gateway.create'])).not.toBeInTheDocument();
   });
 

@@ -360,7 +360,7 @@ function StorageSection() {
 
 function AuditSection() {
   const { t } = useI18n();
-  return <EmptyState description={t('settings.auditNotConnected')} />;
+  return <Link className="link" to="/logs?tab=audit">{t('nav.logs')} · {t('settings.group.audit')}</Link>;
 }
 
 function AboutSection() {

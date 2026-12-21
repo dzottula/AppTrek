@@ -434,6 +434,16 @@ export function makeApi(
     testModelProvider: vi
       .fn()
       .mockResolvedValue({ ok: true, latency_ms: 12, error_code: null }),
+    testModelProviderDraft: vi
+      .fn()
+      .mockResolvedValue({ ok: true, latency_ms: 12, error_code: null }),
+    refreshProviderModels: vi.fn().mockResolvedValue({
+      ok: true,
+      latency_ms: 10,
+      error_code: null,
+      models_discovered: 0,
+      created: 0,
+    }),
     listModelConfigs: vi.fn().mockResolvedValue([]),
     createModelConfig: vi.fn().mockResolvedValue(makeConfig()),
     patchModelConfig: vi.fn().mockResolvedValue(makeConfig()),
@@ -445,6 +455,15 @@ export function makeApi(
       .fn()
       .mockResolvedValue([makeRevision()]),
     createColleague: vi.fn().mockResolvedValue(makeColleague()),
+    updateColleague: vi.fn().mockResolvedValue(makeColleague()),
+    getColleagueStats: vi.fn().mockResolvedValue({
+      colleague_id: 'col1',
+      kind: 'internal',
+      assignments_total: null,
+      submissions_total: null,
+      reviews_total: null,
+      model_runs_total: 0,
+    }),
     addColleagueRevision: vi.fn().mockResolvedValue(makeRevision()),
     disableColleague: vi
       .fn()
@@ -660,6 +679,8 @@ export function makeColleague(overrides: Partial<Colleague> = {}): Colleague {
     portrait_path: null,
     role: 'developer',
     status: 'active',
+    kind: 'internal',
+    participant_id: null,
     created_at: '2026-01-01T00:00:00+00:00',
     revision: makeRevision(),
     ...overrides,

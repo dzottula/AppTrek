@@ -13,6 +13,7 @@ from decimal import Decimal
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    Computed,
     DateTime,
     ForeignKey,
     Index,
@@ -29,9 +30,14 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
 
-PROVIDER_KINDS = ("openai_compatible", "chatgpt_plan")
+PROVIDER_KINDS = ('openai_compatible', 'openai_responses', 'anthropic_messages', 'chatgpt_plan')
 COLLEAGUE_ROLES = ("system_secretary", "developer", "reviewer")
 COLLEAGUE_STATUSES = ("active", "disabled")
+# ADR-057: ``internal`` is managed by the AppTrek runtime (model provider
+# binding required); ``external`` works through an external harness and never
+# receives an AppTrek model call. The kind organizes the work, it grants no
+# rights and does not change team standing.
+COLLEAGUE_KINDS = ("internal", "external")
 RUN_PURPOSES = ("chat", "proposal", "summary", "review")
 RUN_STATUSES = ("ok", "error", "timeout", "blocked")
 BUDGET_SCOPES = ("installation", "project")
@@ -42,7 +48,11 @@ class ModelProvider(Base):
     __tablename__ = "model_provider"
     __table_args__ = (
         CheckConstraint(
-            "kind IN ('openai_compatible', 'chatgpt_plan')", name="ck_model_provider_kind"
+            "kind IN ('openai_compatible', 'openai_responses', 'anthropic_messages', 'chatgpt_plan')", name="ck_model_provider_kind"
+        ),
+        CheckConstraint(
+            "(kind='openai_compatible' OR (kind='chatgpt_plan') = (api_key_encrypted IS NULL))",
+            name="ck_provider_auth",
         ),
         CheckConstraint(
             "timeout_seconds > 0", name="ck_model_provider_timeout_positive"
@@ -60,10 +70,12 @@ class ModelProvider(Base):
     kind: Mapped[str] = mapped_column(
         String(32), nullable=False, server_default=text("'openai_compatible'")
     )
+    auth_method: Mapped[str] = mapped_column(String(16), Computed(
+        "CASE WHEN kind='chatgpt_plan' THEN 'siwc' WHEN api_key_encrypted IS NULL THEN 'none' ELSE 'api_key' END"))
     base_url: Mapped[str] = mapped_column(String(500), nullable=False)
     # Fernet ciphertext; the plaintext key never leaves the service boundary.
     api_key_encrypted: Mapped[str | None] = mapped_column(
-        String(1024), nullable=True
+        Text, nullable=True
     )
     timeout_seconds: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default=text("30")
@@ -163,6 +175,9 @@ class Colleague(Base):
             "status IN ('active', 'disabled')", name="ck_colleague_status"
         ),
         CheckConstraint(
+            "kind IN ('internal', 'external')", name="ck_colleague_kind"
+        ),
+        CheckConstraint(
             "handle ~ '^[a-z0-9_.-]{3,32}$'", name="ck_colleague_handle"
         ),
         # The system secretary (Даша) is unique per installation regardless of
@@ -193,6 +208,13 @@ class Colleague(Base):
     role: Mapped[str] = mapped_column(String(32), nullable=False)
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, server_default=text("'active'")
+    )
+    # ADR-057: how the colleague works. ``internal`` is driven by the AppTrek
+    # runtime (Model Gateway); ``external`` executes delegated tasks through an
+    # external harness in its own environment. Existing colleagues default to
+    # ``internal`` for data backward compatibility.
+    kind: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'internal'")
     )
     # The AI participant identity used to author colleague messages. Created
     # lazily so stage-1 colleagues without a participant keep working.
@@ -236,9 +258,11 @@ class ColleagueRevision(Base):
         ForeignKey("colleague.id", ondelete="CASCADE"), nullable=False
     )
     revision_number: Mapped[int] = mapped_column(Integer, nullable=False)
-    persona_text: Mapped[str] = mapped_column(Text, nullable=False)
-    model_config_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("model_config.id", ondelete="RESTRICT"), nullable=False
+    # Nullable for external colleagues (ADR-057): a persona-only revision or a
+    # revision without an AppTrek model binding is valid for them.
+    persona_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    model_config_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("model_config.id", ondelete="RESTRICT"), nullable=True
     )
     temperature: Mapped[Decimal] = mapped_column(
         Numeric(4, 3), nullable=False, server_default=text("0.7")

@@ -1,0 +1,76 @@
+# Only through scripts/fin00_lab.py in an isolated export, without the instance .env.
+x-backend: &backend
+  image: apptrek-lab:${FIN_SHA:?}
+  pull_policy: never
+  environment: &env
+    PYTHONDONTWRITEBYTECODE: "1"
+    APP_ENV: development
+    GATEWAY_EGRESS_ALLOWLIST: "127.0.0.1:9999"
+    APP_VERSION: ${FIN_SHA:?}
+    APP_SECRET_KEY: ${FIN_KEY:?}
+    SETUP_TOKEN: ${FIN_SETUP:?}
+    DATABASE_URL: postgresql+psycopg://fin:${FIN_DB:?}@db/fin
+  depends_on:
+    db:
+      condition: service_healthy
+services:
+  db:
+    image: postgres:16-alpine
+    pull_policy: never
+    environment:
+      POSTGRES_DB: fin
+      POSTGRES_USER: fin
+      POSTGRES_PASSWORD: ${FIN_DB:?}
+    volumes: [data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "fin", "-d", "fin"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  migrate:
+    <<: *backend
+    command: [python, -m, alembic, upgrade, head]
+  api:
+    <<: *backend
+    command: [python, -m, uvicorn, app.main:app, --host, 0.0.0.0, --port, "8000", --no-access-log]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/ready',timeout=3)"]
+      interval: 4s
+      timeout: 4s
+      retries: 20
+  worker:
+    <<: *backend
+    command: [python, -m, app.worker]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time; assert time.time()-os.stat('/tmp/worker-heartbeat').st_mtime < 45"]
+      interval: 4s
+      timeout: 3s
+      retries: 20
+  web:
+    image: nginx:stable-alpine
+    pull_policy: never
+    networks: [default, browser]
+    ports: ["127.0.0.1:18761:80"]
+    volumes:
+      - ./dist:/usr/share/nginx/html:ro
+      - ./fin00.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      api:
+        condition: service_healthy
+  tests:
+    <<: *backend
+    profiles: [tests]
+    environment:
+      <<: *env
+      APPTREK_IT: "1"
+      DATABASE_URL: postgresql+psycopg://fin:${FIN_DB:?}@db/fin_tests
+    image: apptrek-lab-tests:${FIN_SHA:?}
+    working_dir: /suite/backend
+    volumes: ["./src:/suite:ro"]
+    command: [python, -m, pytest, -q, -p, "no:cacheprovider"]
+networks:
+  browser: {}
+  default:
+    internal: true
+volumes:
+  data: {}

@@ -11,20 +11,24 @@ in the respective upstream distributions.
 
 | Component | Version | License |
 | --- | --- | --- |
-| FastAPI | 0.115.6 | MIT |
+| FastAPI | 0.168.3 | MIT |
 | Uvicorn | 0.34.0 | BSD-3-Clause |
 | SQLAlchemy | 2.0.36 | MIT |
 | Alembic | 1.14.0 | MIT |
 | psycopg (and psycopg-binary) | 3.2.3 | LGPL-3.0 |
 | pydantic-settings | 2.7.0 | MIT |
 | argon2-cffi | 23.1.0 | MIT |
-| cryptography | 44.0.0 | Apache-2.0 OR BSD-3-Clause |
+| cryptography | 51.0.1 | Apache-2.0 OR BSD-3-Clause |
 | httpx | 0.28.1 | BSD-3-Clause |
-| PyJWT | 2.12.1 | MIT |
+| PyJWT | 2.15.1 | MIT |
 | pytest (development only) | 8.3.4 | MIT |
 
 psycopg is used as an unmodified library linked at run time; no changes are
-made to it. The helper scripts under `scripts/` use the Python standard
+made to it. FastAPI brings additional transitive runtime dependencies:
+Starlette 1.11.2 (BSD-3-Clause), annotated-doc 0.0.7 (MIT) and
+opentelemetry-api 1.46.2 (Apache-2.0); the exact resolved versions of all
+direct and transitive packages are recorded by `pip freeze` in the installed
+environment and in the built image. The helper scripts under `scripts/` use the Python standard
 library only (plus Playwright/Node.js for the optional opt-in browser check
 under `backend/tests/`).
 

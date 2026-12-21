@@ -236,6 +236,7 @@ describe('profile menu (NAV-03)', () => {
       ru['nav.skills'],
       ru['nav.knowledge'],
       ru['nav.globalStatistics'],
+      ru['nav.logs'],
       ru['nav.settings'],
       ru['auth.logout'],
     ]);

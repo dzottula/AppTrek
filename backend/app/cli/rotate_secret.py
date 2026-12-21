@@ -8,7 +8,7 @@ Run with the *new* key in ``APP_SECRET_KEY`` and the former key(s) in
 
 ``--dry-run`` only checks that every stored value decrypts with one of the
 configured keys and changes nothing. The live run re-encrypts
-``human_account.totp_secret``, ``model_provider.api_key_encrypted`` and
+``human_account.totp_secret``, ``model_provider.api_key_encrypted``, encrypted SIWC credentials and pending grants, and
 ``repository_binding.token_encrypted`` with the new key and revokes every API
 token that is not revoked yet (scoped token digests are HMACs of the key and
 cannot be recomputed from the stored hash). Everything is written in one
@@ -42,7 +42,8 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.db import build_engine, build_sessionmaker
 from app.models.auth import ApiToken
-from app.models.gateway import ModelProvider
+from app.models.gateway import ChatPlan, ModelProvider
+from app.models.diagnostics import PlanLogin
 from app.models.human_account import HumanAccount
 from app.models.repository import RepositoryBinding
 from app.security.crypto import (
@@ -73,6 +74,10 @@ class _Target:
 _TARGETS = (
     _Target(HumanAccount, "participant_id", "totp_secret", "totp"),
     _Target(ModelProvider, "id", "api_key_encrypted", "provider_keys"),
+    _Target(ChatPlan, "provider_id", "credentials", "provider_keys"),
+    _Target(ChatPlan, "provider_id", "pending", "provider_keys"),
+    _Target(PlanLogin, "project_id", "credentials", "provider_keys"),
+    _Target(PlanLogin, "project_id", "pending", "provider_keys"),
     _Target(RepositoryBinding, "id", "token_encrypted", "repo_tokens"),
 )
 

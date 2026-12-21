@@ -876,6 +876,21 @@ def _archive_owner_membership(engine, project_id: str, participant_id: str):
     return hook
 
 
+def test_queued_turn_stops_after_kind_change(client, csrf_and_owner, session_factory, settings, gateway):
+    csrf, _ = csrf_and_owner
+    _, _, colleague = _agent(client, csrf)
+    project = _create_project(client, csrf)
+    discussion = _create_discussion(client, csrf, project["id"])
+    _post_message(client, csrf, discussion["id"], "@alice ping")
+    changed = client.patch(f"/api/v1/colleagues/{colleague['id']}",
+                           json={"kind": "external"}, headers={"X-CSRF-Token": csrf})
+    assert changed.status_code == 200, changed.text
+    _run_worker(session_factory, settings, gateway)
+    run = _only_run(client, discussion["id"])
+    assert run["status"] == "blocked" and run["error_code"] == "colleague_external"
+    assert not gateway.calls
+
+
 def test_snapshot_pins_config_and_blocks_when_it_is_disabled_mid_run(
     client: TestClient,
     csrf_and_owner,
@@ -1276,7 +1291,7 @@ def test_draft_import_rejects_bad_dependencies_paths_and_hashes(
     assert _count_rows(session_factory, "approval") == 0
 
 
-@pytest.mark.parametrize("mode", ["reply", "disconnect", "quota", "missing", "budget", "revoked", "other", "delegated", "author", "partial", "restart"])
+@pytest.mark.parametrize("mode", ["reply", "disconnect", "quota", "missing", "budget", "revoked", "other", "delegated", "author", "partial", "restart", "staged", "helper"])
 def test_chat_plan(client, csrf_and_owner, session_factory, settings, gateway, monkeypatch, mode):
     from app.models.collab import Message
     from app.models.ai_profile import AIProfile
@@ -1337,6 +1352,104 @@ def test_chat_plan(client, csrf_and_owner, session_factory, settings, gateway, m
         denied = client.post(path+"authorize", json=setup, headers=headers)
         assert denied.status_code == 409 and "codex_delegation_active" in denied.text
         return
+    if mode == "helper":
+        from concurrent.futures import ThreadPoolExecutor
+        settings.chatgpt_server_origin = "https://192.0.2.10"
+        settings.session_cookie_secure = True
+        assert client.post(path+"start", json={"consent":True}, headers=headers).status_code == 403
+        headers["Origin"] = settings.chatgpt_server_origin
+        start = client.post(path+"start", json={"consent": True}, headers=headers)
+        assert start.status_code == 200, start.text
+        cancelled = start.json()
+        assert client.post(path+"cancel", json={"operation_id":cancelled["operation_id"]}, headers=headers).status_code == 200
+        assert client.post("/api/v1/chatgpt/helper", json={"operation_id":cancelled["operation_id"]},
+            headers={"X-AppTrek-Ticket":cancelled["ticket"]}).status_code == 403
+        pair = client.post(path+"start", json={"consent":True}, headers=headers).json()
+        op = pair["operation_id"]
+        endpoint = "/api/v1/chatgpt/helper"
+        local = str(uuid.uuid4())
+        claim = dict(operation_id=op, host_id=local)
+        assert client.post(endpoint, json=claim).status_code == 403
+        first = {"X-AppTrek-Ticket":pair["ticket"]}
+        packet = client.post(endpoint, json=claim, headers=first)
+        assert packet.status_code == 200, packet.text
+        assert client.post(endpoint, json=claim, headers=first).status_code == 403
+        params = parse_qs(urlsplit(packet.json()["url"]).query)
+        assert params["ext_agent_host_id"] == ["urn:uuid:"+local]
+        assert params["redirect_uri"] == ["http://127.0.0.1:18089/chatgpt-callback.html"]
+        second = {"X-AppTrek-Ticket":packet.json()["ticket"]}
+        monkeypatch.setattr(chat_oauth, "verify", lambda *_: dict(access_token="fixture-access",
+            refresh_token="fixture-refresh", expires=9999999999, client_id="test", sub="u"))
+        transfer = dict(operation_id=op, client_id="test", grant={"id_token":"fixture-signed"})
+        result = client.post(endpoint, json=transfer, headers=second)
+        assert result.status_code == 200 and "fixture" not in result.text
+        assert client.post(endpoint, json=transfer, headers=second).status_code == 403
+        poll = client.post(path+"status", json={"operation_id":op}, headers=headers)
+        assert poll.json() == {"ready":True}
+        monkeypatch.setattr(plan_chat, "request_text", lambda *args: "OK")
+        selected = client.post(path+"select", json={**setup,"operation_id":op,"revision":None}, headers=headers)
+        assert selected.status_code == 200, selected.text
+        with session_factory() as db:
+            plan = db.scalar(select(ChatPlan))
+            assert str(plan.host_id) != local and "fixture" not in plan.credentials
+            saved = chat_oauth.unseal(settings, plan.credentials)
+            key = chat_session.generation(plan)
+            saved["expires"] = 0
+            plan.credentials = chat_oauth.seal(settings, saved)
+            db.commit()
+        calls = []
+        def renew(client, old):
+            calls.append(old["refresh_token"])
+            return dict(old, refresh_token="fixture-next", access_token="renewed", expires=9999999999)
+        monkeypatch.setattr(chat_oauth, "refresh", renew)
+        def read(_):
+            return chat_session.Sessions(session_factory).persistent(settings, key, "access")
+        with ThreadPoolExecutor(2) as pool:
+            assert list(pool.map(read, range(2))) == ["renewed", "renewed"]
+        assert calls == ["fixture-refresh"]
+        monkeypatch.setattr(chat_oauth, "revoke", lambda settings, saved: saved["refresh_token"] == "fixture-next")
+        assert client.post(path+"disconnect", headers=headers).json() == {"connected":False}
+        assert not client.post(path+"status", headers=headers).json()["connected"]
+        return
+    if mode == "staged":
+        monkeypatch.setattr(plan_chat, "discover", lambda *_: {"test-model":"Test", "other-model":"Other"})
+        start = client.post(path+"start", json={"consent": True}, headers=headers)
+        assert start.status_code == 200, start.text
+        op = start.json()["operation_id"]
+        state = parse_qs(urlsplit(start.json()["url"]).query)["state"][0]
+        cb = {"state": state, "code": "fixture-marker"}
+        finish = client.post(path+"finish", json=cb, headers=headers)
+        assert finish.status_code == 200, finish.text
+        assert client.post(path+"finish", json=cb, headers=headers).status_code == 409
+        assert client.post(path+"models?operation_id="+op, headers=headers).json()["models"] == ["test-model", "other-model"]
+        selection = {**setup, "revision": None, "operation_id": op}
+        assert client.post(path+"select", json={**selection, "model_id": "missing"}, headers=headers).status_code == 409
+        selected = client.post(path+"select", json=selection, headers=headers)
+        assert selected.status_code == 200, selected.text
+        assert client.post(path+"status", headers=headers).json()["connected"]
+        history = client.get("/api/v1/logs?tab=auth&operation="+op)
+        assert history.status_code == 200, history.text
+        assert {item["stage"] for item in history.json()["items"]} == {"start", "finish", "models", "select"}
+        assert "fixture-" not in history.text
+        for tab in ("audit", "auth", "models", "system", "events"):
+            report = client.post("/api/v1/logs/export", json={"tab":tab}, headers=headers)
+            assert report.status_code == 200, report.text
+            assert "fixture-" not in report.text
+        status = client.post(path+"status", headers=headers).json()
+        again = client.post(path+"start", json={"consent":True}, headers=headers).json()
+        assert "client_id=test" in again["url"]
+        again_state = parse_qs(urlsplit(again["url"]).query)["state"][0]
+        assert client.post(path+"finish", json={"state":again_state,"code":"fake"}, headers=headers).status_code == 200
+        change = {**selection, "operation_id":again["operation_id"], "model_id":"other-model"}
+        assert client.post(path+"select", json=change, headers=headers).status_code == 409
+        change["revision"] = status["revision"]
+        assert client.post(path+"select", json=change, headers=headers).status_code == 200
+        current = client.post(path+"status", headers=headers).json()
+        assert current["revision"] != status["revision"]
+        assert current["model"] == "other-model" and current["participant_id"] == str(actor)
+        assert client.post(path+"disconnect", headers=headers).status_code == 200
+        assert not client.post(path+"status", headers=headers).json()["connected"]
+        return
     start = client.post(path+"authorize", json=setup, headers=headers)
     assert start.status_code == 200, start.text
     state = parse_qs(urlsplit(start.json()["url"]).query)["state"][0]
@@ -1347,8 +1460,13 @@ def test_chat_plan(client, csrf_and_owner, session_factory, settings, gateway, m
     assert client.post(path+"callback", json=callback, headers=headers).status_code == 409
     with session_factory() as db:
         plan = db.scalar(select(ChatPlan))
-        assert chat_oauth.unseal(settings, plan.credentials) == {"client_id": "test", "sub": "u"}
+        assert "fixture-only" not in plan.credentials
+        assert chat_oauth.unseal(settings, plan.credentials)["access_token"] == "fixture-only"
         assert not plan.pending
+        if mode == "reply":
+            denied = client.patch(f"/api/v1/colleagues/{plan.colleague_id}",
+                                  json={"kind":"external"}, headers=headers)
+            assert denied.status_code == 403 and "chatgpt_access" in denied.text
         assert client.patch(f"/api/v1/model-providers/{plan.provider_id}",
                             json={"name":"other"}, headers=headers).status_code == 403
     calls = []
@@ -1401,19 +1519,71 @@ def test_chat_plan(client, csrf_and_owner, session_factory, settings, gateway, m
     _post_message(client, csrf, discussion["id"], "@codex привет")
     _post_message(client, csrf, discussion["id"], "later-message")
     if mode == "restart":
-        client.app.state.chat_sessions = chat_session.Sessions()
-        assert not client.post(path+"status", headers=headers).json()["connected"]
+        client.app.state.chat_sessions = chat_session.Sessions(session_factory)
+        assert client.post(path+"status", headers=headers).json()["connected"]
     if mode == "disconnect":
         assert client.post(path+"disconnect", headers=headers).json() == {"connected": False}
     _run_worker(session_factory, settings, gateway)
     run = _only_run(client, discussion["id"])
-    assert run["status"] == ("completed" if mode == "reply" else "blocked"), run["error_code"]
-    assert len(calls) == int(mode not in ("disconnect", "budget", "restart"))
+    assert run["status"] == ("completed" if mode in ("reply", "restart") else "blocked"), run["error_code"]
+    assert len(calls) == int(mode not in ("disconnect", "budget"))
     assert len(proxies) == 1 + len(calls)
+    history = client.get("/api/v1/logs?operation="+run["id"])
+    assert history.status_code == 200, history.text
+    rows = history.json()["items"]
+    assert any(item["source"] == "turn" for item in rows)
+    assert "fixture-only" not in history.text and "later-message" not in history.text
+    if calls:
+        assert any(item["stage"] == "provider_result" for item in rows)
+        assert any(item["source"] == "model" for item in rows)
+        page = client.get("/api/v1/logs?limit=1&operation="+run["id"]).json()
+        assert page["cursor"]
+        next_page = client.get("/api/v1/logs", params={"operation":run["id"], "cursor":page["cursor"]}).json()
+        assert page["items"][0]["id"] not in [r["id"] for r in next_page["items"]]
     if mode == "quota":
         assert run["error_code"] == "chatgpt_quota"
     if mode == "partial":
         assert run["error_code"] == "chatgpt_incomplete"
     with session_factory() as db:
         replies = db.scalars(select(Message.body).where(Message.author_participant_id == actor)).all()
-        assert replies == (["Ответ"] if mode == "reply" else [])
+        assert replies == (["Ответ"] if mode in ("reply", "restart") else [])
+
+
+def test_log_scope_and_retention(client, csrf_and_owner, session_factory):
+    from app.models.diagnostics import Observation, PlanLogin
+    from app.models.membership import Membership
+    from app.services.diagnostics import observe, prune
+    from datetime import timedelta
+
+    csrf, owner = csrf_and_owner
+    project = uuid.UUID(_create_project(client, csrf)["id"])
+    actor = uuid.UUID(str(owner))
+    op = uuid.uuid4()
+    with session_factory() as db:
+        observe(db, op, "auth", "finish", "error", project=project, owner=actor, code="chatgpt_scope")
+        observe(db, op, "auth", "hidden_owner", "error", project=project, owner=uuid.uuid4())
+        observe(db, op, "auth", "hidden_project", "error", project=uuid.uuid4(), owner=actor)
+        db.add(PlanLogin(project_id=project, owner_id=actor, pending="synthetic-pending",
+                         expires=utcnow()-timedelta(seconds=1)))
+        db.add(Observation(operation_id=op, owner_id=actor, project_id=project, source="auth",
+                           stage="expired", outcome="error", at=utcnow()-timedelta(days=31)))
+        db.commit()
+        prune(db, 30)
+        db.commit()
+    url = "/api/v1/logs?tab=auth&project="+str(project)
+    history = client.get(url)
+    assert history.status_code == 200 and history.headers["cache-control"] == "no-store"
+    assert "chatgpt_scope" in history.text and "callback_timeout" in history.text
+    assert "hidden_" not in history.text and "expired" not in history.text
+    assert "synthetic-pending" not in history.text
+    assert client.post("/api/v1/logs/export", json={"tab":"auth"}).status_code == 403
+    with session_factory() as db:
+        member = db.scalar(select(Membership).where(Membership.participant_id == actor,
+                                                    Membership.scope_id == project))
+        member.archived_at = utcnow()
+        db.commit()
+    assert client.get(url).json()["items"] == []
+    export = client.post("/api/v1/logs/export?format=csv",
+                         json={"tab":"auth","project":str(project)},
+                         headers={"X-CSRF-Token":csrf})
+    assert export.status_code == 200 and export.headers["X-Export-Count"] == "0"

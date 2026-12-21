@@ -108,6 +108,7 @@ def _settings(**overrides: str) -> Settings:
 
 def _provider(base_url: str) -> ModelProvider:
     return ModelProvider(
+        kind="openai_compatible",
         base_url=base_url,
         timeout_seconds=5,
         api_key_encrypted=None,
@@ -276,7 +277,7 @@ def test_test_connection_unreachable_proxy_is_soft_failure(
     )
 
     assert result["ok"] is False
-    assert result["error_code"] in {"provider_error", "timeout"}
+    assert result["error_code"] == "connection_failed"
     assert stub_origin.requests == []
 
 

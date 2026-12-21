@@ -15,7 +15,8 @@ import webbrowser
 
 
 HERE = Path(__file__).resolve().parent
-PROJECT = "00000000-0000-0000-0000-000000000000"
+PROJECT = os.environ.get("APPTREK_PROJECT_ID", "00000000-0000-0000-0000-000000000000")
+SSH_HOST = os.environ.get("APPTREK_SSH_HOST", "apptrek-host")
 SECRET = HERE / "coordination.dpapi"
 DELEGATION = HERE / "lead.dpapi"
 SSH = [str(Path(os.environ["SystemRoot"]) / "System32/OpenSSH/ssh.exe"),
@@ -66,7 +67,7 @@ def query(route, token, body=None, key=None):
     command = ("/usr/bin/curl -q --noproxy '*' -sS --max-time 10 --max-filesize 1048576 "
                f"{options} --write-out '\\n%{{http_code}}' "
                f"'http://127.0.0.1:8000/api/v1/harness/{route}'")
-    response = subprocess.run([*SSH, "-T", "apptrek-host", command],
+    response = subprocess.run([*SSH, "-T", SSH_HOST, command],
                               input=payload,
                               capture_output=True, timeout=20, check=True,
                               creationflags=subprocess.CREATE_NO_WINDOW)
@@ -196,7 +197,7 @@ def setup(lead=False):
     origin = "http://127.0.0.1:18088"
     # Forward only the local browser session. MCP uses a separate direct SSH channel.
     proc = subprocess.Popen([*SSH[:-2], "-o", "ExitOnForwardFailure=yes", "-N",
-                             "-L", "127.0.0.1:18088:127.0.0.1:80", "apptrek-host"],
+                             "-L", "127.0.0.1:18088:127.0.0.1:80", SSH_HOST],
                             stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))

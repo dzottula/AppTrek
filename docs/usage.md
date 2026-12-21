@@ -1,0 +1,11 @@
+# First working project
+
+Follow the [installation guide](../README.md) to create the owner, remove the setup token, then sign in. In Projects choose New project, enter a name and confirm. Open its board and create an idea with a title. Reload to verify persistence. A repository and a paid model are optional for these steps.
+
+Add project members explicitly. A job title alone does not grant administrator privileges. Invite a separate reviewer before attempting independent review. Write acceptance criteria, pin the specification, plan, assign, review evidence and handle a returned submission before approval. A publication request does not prove a merge.
+
+An internal colleague uses an enabled model configuration. Changing the model creates a new revision for subsequent runs. An external colleague works through a separately registered client without an internal model. Adding an external colleague does not start a process. Scope tokens narrowly and revoke them when work ends.
+
+Use Discussions for project or task messages. Mentions can cause paid calls for internal colleagues. Review budgets first. Use Documents to upload text or import approved sources. Access to project knowledge follows membership. Diagnostics in Logs help explain failures. Empty or disconnected sections do not guarantee that an action is available.
+
+Optional personal sign-in requires a supported provider and explicit consent. For a loopback installation configure CHATGPT_LOCAL_ORIGIN and use scripts/chatgpt_tunnel.py --help. For a paired Windows helper supply CHATGPT_SERVER_ORIGIN as an exact HTTPS origin, use tools/siwc/build.ps1 -Origin with that same origin before the frontend build and verify the resulting binary locally. Keep generated binaries and credentials outside Git. Run tools/siwc/test.ps1 on Windows to check the loopback interface without a real login.

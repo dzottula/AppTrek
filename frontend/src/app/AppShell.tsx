@@ -74,6 +74,7 @@ const GLOBAL_SECTIONS: Array<{ pattern: RegExp; labelKey: TranslationKey }> = [
   { pattern: /^\/statistics/, labelKey: 'nav.globalStatistics' },
   { pattern: /^\/profile/, labelKey: 'nav.profile' },
   // /settings и /settings/models — один раздел «Настройки» (группа внутри).
+  { pattern: /^\/logs/, labelKey: 'nav.logs' },
   { pattern: /^\/settings/, labelKey: 'nav.settings' },
   { pattern: /^\/$/, labelKey: 'nav.home' },
 ];

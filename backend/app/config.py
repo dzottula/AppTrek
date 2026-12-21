@@ -97,7 +97,10 @@ class Settings(BaseSettings):
     # to the pinned address (the default, unchanged behaviour).
     gateway_egress_proxy: str = ""
     # Loopback browser origin for an SSH-forwarded sign-in to the personal server.
+    diagnostic_retention_days: int = Field(default=30, ge=1, le=3650)
     chatgpt_local_origin: str = ""
+    # Exact HTTPS origin of the self-hosted web app and its paired Windows helper.
+    chatgpt_server_origin: str = ""
     gateway_default_timeout_seconds: int = 30
     gateway_prompt_chars_per_token: int = 4
     gateway_test_rate_limit_max: int = 5

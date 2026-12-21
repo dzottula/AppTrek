@@ -73,6 +73,7 @@ export const en: Record<TranslationKey, string> = {
   'nav.profile': 'Profile',
   'nav.models': 'Models',
   'nav.integrations': 'Integrations',
+  'nav.logs': 'Logs',
   'nav.settings': 'Settings',
   'nav.audit': 'Audit',
   'nav.primary': 'Primary navigation',
@@ -809,6 +810,12 @@ export const en: Record<TranslationKey, string> = {
   'error.invalid_credentials': 'Incorrect email or password.',
   'error.owner_exists': 'The owner already exists.',
   'error.rate_limited': 'Too many attempts. Try again later.',
+  'error.invalid_colleague_config':
+    'Colleague configuration does not match the chosen kind: an internal colleague needs a model and a persona, an external one needs neither.',
+  'error.colleague_external':
+    'An external colleague has no AppTrek model binding; running the AppTrek model for it is forbidden.',
+  'error.external_colleague_required':
+    'An AI executor outside AppTrek must be a registered active external colleague.',
   'error.network': 'Cannot reach the server. Check your network and retry.',
   'error.session_expired': 'Session expired. Please sign in again.',
   'error.forbidden': 'This action is forbidden.',
@@ -834,6 +841,7 @@ export const en: Record<TranslationKey, string> = {
   'models.testing': 'Testing…',
   'models.testOk': 'Connection works',
   'models.testFail': 'Test failed',
+  'models.testErrorJournal': 'Journal',
   'models.noKey': 'no key',
   'models.configs': 'Models',
   'models.newConfig': 'New model',
@@ -907,7 +915,8 @@ export const en: Record<TranslationKey, string> = {
   'models.masterConnectionAria': 'Connection activity',
   'models.disabledNote': 'The connection is off. Settings and model selection are read-only.',
   'models.kindLabel': 'API type',
-  'models.kindHelp': 'Supported protocol: OpenAI-compatible.',
+  'models.kindOpenai': 'OpenAI-compatible',
+  'models.kindHelp': 'Choose the server protocol.',
   'models.baseUrlHelp': 'Base API address, without the model name.',
   'models.apiKeyKeep': 'Leave empty to keep the current key',
   'models.apiKeyOptional': 'Optional',
@@ -960,6 +969,13 @@ export const en: Record<TranslationKey, string> = {
   'models.modelsFoundFew': 'Found {count} models',
   'models.modelsFoundMany': 'Found {count} models',
   'models.refreshModels': 'Refresh models',
+  'models.refreshDone': 'Catalog refreshed',
+  'models.refreshUpToDate': 'Catalog is up to date',
+  'models.refreshAddedOne': 'Added {count} new model — disabled',
+  'models.refreshAddedFew': 'Added {count} new models — disabled',
+  'models.refreshAddedMany': 'Added {count} new models — disabled',
+  'models.refreshFail': 'Could not refresh catalog',
+  'models.refreshSaveFirst': 'Save the changed connection first',
   'models.testNotPassed': 'Test failed',
   'models.testNote': 'The request may spend tokens; budget and system policies apply. This test does not verify model capabilities.',
   'models.colleaguesUnavailable': 'The colleague list failed to load',
@@ -1370,6 +1386,8 @@ export const en: Record<TranslationKey, string> = {
     'Creating an AI colleague is available to the installation administrator; the server enforces permissions regardless of the interface.',
   'tg.noModels':
     'Add a model first in Settings → Models: creating an AI colleague requires a model.',
+  'tg.noActiveModels':
+    'No active models: enable one in Settings → Models (in the provider card).',
   'tg.createTitle': 'Create AI colleague',
   'tg.regenerate': 'Regenerate',
   'tg.gender': 'Gender',
@@ -1390,6 +1408,17 @@ export const en: Record<TranslationKey, string> = {
   'tg.projectsNone': '—',
   'tg.loadError': 'Failed to load the team.',
   'tg.colleagueArchived': 'archived',
+  'tg.colleagueKind': 'Colleague kind',
+  'tg.kindBadgeInternal': 'Internal',
+  'tg.kindBadgeExternal': 'External',
+  'tg.kindAiInternal': 'AI · internal',
+  'tg.kindAiExternal': 'AI · external',
+  'tg.kindHint':
+    'An internal colleague is managed by AppTrek: a model from the catalog, runs through the Model Gateway. An external colleague executes delegated tasks through an external harness in its own environment; the AppTrek model is not connected.',
+  'tg.externalNote':
+    'External colleague (ADR-057): a name, handle and role are enough — no model, temperature or persona required. It cannot be connected to an AppTrek model.',
+  'tg.noModelsNote':
+    'Creating an internal colleague requires a model; an external colleague can be created without one.',
 
   'cp.loading': 'Loading colleague…',
   'cp.backToTeam': 'Back to team',
@@ -1417,6 +1446,8 @@ export const en: Record<TranslationKey, string> = {
   'cp.disableDenied': 'Disabling is available to the installation administrator.',
   'cp.revisionCurrent': 'Current revision',
   'cp.revisionModel': 'Model',
+  'cp.noActiveModels':
+    'No active models: enable one in Settings → Models, then pick it here.',
   'cp.revisionAuthor': 'Author',
   'cp.revisionHistory': 'Revision history',
   'cp.revisionEmpty': 'No revisions yet.',
@@ -1430,6 +1461,34 @@ export const en: Record<TranslationKey, string> = {
   'cp.statusActive': 'active',
   'cp.statusDisabled': 'disabled',
   'cp.revisionSaved': 'Revision saved.',
+  'cp.fieldKind': 'Kind',
+  'cp.kindInternal': 'internal: managed by AppTrek',
+  'cp.kindExternal': 'external: external harness',
+  'cp.externalConfigNote':
+    'External colleague (ADR-057): no AppTrek model is connected, execution happens through an external harness in the colleague’s own environment. A persona-only revision is available; running the AppTrek model for it is forbidden.',
+  'cp.kindChangeNote':
+    'Changing the kind is an authorized, audited event (ADR-057): id, handle, AI participant, revisions and links persist. The kind does not change rights or team standing.',
+  'cp.kindChangeTitle': 'Change colleague kind',
+  'cp.secretaryKindLocked':
+    'External harness scenarios are not allowed for the system secretary (Даша): switching to external is unavailable.',
+  'cp.toExternal': 'Make external',
+  'cp.toExternalTitle': 'Make the colleague external?',
+  'cp.toExternalText':
+    'The colleague will execute delegated tasks through an external harness. The AppTrek model binding stops being used; the revision history is kept.',
+  'cp.toInternal': 'Make internal',
+  'cp.toInternalModel': 'Model config',
+  'cp.toInternalPersona': 'Persona (optional)',
+  'cp.toInternalHint':
+    'An internal colleague needs an enabled model config. Without a persona the last known persona or the colleague name is used.',
+  'cp.kindSaved': 'Colleague kind changed.',
+  'cp.statsAssignments': 'Assignments',
+  'cp.statsSubmissions': 'Submissions',
+  'cp.statsReviews': 'Reviews',
+  'cp.statsModelRuns': 'Model runs',
+  'cp.statsNoData': 'no data',
+  'cp.statsNoParticipant':
+    'The colleague has no AI participant yet: no work statistics were collected (not zero — “no data”).',
+  'cp.statsExternalRuns': 'AppTrek never ran a model for an external colleague.',
 
   'skills.title': 'Skills',
   'skills.subtitle': 'Shared and project skills of colleagues: catalogue, versions, checks.',

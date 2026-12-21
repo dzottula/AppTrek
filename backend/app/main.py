@@ -60,6 +60,8 @@ class RequestContextMiddleware:
 
         headers = Headers(scope=scope)
         request_id = headers.get("x-request-id") or str(uuid.uuid4())
+        if not re.fullmatch(r"[a-zA-Z0-9._:-]{1,64}", request_id):
+            request_id = str(uuid.uuid4())
         method = scope.get("method", "")
         path = scope.get("path", "")
         token = request_id_var.set(request_id)
@@ -72,6 +74,24 @@ class RequestContextMiddleware:
                 status_code = message["status"]
                 mutable = MutableHeaders(scope=message)
                 mutable["X-Request-ID"] = request_id
+                state = scope.get("state", {})
+                trace = state.get("diagnostic")
+                if trace or status_code >= 500:
+                    from starlette.concurrency import run_in_threadpool
+                    from app.services.diagnostics import observe
+                    operation = state.get("operation", uuid.uuid4())
+                    mutable["X-Operation-ID"] = str(operation)
+                    mutable["Cache-Control"] = "no-store"
+                    source, stage, owner, project = trace or ("system", "api", None, None)
+                    code = state.get("failure")
+                    def save():
+                        with scope["app"].state.sessionmaker() as db:
+                            observe(db, operation, source, stage,
+                                    "error" if code or status_code >= 400 else "ok",
+                                    owner=owner, project=project, code=code,
+                                    provider=state.get("provider"), status=status_code,
+                                    duration=int((time.perf_counter() - started) * 1000))
+                    await run_in_threadpool(save)
             await send(message)
 
         try:
@@ -121,11 +141,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "app_initialised",
             extra={"event": "app_initialised", "environment": settings.app_env},
         )
-        app.state.chat_sessions = chat_session.Sessions()
+        app.state.chat_sessions = chat_session.Sessions(sessionmaker_factory)
         try:
             yield
         finally:
-            app.state.chat_sessions.clear()
             engine.dispose()
             logger.info("app_shutdown", extra={"event": "app_shutdown"})
 
@@ -150,6 +169,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def _domain_error_handler(
         request: Request, exc: DomainError
     ) -> JSONResponse:
+        request.state.failure = exc.reason_code
         return JSONResponse(
             status_code=exc.status_code,
             content={
@@ -158,6 +178,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "reasons": exc.reasons,
             },
         )
+
+    from fastapi.exceptions import RequestValidationError
+
+    @app.exception_handler(RequestValidationError)
+    async def safe_validation(request, exc):
+        from fastapi.exception_handlers import request_validation_exception_handler
+        if "/model-providers" in request.url.path or "/chatgpt/" in request.url.path:
+            return JSONResponse({"detail": "invalid_request"}, status_code=422)
+        return await request_validation_exception_handler(request, exc)
 
     @app.post(chat_session.PATH, include_in_schema=False)
     async def internal_chat_session(request: Request):

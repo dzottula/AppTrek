@@ -29,6 +29,20 @@ Thumbs.db
 .hermes/
 /.codex/config.toml
 
+*.gpg
+*.dump
+*.key
+*.pem
+*.pfx
+*.enc
+*.dpapi
+*.tar
+*.tar.gz
+*.zip
+*.exe
+*.bak
+*.crt
+backups/
 # local run artifacts
 .uvicorn-shots.*
 .seed_shots.py

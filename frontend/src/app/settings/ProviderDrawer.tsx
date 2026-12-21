@@ -1,14 +1,18 @@
+import { ApiError } from '../../api/client';
 import { useState } from 'react';
+import { ChatPlanFields } from './ChatPlanCard';
 import type { AppTrekApiClient } from '../../api/client';
 import { describeApiError } from '../../api/errors';
 import type {
   ModelConfig,
   ModelProvider,
   ModelProviderCreateRequest,
+  ModelProviderDraftTestRequest,
   ModelProviderTestResult,
 } from '../../api/types';
 import { useApiClient } from '../../auth/AuthProvider';
 import { useI18n, type Language, type TranslationKey } from '../../i18n';
+import { Link } from 'react-router-dom';
 import { Button, ConfirmDialog, useToast } from '../../shared/ui';
 import { ActivitySwitch } from './ActivitySwitch';
 import { SettingsDrawer } from './SettingsDrawer';
@@ -58,6 +62,29 @@ function modelsFoundText(
   return t(key).replace('{count}', String(count));
 }
 
+/** «Добавлено N моделей — выключены» с русской плюрализацией; en — обычное множественное. */
+function refreshAddedText(
+  count: number,
+  lang: Language,
+  t: (key: TranslationKey) => string,
+): string {
+  let key: TranslationKey;
+  if (lang === 'ru') {
+    const mod10 = count % 10;
+    const mod100 = count % 100;
+    if (mod10 === 1 && mod100 !== 11) {
+      key = 'models.refreshAddedOne';
+    } else if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+      key = 'models.refreshAddedFew';
+    } else {
+      key = 'models.refreshAddedMany';
+    }
+  } else {
+    key = count === 1 ? 'models.refreshAddedOne' : 'models.refreshAddedMany';
+  }
+  return t(key).replace('{count}', String(count));
+}
+
 /**
  * Provider editor (prototype «Настройки провайдера»). The master switch
  * patches an existing provider immediately; the form fields below are
@@ -82,6 +109,13 @@ export function ProviderDrawer({
   const [current, setCurrent] = useState<ModelProvider | null>(provider);
   const [name, setName] = useState(provider?.name ?? '');
   const [baseUrl, setBaseUrl] = useState(provider?.base_url ?? '');
+  const personal = provider?.kind === 'chatgpt_plan';
+  const [kind, setKind] = useState<NonNullable<ModelProviderCreateRequest['kind']>>(
+    provider?.kind === 'chatgpt_plan' ? 'openai_responses' : provider?.kind ?? 'openai_compatible');
+  const [locked, setLocked] = useState(false);
+  const [testModel, setTestModel] = useState('');
+  const [choices, setChoices] = useState<string[]>([]);
+  const siwc = locked || personal;
   const [apiKey, setApiKey] = useState('');
   const [deleteKey, setDeleteKey] = useState(false);
   const [timeoutSeconds, setTimeoutSeconds] = useState(
@@ -93,6 +127,7 @@ export function ProviderDrawer({
   const [newEnabled, setNewEnabled] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [toggling, setToggling] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -106,8 +141,15 @@ export function ProviderDrawer({
 
   const enabled = provider ? (current?.is_enabled ?? false) : newEnabled;
 
+  const timeoutValue = Number(timeoutSeconds);
+  const timeoutValid =
+    Number.isInteger(timeoutValue) &&
+    timeoutValue >= 1 &&
+    timeoutValue <= 600;
+  const draftTestReady = isValidBaseUrl(baseUrl.trim()) && timeoutValid;
+
   const dirty = provider
-    ? name !== provider.name ||
+    ? (!personal && kind !== provider.kind) || name !== provider.name ||
       baseUrl !== provider.base_url ||
       timeoutSeconds !== String(provider.timeout_seconds) ||
       maxOutputTokens !== String(provider.max_output_tokens) ||
@@ -178,6 +220,7 @@ export function ProviderDrawer({
     try {
       if (provider) {
         const patch: Record<string, unknown> = {};
+        if (kind !== provider.kind) patch.kind = kind;
         if (name.trim() !== provider.name) {
           patch.name = name.trim();
         }
@@ -204,6 +247,7 @@ export function ProviderDrawer({
         onClose();
       } else {
         const body: ModelProviderCreateRequest = {
+          kind,
           name: name.trim(),
           base_url: baseUrl.trim(),
           timeout_seconds: Number(timeoutSeconds),
@@ -228,14 +272,42 @@ export function ProviderDrawer({
     }
   }
 
-  async function runTest() {
-    if (!provider) {
+  async function runTest(discover = false) {
+    if (!isValidBaseUrl(baseUrl.trim())) {
+      setError(t('models.errUrl'));
       return;
     }
+    const timeout = Number(timeoutSeconds);
+    if (!Number.isInteger(timeout) || timeout < 1 || timeout > 600) {
+      setError(t('models.errTimeout'));
+      return;
+    }
+    const body: ModelProviderDraftTestRequest = {
+      ...(kind !== (provider?.kind ?? 'openai_compatible') ? {kind} : {}),
+      ...(discover ? {discover_only: true} : testModel.trim() ? {model_id: testModel.trim()} : {}),
+      base_url: baseUrl.trim(),
+      timeout_seconds: timeout,
+    };
+    if (apiKey.trim()) {
+      body.api_key = apiKey.trim();
+    } else if (provider && deleteKey) {
+      body.api_key = null;
+    }
+    if (provider) {
+      body.provider_id = provider.id;
+    }
     setTesting(true);
+    setError(null);
     try {
-      const result = await client.testModelProvider(provider.id);
-      onTestRecorded(provider.id, result);
+      const result = await client.testModelProviderDraft(body);
+      if (discover) {
+        setChoices(result.models ?? []);
+        if (!result.models?.length) setError(lang === 'ru' ? 'Каталог недоступен. Введите Model ID вручную.' : 'Enter a model ID manually.');
+        return;
+      }
+      if (provider) {
+        onTestRecorded(provider.id, result);
+      }
       if (result.ok) {
         const discovered = result.models_discovered;
         notify(
@@ -250,20 +322,111 @@ export function ProviderDrawer({
           { tone: 'success', timeout: 4000 },
         );
       } else {
-        notify(`${t('models.testFail')} · ${result.error_code ?? ''}`, {
-          tone: 'error',
-          timeout: 4000,
-        });
+        const detail = result.error_code === 'model_id_required'
+          ? (lang === 'ru' ? 'Введите Model ID для проверки.' : 'Enter a model ID to test.')
+          : result.error_detail?.trim();
+        notify(
+          <>
+            <span className="toast-line">
+              {`${t('models.testFail')} · ${result.error_code ?? ''}`}
+            </span>
+            {detail ? <span className="toast-detail">{detail}</span> : null}
+            <Link to={result.operation_id ? '/logs?operation=' + result.operation_id : '/settings?section=audit'} className="toast-link">
+              {t('models.testErrorJournal')}
+            </Link>
+          </>,
+          { tone: 'error', timeout: 10000 },
+        );
       }
     } catch (err) {
-      onTestRecorded(provider.id, {
-        ok: false,
-        latency_ms: 0,
-        error_code: describeApiError(err, t).code,
-      });
-      notify(describeApiError(err, t).message, { tone: 'error', timeout: 4000 });
+      if (provider) {
+        onTestRecorded(provider.id, {
+          ok: false,
+          latency_ms: 0,
+          error_code: describeApiError(err, t).code,
+        });
+      }
+      notify(
+        <>
+          <span className="toast-line">{describeApiError(err, t).message}</span>
+          <Link to={err instanceof ApiError && err.operation_id ? '/logs?operation=' + err.operation_id : '/settings?section=audit'} className="toast-link">
+            {t('models.testErrorJournal')}
+          </Link>
+        </>,
+        { tone: 'error', timeout: 10000 },
+      );
     } finally {
       setTesting(false);
+    }
+  }
+
+  /** Discover the provider catalog: new models land in the list disabled. */
+  async function runRefreshModels() {
+    if (provider) {
+      const connectionChanged =
+        kind !== current?.kind ||
+        baseUrl.trim() !== current?.base_url ||
+        Number(timeoutSeconds) !== current?.timeout_seconds ||
+        Number(maxOutputTokens) !== current?.max_output_tokens ||
+        apiKey.trim() !== '' ||
+        deleteKey;
+      if (connectionChanged) {
+        notify(
+          <span className="toast-line">{t('models.refreshSaveFirst')}</span>,
+          { timeout: 5000 },
+        );
+        return;
+      }
+    }
+    if (!current || !current.is_enabled) {
+      return;
+    }
+    setRefreshing(true);
+    try {
+      const result = await client.refreshProviderModels(current.id);
+      await onSaved();
+      if (result.ok) {
+        const created = result.created ?? 0;
+        notify(
+          <>
+            <span className="toast-line">{t('models.refreshDone')}</span>
+            {created > 0 ? (
+              <span className="toast-detail">
+                {refreshAddedText(created, lang, t)}
+              </span>
+            ) : (
+              <span className="toast-detail">{t('models.refreshUpToDate')}</span>
+            )}
+          </>,
+          { tone: 'success', timeout: 4000 },
+        );
+      } else {
+        const detail = result.error_detail?.trim();
+        notify(
+          <>
+            <span className="toast-line">
+              {`${t('models.refreshFail')} · ${result.error_code ?? ''}`}
+            </span>
+            {detail ? <span className="toast-detail">{detail}</span> : null}
+            <Link to="/settings?section=audit" className="toast-link">
+              {t('models.testErrorJournal')}
+            </Link>
+          </>,
+          { tone: 'error', timeout: 10000 },
+        );
+      }
+    } catch (err) {
+      notify(
+        <>
+          <span className="toast-line">{describeApiError(err, t).message}</span>
+          <Link to={err instanceof ApiError && err.operation_id ? '/logs?operation=' + err.operation_id : '/settings?section=audit'} className="toast-link">
+            {t('models.testErrorJournal')}
+          </Link>
+        </>,
+        { tone: 'error', timeout: 10000 },
+      );
+    } finally {
+      setRefreshing(false);
     }
   }
 
@@ -325,12 +488,12 @@ export function ProviderDrawer({
         <>
           <Button
             onClick={() => void runTest()}
-            disabled={!provider || !enabled || testing}
+            disabled={siwc || testing || (provider ? !enabled : false) || !draftTestReady}
             data-testid="pm-provider-test"
           >
             {testing ? t('models.testing') : t('models.test')}
           </Button>
-          {provider ? (
+          {provider && !personal ? (
             <Button
               variant="danger"
               onClick={() => setConfirmDelete(true)}
@@ -343,11 +506,12 @@ export function ProviderDrawer({
       }
       onSave={() => void save()}
       savePending={saving}
-      dirty={dirty}
+      saveDisabled={siwc}
+      dirty={dirty && !siwc}
       error={error}
       onClose={onClose}
     >
-      <div className="pm-master-switch">
+      {!siwc && <div className="pm-master-switch">
         <div>
           <b>{t('models.masterConnection')}</b>
           <small>{t('models.masterConnectionHelp')}</small>
@@ -359,7 +523,7 @@ export function ProviderDrawer({
           testId="pm-master-provider"
           onChange={(next) => void toggleEnabled(next)}
         />
-      </div>
+      </div>}
 
       {provider && !enabled ? (
         <p className="notice pm-block-note">{t('models.disabledNote')}</p>
@@ -374,6 +538,7 @@ export function ProviderDrawer({
             <label htmlFor="pm-provider-name">{t('models.providerName')}</label>
             <input
               id="pm-provider-name"
+              disabled={personal}
               type="text"
               value={name}
               maxLength={200}
@@ -383,8 +548,14 @@ export function ProviderDrawer({
           </div>
           <div className="pm-field">
             <label htmlFor="pm-provider-kind">{t('models.kindLabel')}</label>
-            <select id="pm-provider-kind" disabled>
-              <option value="openai_compatible">OpenAI-compatible</option>
+            <select id="pm-provider-kind" value={kind} disabled={siwc} onChange={event => {
+              setKind(event.target.value as typeof kind); setChoices([]); setTestModel('');
+            }}>
+              <option value="openai_compatible">
+                {t('models.kindOpenai')}
+              </option>
+              <option value="openai_responses">OpenAI Responses</option>
+              <option value="anthropic_messages">Anthropic Messages</option>
             </select>
             <small>{t('models.kindHelp')}</small>
           </div>
@@ -394,10 +565,11 @@ export function ProviderDrawer({
           <input
             id="pm-provider-url"
             type="url"
-            value={baseUrl}
+            disabled={siwc}
+            value={siwc ? 'https://api.openai.com/v1' : baseUrl}
             maxLength={500}
             placeholder="http://ai-server:8000/v1"
-            onChange={(event) => setBaseUrl(event.target.value)}
+            onChange={(event) => { setBaseUrl(event.target.value); setChoices([]); }}
           />
           <small>{t('models.baseUrlHelp')}</small>
         </div>
@@ -407,9 +579,12 @@ export function ProviderDrawer({
             id="pm-provider-key"
             type="password"
             autoComplete="new-password"
-            placeholder={provider ? t('models.apiKeyKeep') : t('models.apiKeyOptional')}
+            placeholder={siwc ? 'ChatGPT' : provider ? t('models.apiKeyKeep') :
+              kind === 'openai_compatible' ? t('models.apiKeyOptional') : 'API Key'}
             value={apiKey}
+            disabled={siwc}
             onChange={(event) => {
+              setChoices([]);
               setApiKey(event.target.value);
               if (event.target.value) {
                 setDeleteKey(false);
@@ -417,11 +592,26 @@ export function ProviderDrawer({
             }}
           />
           <small>
-            {provider?.has_api_key && !deleteKey && !apiKey.trim()
+            {siwc ? 'Sign in with ChatGPT' : provider?.has_api_key && !deleteKey && !apiKey.trim()
               ? `${t('models.keySavedPrefix')} ${provider.masked_api_key ?? '—'}`
               : t('models.keyNotSet')}
           </small>
         </div>
+        {kind === 'openai_responses' && (!provider || personal) && !apiKey.trim() &&
+          <ChatPlanFields projectId={provider?.project_id} name={name.trim()} lock={setLocked}
+            onSaved={onSaved} />}
+        {!siwc && <div className="pm-field">
+          <label htmlFor="pm-test-model">{lang === 'ru' ? 'Модель для проверки' : 'Test model'}</label>
+          <input id="pm-test-model" list="pm-discovered" placeholder="Model ID" maxLength={255}
+            value={testModel} onChange={event => setTestModel(event.target.value)} />
+          <datalist id="pm-discovered">
+            {Array.from(new Set([...choices, ...configs.filter(c => c.provider_id === provider?.id).map(c => c.model_id)]))
+              .map(id => <option key={id} value={id} />)}
+          </datalist>
+          <Button disabled={testing || !draftTestReady} onClick={() => void runTest(true)}>
+            {lang === 'ru' ? 'Найти модели' : 'Discover models'}
+          </Button>
+        </div>}
         {provider?.has_api_key ? (
           <div className="pm-field pm-check-row">
             <label htmlFor="pm-delete-key">
@@ -442,7 +632,7 @@ export function ProviderDrawer({
             </label>
           </div>
         ) : null}
-        <details className="pm-advanced">
+        <details className="pm-advanced" hidden={siwc}>
           <summary>{t('models.advanced')}</summary>
           <div className="pm-form-grid">
             <div className="pm-field">
@@ -470,15 +660,15 @@ export function ProviderDrawer({
           </div>
         </details>
 
-        {provider ? (
+        {provider && !personal ? (
           <div className="pm-connection-models">
             <div className="row-head">
               <h3>{t('models.connectionModels')}</h3>
               <div className="pm-models-actions">
                 <Button
                   variant="ghost"
-                  onClick={() => void runTest()}
-                  disabled={!enabled || testing}
+                  onClick={() => void runRefreshModels()}
+                  disabled={!enabled || refreshing}
                   data-testid="pm-refresh-models"
                 >
                   {t('models.refreshModels')}

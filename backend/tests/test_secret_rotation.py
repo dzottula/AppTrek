@@ -58,7 +58,7 @@ NOTHING = {"totp": 0, "provider_keys": 0, "repo_tokens": 0}
 
 TRUNCATE = (
     "TRUNCATE TABLE "
-    "idempotency_key, job, outbox_event, audit_event, "
+    "plan_login, idempotency_key, job, outbox_event, audit_event, "
     "login_attempt, login_challenge, "
     "totp_backup_code, api_token, session, invitation, "
     "membership, human_account, ai_profile, "
@@ -746,3 +746,26 @@ def test_module_entrypoint_exits_with_code_2(postgres_url):
     assert completed.returncode == 2
     assert "APP_SECRET_PREVIOUS_KEYS" in completed.stderr
     assert NEW_KEY not in completed.stderr
+
+
+def test_rotation_preserves_encrypted_siwc_grant(postgres_url, installed, monkeypatch, capsys):
+    import uuid
+    from app.models.diagnostics import PlanLogin
+    from sqlalchemy.orm import Session
+
+    engine = create_engine(postgres_url)
+    project = uuid.uuid4()
+    try:
+        with Session(engine) as db:
+            db.add(PlanLogin(project_id=project, owner_id=uuid.uuid4(),
+                             credentials=encrypt_secret(OLD_KEY, "fixture-grant")))
+            db.commit()
+        _use_cli_keys(monkeypatch)
+        assert rotate_secret.main([]) == 0
+        summary, output = _read_cli(capsys)
+        assert "fixture-grant" not in output
+        assert summary["rotated"]["provider_keys"] == 2
+        with Session(engine) as db:
+            assert decrypt_secret(NEW_KEY, db.get(PlanLogin, project).credentials) == "fixture-grant"
+    finally:
+        engine.dispose()

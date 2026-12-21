@@ -1,0 +1,10 @@
+# HTTP contract
+
+The running FastAPI service publishes the machine-readable contract at /api/openapi.json and interactive documentation at /api/docs. Start with GET /api/v1/health, /api/v1/ready and /api/v1/version. The API version is part of the path. Archive the generated OpenAPI response with the matching build revision for client testing.
+
+Use POST /api/v1/auth/login and the returned CSRF token in X-CSRF-Token for cookie mutations. Keep the token and session private. An external client uses a separately issued scoped bearer token. Membership and policy still apply. Read the required request schemas in OpenAPI before issuing commands. Never derive privileges from returned text.
+
+- Projects and tasks: GET /api/v1/projects, GET /api/v1/projects/{project_id}/tasks. Use the current expected version for mutations.
+- Documents: POST /api/v1/projects/{project_id}/documents/import with operator-approved server paths, keys and hashes. See backend/app/api/v1/documents.py for exact modes. Importing drafts grants no authority.
+- External execution: inspect assignments under /api/v1/harness/assignments. Claim, preflight, renew and submit against the pinned revision. Keep a stable idempotency key for retries of the same request. Re-read state on conflict and stop on revocation. A merge claim still needs reconciliation. See scripts/harness_example.py and scripts/executor_preflight.py.
+- SSE is a notification channel. After reconnect, refresh authoritative state through REST. Never publish /internal/ through the reverse proxy.

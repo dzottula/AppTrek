@@ -46,6 +46,7 @@ from app.security.tokens import (
     scoped_token_hashes,
 )
 from app.services import github, project_lead
+from app.services import colleague_kind
 from app.services import tasks as task_service
 from app.services.audit import record_audit
 from app.services.membership import (
@@ -384,6 +385,31 @@ def create_project_token(
                 "invalid_assignment",
                 "the assignment is no longer active",
             )
+        # ADR-057: a token bound to a delegated assignment may leave AppTrek
+        # only when the assignee is a registered active external colleague.
+        try:
+            colleague_kind.require_external_executor(
+                db, assignment.participant_id, status_code=422
+            )
+        except DomainError as exc:
+            record_audit(
+                db,
+                action="token.create",
+                result="deny",
+                actor_participant_id=issuer.id,
+                target_type="assignment",
+                target_id=str(assignment.id),
+                project_id=project.id,
+                reason=exc.reason_code,
+                request_id=request_id,
+                ip=ip,
+                details={
+                    "reason_code": exc.reason_code,
+                    "assignment_id": str(assignment.id),
+                },
+            )
+            db.commit()
+            raise
 
     grants = document_revision_ids or []
     if grants:
@@ -946,6 +972,24 @@ def claim_assignment(
         request_id=request_id,
         ip=ip,
     )
+    # ADR-057: the claim hands the task to an external executor. An AI
+    # assignee must be a registered active external colleague; this also
+    # closes tokens issued before the rule existed (unbound tokens too).
+    try:
+        colleague_kind.require_external_executor(
+            db, assignment.participant_id, status_code=403
+        )
+    except DomainError as exc:
+        _deny(
+            db,
+            token=principal.token,
+            reason_code=exc.reason_code,
+            message=exc.message,
+            status_code=403,
+            request_id=request_id,
+            ip=ip,
+            project_id=task.project_id,
+        )
     release_if_expired(db, assignment, now=now, request_id=request_id, ip=ip)
     if assignment.released_at is not None:
         raise _error(

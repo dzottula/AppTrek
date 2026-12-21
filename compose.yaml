@@ -3,7 +3,8 @@ name: apptrek
 x-backend-env: &backend-env
   DATABASE_URL: "postgresql+psycopg://${POSTGRES_USER:-apptrek}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set (see .env.example)}@db:5432/${POSTGRES_DB:-apptrek}"
   APP_ENV: ${APP_ENV:-development}
-  APP_VERSION: ${APP_VERSION:-0.1.0}
+  APP_VERSION: ${BUILD_REVISION:-${APP_VERSION:-0.1.0}}
+  DIAGNOSTIC_RETENTION_DAYS: ${DIAGNOSTIC_RETENTION_DAYS:-30}
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
   # Encrypts TOTP secrets at rest; required to enable TOTP.
   APP_SECRET_KEY: ${APP_SECRET_KEY:-}
@@ -28,6 +29,7 @@ x-backend-env: &backend-env
   GATEWAY_EGRESS_ALLOWLIST: ${GATEWAY_EGRESS_ALLOWLIST:-}
   # Model Gateway: optional HTTP proxy URL for provider egress; empty = direct.
   GATEWAY_EGRESS_PROXY: ${GATEWAY_EGRESS_PROXY:-}
+  CHATGPT_SERVER_ORIGIN: ${CHATGPT_SERVER_ORIGIN:-}
   CHATGPT_LOCAL_ORIGIN: ${CHATGPT_LOCAL_ORIGIN:-}
   # External harness assignment lease (minutes) before an inactive claim is
   # released back to the pool.
@@ -46,6 +48,8 @@ x-backend-env: &backend-env
 x-backend-build: &backend-build
   context: .
   dockerfile: deploy/docker/backend.Dockerfile
+  args:
+    BUILD_REVISION: ${BUILD_REVISION:-development}
 
 services:
   db:

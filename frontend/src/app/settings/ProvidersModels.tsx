@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { ApiError } from '../../api/client';
 import { ModelDrawer } from './ModelDrawer';
 import { ProviderDrawer } from './ProviderDrawer';
 import { ActivitySwitch } from './ActivitySwitch';
@@ -30,11 +32,11 @@ type DrawerState =
   | null;
 
 /**
- * «Провайдеры и модели» (prototype preview_v3): tabs of OpenAI-compatible
+ * «Провайдеры и модели» (prototype preview_v3): tabs of model
  * providers and model configurations with session-scoped connection tests.
  * Everything shown comes from the real API; unavailability blocks or delays
  * work — no fallback (ADR). API keys are write-only. Providers and configs
- * of kind `chatgpt_plan` are excluded here.
+ * with personal authorization use their project-scoped controls.
  */
 export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
   const { t } = useI18n();
@@ -75,7 +77,7 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
       const plans = new Set(
         providerList.filter((p) => p.kind === 'chatgpt_plan').map((p) => p.id),
       );
-      setProviders(providerList.filter((p) => !plans.has(p.id)));
+      setProviders(providerList);
       setConfigs(configList.filter((c) => !plans.has(c.provider_id)));
     } catch (err) {
       setProviders([]);
@@ -138,6 +140,7 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
         [config.id]: {
           ok: false,
           latency_ms: 0,
+          operation_id: err instanceof ApiError ? err.operation_id : undefined,
           error_code: describeApiError(err, t).code,
         },
       }));
@@ -154,7 +157,7 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
     setDrawer({ kind: 'model', configId, presetProviderId });
   }
 
-  const enabledProviders = (providers ?? []).filter((p) => p.is_enabled);
+  const enabledProviders = (providers ?? []).filter((p) => p.is_enabled && p.kind !== 'chatgpt_plan');
 
   const filteredProviders = (providers ?? []).filter((provider) => {
     const query = providerQuery.trim().toLowerCase();
@@ -455,6 +458,7 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
                         {users === null || users.length === 0 ? '—' : users.length}
                       </td>
                       <td data-testid={`config-state-${config.id}`}>
+                        {modelTests[config.id]?.operation_id && <Link className="link" to={'/logs?operation='+modelTests[config.id].operation_id}>{t('models.testErrorJournal')}</Link>}
                         <StatusPill tone={pill[0]} label={t(pill[1])} />
                       </td>
                       <td>
@@ -533,7 +537,7 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
           key={drawer.configId ?? `new-model-${drawer.presetProviderId ?? 'any'}`}
           config={drawerConfig}
           presetProviderId={drawer.presetProviderId}
-          providers={providers ?? []}
+          providers={(providers ?? []).filter(p => p.kind !== 'chatgpt_plan')}
           testResult={
             drawerConfig ? modelTests[drawerConfig.id] ?? null : null
           }
