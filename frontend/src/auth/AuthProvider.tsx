@@ -10,6 +10,7 @@ import {
 } from 'react';
 import {
   apiClient,
+  sessionEnded,
   setCsrfToken,
   type AppTrekApiClient,
 } from '../api/client';
@@ -23,7 +24,7 @@ import type {
 } from '../api/types';
 
 export type AuthPhase = 'loading' | 'unauthenticated' | 'authenticated';
-export type LogoutStatus = 'idle' | 'confirmed' | 'unconfirmed';
+export type LogoutStatus = 'idle' | 'unavailable' | 'expired' | 'confirmed' | 'unconfirmed';
 
 interface AuthContextValue {
   client: AppTrekApiClient;
@@ -70,14 +71,65 @@ export function AuthProvider({
     return generation.current;
   }, []);
 
+  function rememberSession(known: boolean) {
+    try {
+      if (known) localStorage.setItem('apptrek.hadSession', '1');
+      else localStorage.removeItem('apptrek.hadSession');
+    } catch { /* Storage is optional. */ }
+  }
+
   const adoptSession = useCallback((me: MeResponse) => {
     if (typeof me.csrf_token === 'string' && me.csrf_token) {
       setCsrfToken(me.csrf_token);
     }
+    rememberSession(true);
     setSession(me);
     setPhase('authenticated');
     setLogoutStatus('idle');
   }, []);
+
+  const expire = useCallback(() => {
+    nextGeneration();
+    rememberSession(false);
+    setCsrfToken(null);
+    setSession(null);
+    setPhase('unauthenticated');
+    setLogoutStatus('expired');
+  }, [nextGeneration]);
+
+  useEffect(() => {
+    if (!session) return;
+    let active = true;
+    let pending = false;
+    const ended = () => {
+      if (active) expire();
+    };
+    const check = async () => {
+      if (pending || document.hidden) return;
+      const attempt = generation.current;
+      pending = true;
+      try {
+        const current = await client.getMe();
+        if (generation.current === attempt && current.csrf_token && session.csrf_token &&
+            current.csrf_token !== session.csrf_token) ended();
+      } catch (error) {
+        if (generation.current === attempt && sessionEnded(error)) ended();
+      } finally {
+        pending = false;
+      }
+    };
+    const timer = window.setInterval(check, 60000);
+    window.addEventListener('apptrek:session-ended', ended);
+    window.addEventListener('focus', check);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener('apptrek:session-ended', ended);
+      window.removeEventListener('focus', check);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [client, session, expire]);
 
   const refresh = useCallback(async () => {
     const attempt = nextGeneration();
@@ -87,14 +139,10 @@ export function AuthProvider({
         return;
       }
       adoptSession(me);
-    } catch {
-      if (generation.current !== attempt) {
-        return;
-      }
-      setSession(null);
-      setPhase('unauthenticated');
+    } catch (error) {
+      if (generation.current === attempt && sessionEnded(error)) expire();
     }
-  }, [client, adoptSession, nextGeneration]);
+  }, [client, adoptSession, nextGeneration, expire]);
 
   useEffect(() => {
     let active = true;
@@ -107,9 +155,16 @@ export function AuthProvider({
         }
         adoptSession(me);
       })
-      .catch(() => {
+      .catch((error) => {
         if (!active || generation.current !== attempt) {
           return;
+        }
+        if (sessionEnded(error)) {
+          try {
+            if (localStorage.getItem('apptrek.hadSession')) return expire();
+          } catch { /* No prior session hint. */ }
+        } else {
+          setLogoutStatus('unavailable');
         }
         setSession(null);
         setPhase('unauthenticated');
@@ -117,7 +172,7 @@ export function AuthProvider({
     return () => {
       active = false;
     };
-  }, [client, adoptSession, nextGeneration]);
+  }, [client, adoptSession, nextGeneration, expire]);
 
   const applyLogin = useCallback(
     (result: LoginSuccess) => {
@@ -126,6 +181,7 @@ export function AuthProvider({
       setSession({
         participant: result.participant,
         auth: 'session',
+        csrf_token: result.csrf_token,
         totp_enabled: false,
         memberships: [],
       });
@@ -139,11 +195,11 @@ export function AuthProvider({
           }
           adoptSession(me);
         })
-        .catch(() => {
-          // The session is already usable; enrichment is best-effort.
+        .catch((error) => {
+          if (generation.current === attempt && sessionEnded(error)) expire();
         });
     },
-    [client, adoptSession, nextGeneration],
+    [client, adoptSession, nextGeneration, expire],
   );
 
   const login = useCallback(
@@ -201,10 +257,10 @@ export function AuthProvider({
     let confirmed = true;
     try {
       await client.logout();
-    } catch {
-      // The server could not confirm revocation; report it honestly.
-      confirmed = false;
+    } catch (error) {
+      confirmed = sessionEnded(error);
     }
+    rememberSession(false);
     setCsrfToken(null);
     setSession(null);
     setPhase('unauthenticated');

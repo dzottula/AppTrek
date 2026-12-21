@@ -169,3 +169,38 @@ describe('honest logout', () => {
     expect(screen.getByTestId('phase')).toHaveTextContent('unauthenticated');
   });
 });
+
+it('clears protected UI when the server rejects an existing session', async () => {
+  const client = makeApi({
+    getMe: vi.fn().mockResolvedValueOnce(testMe)
+      .mockRejectedValue(new ApiError(401, 'http_401', 'authentication required')),
+  });
+  render(<AuthProvider client={client}><Harness /></AuthProvider>);
+  await screen.findByText('authenticated');
+  window.dispatchEvent(new Event('focus'));
+  await screen.findByText('expired');
+  expect(screen.getByTestId('phase')).toHaveTextContent('unauthenticated');
+});
+
+it('treats a missing session at logout as already ended', async () => {
+  const client = makeApi({
+    getMe: vi.fn().mockResolvedValue(testMe),
+    logout: vi.fn().mockRejectedValue(new ApiError(401, 'http_401', 'authentication required')),
+  });
+  render(<AuthProvider client={client}><Harness /></AuthProvider>);
+  await screen.findByText('authenticated');
+  await userEvent.click(screen.getByText('logout'));
+  await screen.findByText('confirmed');
+});
+
+it.each([403, 500, 0])('keeps the session after a failed check (%i)', async (status) => {
+  const client = makeApi({
+    getMe: vi.fn().mockResolvedValueOnce(testMe)
+      .mockRejectedValue(new ApiError(status, 'failure', 'unavailable')),
+  });
+  render(<AuthProvider client={client}><Harness /></AuthProvider>);
+  await screen.findByText('authenticated');
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(client.getMe).toHaveBeenCalledTimes(2);
+  expect(screen.getByTestId('phase')).toHaveTextContent('authenticated');
+});

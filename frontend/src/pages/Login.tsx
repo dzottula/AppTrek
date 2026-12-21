@@ -82,6 +82,8 @@ export function Login() {
         <p className="muted">{t('auth.login.subtitle')}</p>
       )}
 
+      {logoutStatus === 'unavailable' && <p role="alert">{t('error.network')}</p>}
+      {logoutStatus === 'expired' && <p role="alert">{t('error.session_expired')}</p>}
       {logoutStatus === 'unconfirmed' ? (
         <div className="notice" role="alert" data-testid="logout-unconfirmed">
           <p>{t('auth.logout.unconfirmed')}</p>

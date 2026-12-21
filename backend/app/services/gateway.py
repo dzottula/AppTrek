@@ -724,6 +724,11 @@ def test_connection(
                 with _http_client(target, timeout=provider.timeout_seconds, transport=transport,
                                   proxy_url=proxy_url) as client:
                     catalog = client.get(f"{base_url}/models", headers=headers)
+                if discover_only and not catalog.is_success:
+                    return dict(ok=False, models=[], models_discovered=None,
+                                latency_ms=round((time.perf_counter()-started)*1000, 2),
+                                error_code=f"http_{catalog.status_code}",
+                                error_detail=_extract_error_detail(catalog))
                 if catalog.is_success:
                     entries = catalog.json()["data"]
                     if isinstance(entries, list):
@@ -731,7 +736,10 @@ def test_connection(
                             if isinstance(item, dict) and isinstance(item.get("id"), str)
                             and 0 < len(item["id"].strip()) <= 255))
                         models_discovered = len(ids)
-            except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            except httpx.HTTPError:
+                if discover_only:
+                    raise
+            except (ValueError, KeyError, TypeError):
                 pass
             if discover_only or not ids:
                 return dict(ok=bool(ids), models=ids, models_discovered=models_discovered,

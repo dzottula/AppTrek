@@ -444,7 +444,13 @@ interface RequestOptions {
   headers?: Record<string, string>;
 }
 
+export function sessionEnded(error: unknown) {
+  return error instanceof ApiError && error.status === 401 &&
+    error.detail === 'authentication required';
+}
+
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const initialToken = csrfToken;
   const method = options.method ?? 'GET';
   const headers: Record<string, string> = { Accept: 'application/json' };
 
@@ -476,6 +482,10 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 
   if (!response.ok) {
     const error = await toApiError(response);
+    if (initialToken && initialToken === csrfToken && sessionEnded(error) &&
+        !path.startsWith('/api/v1/auth/')) {
+      window.dispatchEvent(new Event('apptrek:session-ended'));
+    }
     error.operation_id = response.headers?.get('X-Operation-ID') ?? undefined;
     throw error;
   }
