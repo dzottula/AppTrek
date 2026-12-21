@@ -93,9 +93,11 @@ describe('colleague panel', () => {
     expect(within(drawer).queryByText(/Qwen/)).not.toBeInTheDocument();
     expect(within(drawer).getByText('You are Alice.')).toBeInTheDocument();
     // Фон — страница команды (догружается параллельно с панелью).
-    expect(
-      await screen.findByRole('heading', { name: ru['tg.title'], level: 1 }),
-    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: ru['tg.title'], level: 1 }),
+      ).toBeInTheDocument();
+    });
   });
 
   it('shows the current revision, history and the ADR-050 note; hides the form from a non-admin', async () => {
