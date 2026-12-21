@@ -9,10 +9,10 @@ import {
 } from 'react';
 import { cx } from './cx';
 
-export type ToastTone = 'success' | 'error';
+export type ToastTone = 'success' | 'error' | 'warning' | 'info';
 
 export interface ToastOptions {
-  /** Visual emphasis; «success»/«error» get an accent-colored call-to-attention look. */
+  /** Visual emphasis; each tone maps to a `toast-<tone>` class in app.css. */
   tone?: ToastTone;
   /** Auto-hide delay in ms; defaults to 2600 like the prototype. */
   timeout?: number;

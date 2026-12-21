@@ -24,6 +24,13 @@
   --disabled: #5f7580;
   --overlay: rgba(5, 11, 15, 0.62);
 
+  /* Тени и глубина (UX-D-005), значения прототипа; темы не различает. */
+  --shadow-menu: 0 8px 30px rgba(0, 0, 0, 0.2);
+  --shadow-hint: 0 8px 25px rgba(0, 0, 0, 0.267);
+  --shadow-pop: 0 10px 30px rgba(0, 0, 0, 0.333);
+  --shadow-left: -12px 0 30px rgba(0, 0, 0, 0.2);
+  --shadow-right: 12px 0 30px rgba(0, 0, 0, 0.2);
+
   color-scheme: dark;
 
   /* Legacy-алиасы для ещё не переписанных страниц (удаляются на следующих этапах). */

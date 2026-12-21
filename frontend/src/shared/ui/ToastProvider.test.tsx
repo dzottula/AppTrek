@@ -19,6 +19,21 @@ function Harness({
   );
 }
 
+function DoubleHarness() {
+  const { notify } = useToast();
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        notify('Первое уведомление', { tone: 'info' });
+        notify('Второе уведомление', { tone: 'warning' });
+      }}
+    >
+      Показать
+    </button>
+  );
+}
+
 describe('ToastProvider', () => {
   it('shows a toast and hides it after the timeout', async () => {
     const user = userEvent.setup();
@@ -93,6 +108,61 @@ describe('ToastProvider', () => {
     await waitFor(() =>
       expect(screen.queryByText('provider_unavailable: boom')).not.toBeInTheDocument(),
     );
+  });
+
+  it('marks a warning toast with the toast-warning tone class', async () => {
+    const user = userEvent.setup();
+    render(
+      <ToastProvider>
+        <Harness text="Квота почти исчерпана" options={{ tone: 'warning', timeout: 60 }} />
+      </ToastProvider>,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Показать' }));
+
+    expect(screen.getByText('Квота почти исчерпана').closest('.toast')).toHaveClass(
+      'toast-warning',
+    );
+
+    await waitFor(() =>
+      expect(screen.queryByText('Квота почти исчерпана')).not.toBeInTheDocument(),
+    );
+  });
+
+  it('marks an info toast with the toast-info tone class', async () => {
+    const user = userEvent.setup();
+    render(
+      <ToastProvider>
+        <Harness text="Импорт начат" options={{ tone: 'info', timeout: 60 }} />
+      </ToastProvider>,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Показать' }));
+
+    expect(screen.getByText('Импорт начат').closest('.toast')).toHaveClass(
+      'toast-info',
+    );
+
+    await waitFor(() =>
+      expect(screen.queryByText('Импорт начат')).not.toBeInTheDocument(),
+    );
+  });
+
+  it('stacks simultaneous toasts in the same toast-region', async () => {
+    const user = userEvent.setup();
+    render(
+      <ToastProvider>
+        <DoubleHarness />
+      </ToastProvider>,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Показать' }));
+
+    const first = screen.getByText('Первое уведомление').closest('.toast');
+    const second = screen.getByText('Второе уведомление').closest('.toast');
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+    expect(first?.closest('.toast-region')).toBe(second?.closest('.toast-region'));
   });
 
   it('renders a second line as a separate smaller toast-detail element', async () => {
