@@ -454,7 +454,7 @@ export interface AppEvent {
   created_at: string | null;
 }
 
-export type ModelProviderKind = 'openai_compatible' | 'chatgpt_plan';
+export type ModelProviderKind = 'openai_compatible' | 'openai_responses' | 'anthropic_messages' | 'chatgpt_plan';
 export type ColleagueStatus = 'active' | 'disabled';
 export type ColleagueRole = 'system_secretary' | 'developer' | 'reviewer';
 export type ModelRunStatus = 'ok' | 'error' | 'timeout' | 'blocked';
@@ -464,6 +464,8 @@ export interface ModelProvider {
   id: string;
   name: string;
   kind: ModelProviderKind;
+  auth_method?: 'api_key' | 'none' | 'siwc';
+  project_id?: string;
   base_url: string;
   has_api_key: boolean;
   masked_api_key: string | null;
@@ -475,6 +477,7 @@ export interface ModelProvider {
 }
 
 export interface ModelProviderCreateRequest {
+  kind?: Exclude<ModelProviderKind, 'chatgpt_plan'>;
   name: string;
   base_url: string;
   api_key?: string | null;
@@ -483,10 +486,32 @@ export interface ModelProviderCreateRequest {
 }
 
 export interface ModelProviderTestResult {
+  models?: string[];
   ok: boolean;
   latency_ms: number;
   error_code: string | null;
+  error_detail?: string | null;
+  operation_id?: string;
   models_discovered?: number;
+}
+
+export interface ModelProviderRefreshResult {
+  ok: boolean;
+  latency_ms: number;
+  error_code: string | null;
+  error_detail?: string | null;
+  models_discovered?: number | null;
+  created?: number;
+}
+
+export interface ModelProviderDraftTestRequest {
+  discover_only?: boolean;
+  kind?: Exclude<ModelProviderKind, 'chatgpt_plan'>;
+  base_url: string;
+  api_key?: string | null;
+  timeout_seconds?: number;
+  provider_id?: string | null;
+  model_id?: string | null;
 }
 
 export interface ModelConfig {
@@ -518,12 +543,14 @@ export interface ModelConfigCreateRequest {
   currency?: string;
 }
 
+export type ColleagueKind = 'internal' | 'external';
+
 export interface ColleagueRevision {
   id: string;
   colleague_id: string;
   revision_number: number;
-  persona_text: string;
-  model_config_id: string;
+  persona_text: string | null;
+  model_config_id: string | null;
   temperature: string;
   max_tokens: number;
   created_by: string;
@@ -537,6 +564,8 @@ export interface Colleague {
   portrait_path: string | null;
   role: ColleagueRole;
   status: ColleagueStatus;
+  kind: ColleagueKind;
+  participant_id: string | null;
   created_at: string | null;
   revision: ColleagueRevision | null;
 }
@@ -545,15 +574,31 @@ export interface ColleagueCreateRequest {
   name: string;
   handle: string;
   role: ColleagueRole;
-  persona_text: string;
-  model_config_id: string;
+  kind?: ColleagueKind;
+  persona_text: string | null;
+  model_config_id: string | null;
   temperature?: number;
   max_tokens?: number;
 }
 
+export interface ColleaguePatchRequest {
+  kind?: ColleagueKind | null;
+  model_config_id?: string | null;
+  persona_text?: string | null;
+}
+
+export interface ColleagueStats {
+  colleague_id: string;
+  kind: ColleagueKind;
+  assignments_total: number | null;
+  submissions_total: number | null;
+  reviews_total: number | null;
+  model_runs_total: number | null;
+}
+
 export interface ColleagueRevisionCreateRequest {
   persona_text: string;
-  model_config_id: string;
+  model_config_id?: string | null;
   temperature?: number;
   max_tokens?: number;
 }

@@ -108,7 +108,7 @@ describe('settings: providers and models', () => {
   it('runs the connection test from the editor and reports the result in a toast', async () => {
     const api = adminClient({
       listModelProviders: vi.fn().mockResolvedValue([makeProvider()]),
-      testModelProvider: vi
+      testModelProviderDraft: vi
         .fn()
         .mockResolvedValueOnce({
           ok: true,
@@ -125,6 +125,13 @@ describe('settings: providers and models', () => {
     await user.click(await screen.findByTestId('provider-row-prov1'));
     await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
 
+    // «Тип API» открывается и показывает единственную поддерживаемую опцию.
+    const kindSelect = screen.getByLabelText(ru['models.kindLabel']);
+    expect(kindSelect).not.toBeDisabled();
+    expect(
+      within(kindSelect).getByText(ru['models.kindOpenai']),
+    ).toBeInTheDocument();
+
     await user.click(screen.getByTestId('pm-provider-test'));
     expect(
       await screen.findByText(`${ru['models.testPassed']} · 12 ms`),
@@ -133,7 +140,12 @@ describe('settings: providers and models', () => {
     expect(
       await screen.findByText(ru['models.modelsFoundFew'].replace('{count}', '3')),
     ).toHaveClass('toast-detail');
-    expect(api.testModelProvider).toHaveBeenCalledWith('prov1');
+    // The draft test reads the current form values of the saved provider.
+    expect(api.testModelProviderDraft).toHaveBeenCalledWith({
+      base_url: 'http://127.0.0.1:9999/v1',
+      timeout_seconds: 30,
+      provider_id: 'prov1',
+    });
 
     await user.click(screen.getByTestId('pm-provider-test'));
     const secondLine = await screen.findByText(
@@ -154,6 +166,289 @@ describe('settings: providers and models', () => {
     expect(
       screen.queryByTestId('pm-provider-test-result'),
     ).not.toBeInTheDocument();
+  });
+
+  it('shows the provider error detail and a journal link in the failure toast', async () => {
+    const api = adminClient({
+      listModelProviders: vi.fn().mockResolvedValue([makeProvider()]),
+      testModelProviderDraft: vi
+        .fn()
+        .mockResolvedValueOnce({
+          ok: false,
+          latency_ms: 45,
+          error_code: 'http_400',
+          error_detail: 'Unknown Model, please check the model code. (code 1211)',
+        })
+        .mockResolvedValueOnce({ ok: false, latency_ms: 30, error_code: 'http_401' })
+        .mockResolvedValueOnce({ ok: true, latency_ms: 20, error_code: null }),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+
+    await user.click(await screen.findByTestId('provider-row-prov1'));
+    await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
+
+    await user.click(screen.getByTestId('pm-provider-test'));
+    const firstLine = await screen.findByText(
+      `${ru['models.testFail']} · http_400`,
+    );
+    expect(firstLine).toBeInTheDocument();
+    // The provider body fragment goes on its own smaller line.
+    const detail = await screen.findByText(/Unknown Model/);
+    expect(detail).toHaveClass('toast-detail');
+    const failureToast = detail.closest('.toast');
+    expect(failureToast).not.toBeNull();
+    // The journal link points at the future audit section.
+    const link = within(failureToast as HTMLElement).getByRole('link', {
+      name: ru['models.testErrorJournal'],
+    });
+    expect(link).toHaveAttribute('href', '/settings?section=audit');
+
+    // Even without error_detail the journal link stays.
+    await user.click(screen.getByTestId('pm-provider-test'));
+    const secondLine = await screen.findByText(
+      `${ru['models.testFail']} · http_401`,
+    );
+    const secondToast = secondLine.closest('.toast');
+    expect(secondToast).not.toBeNull();
+    expect(
+      within(secondToast as HTMLElement).queryByText(/Unknown Model/),
+    ).not.toBeInTheDocument();
+    expect(
+      within(secondToast as HTMLElement).getByRole('link', {
+        name: ru['models.testErrorJournal'],
+      }),
+    ).toHaveAttribute('href', '/settings?section=audit');
+
+    // The success toast contains no journal link.
+    await user.click(screen.getByTestId('pm-provider-test'));
+    const successLine = await screen.findByText(
+      `${ru['models.testPassed']} · 20 ms`,
+    );
+    const successToast = successLine.closest('.toast');
+    expect(successToast).not.toBeNull();
+    expect(
+      within(successToast as HTMLElement).queryByRole('link'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('refreshes the catalog from the provider and lists new models disabled', async () => {
+    const api = adminClient({
+      listModelProviders: vi.fn().mockResolvedValue([makeProvider()]),
+      listModelConfigs: vi
+        .fn()
+        .mockResolvedValueOnce([])
+        .mockResolvedValue([
+          makeConfig({
+            id: 'cfg-new',
+            model_id: 'glm-5.3-flash',
+            display_name: 'glm-5.3-flash',
+            is_enabled: false,
+            is_default: false,
+          }),
+        ]),
+      refreshProviderModels: vi
+        .fn()
+        .mockResolvedValue({
+          ok: true,
+          latency_ms: 35,
+          error_code: null,
+          models_discovered: 13,
+          created: 13,
+        }),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+
+    await user.click(await screen.findByTestId('provider-row-prov1'));
+    await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
+
+    await user.click(screen.getByTestId('pm-refresh-models'));
+    expect(api.refreshProviderModels).toHaveBeenCalledWith('prov1');
+    // «Обновить модели» больше не подменяет проверку подключения.
+    expect(api.testModelProviderDraft).not.toHaveBeenCalled();
+    expect(api.testModelProvider).not.toHaveBeenCalled();
+
+    expect(
+      await screen.findByText(ru['models.refreshDone']),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(ru['models.refreshAddedMany'].replace('{count}', '13')),
+    ).toHaveClass('toast-detail');
+    // The discovered model appears in the provider catalog and stays off.
+    expect(await screen.findByText('glm-5.3-flash')).toBeInTheDocument();
+    expect(screen.getByTestId('config-toggle-cfg-new')).not.toBeChecked();
+  });
+
+  it('reports an up-to-date catalog when refresh adds nothing', async () => {
+    const api = adminClient({
+      listModelProviders: vi.fn().mockResolvedValue([makeProvider()]),
+      listModelConfigs: vi.fn().mockResolvedValue([makeConfig()]),
+      refreshProviderModels: vi
+        .fn()
+        .mockResolvedValue({
+          ok: true,
+          latency_ms: 21,
+          error_code: null,
+          models_discovered: 2,
+          created: 0,
+        }),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+
+    await user.click(await screen.findByTestId('provider-row-prov1'));
+    await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
+
+    await user.click(screen.getByTestId('pm-refresh-models'));
+    expect(
+      await screen.findByText(ru['models.refreshUpToDate']),
+    ).toHaveClass('toast-detail');
+    expect(screen.queryByText(/Добавлен/)).not.toBeInTheDocument();
+  });
+
+  it('shows the refresh failure toast with detail and a journal link', async () => {
+    const api = adminClient({
+      listModelProviders: vi.fn().mockResolvedValue([makeProvider()]),
+      refreshProviderModels: vi.fn().mockResolvedValue({
+        ok: false,
+        latency_ms: 40,
+        error_code: 'http_429',
+        error_detail: 'Rate limit exceeded',
+      }),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+
+    await user.click(await screen.findByTestId('provider-row-prov1'));
+    await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
+
+    await user.click(screen.getByTestId('pm-refresh-models'));
+    const line = await screen.findByText(
+      `${ru['models.refreshFail']} · http_429`,
+    );
+    const detail = await screen.findByText('Rate limit exceeded');
+    expect(detail).toHaveClass('toast-detail');
+    const toast = line.closest('.toast');
+    expect(toast).not.toBeNull();
+    const link = within(toast as HTMLElement).getByRole('link', {
+      name: ru['models.testErrorJournal'],
+    });
+    expect(link).toHaveAttribute('href', '/settings?section=audit');
+    expect(api.refreshProviderModels).toHaveBeenCalledWith('prov1');
+  });
+
+  it('blocks refresh while the connection form has unsaved changes', async () => {
+    const api = adminClient({
+      listModelProviders: vi.fn().mockResolvedValue([makeProvider()]),
+      refreshProviderModels: vi.fn(),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+
+    await user.click(await screen.findByTestId('provider-row-prov1'));
+    await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
+
+    const urlInput = screen.getByLabelText(ru['models.baseUrl']);
+    await user.clear(urlInput);
+    await user.type(urlInput, 'http://127.0.0.1:8787/v1');
+    await user.click(screen.getByTestId('pm-refresh-models'));
+
+    expect(api.refreshProviderModels).not.toHaveBeenCalled();
+    expect(
+      await screen.findByText(ru['models.refreshSaveFirst']),
+    ).toBeInTheDocument();
+  });
+
+  it('tests a new provider connection from the draft without saving it', async () => {
+    const api = adminClient({
+      listModelProviders: vi.fn().mockResolvedValue([]),
+      testModelProviderDraft: vi
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          latency_ms: 21,
+          error_code: null,
+          models_discovered: 5,
+        }),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+
+    expect(
+      await screen.findByText(ru['models.emptyProviders']),
+    ).toBeInTheDocument();
+    await user.click(
+      screen.getByRole('button', { name: ru['models.addProvider'] }),
+    );
+    await screen.findByRole('dialog', { name: ru['models.newProvider'] });
+
+    await user.type(
+      screen.getByLabelText(ru['models.providerName']),
+      'Draft provider',
+    );
+    await user.type(
+      screen.getByLabelText(ru['models.baseUrl']),
+      'http://127.0.0.1:9999/v1',
+    );
+    await user.type(screen.getByLabelText(ru['models.apiKey']), 'draft-key-9');
+
+    const testButton = screen.getByTestId('pm-provider-test');
+    expect(testButton).toBeEnabled();
+    await user.click(testButton);
+
+    expect(
+      await screen.findByText(`${ru['models.testPassed']} · 21 ms`),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText(ru['models.modelsFoundMany'].replace('{count}', '5')),
+    ).toHaveClass('toast-detail');
+    expect(api.testModelProviderDraft).toHaveBeenCalledWith({
+      base_url: 'http://127.0.0.1:9999/v1',
+      api_key: 'draft-key-9',
+      timeout_seconds: 30,
+    });
+    // The draft test never creates the provider by itself.
+    expect(api.createModelProvider).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole('dialog', { name: ru['models.newProvider'] }),
+    ).toBeInTheDocument();
+  });
+
+  it('keeps the draft test button disabled while base_url is empty or invalid', async () => {
+    const api = adminClient({
+      listModelProviders: vi.fn().mockResolvedValue([]),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+
+    expect(
+      await screen.findByText(ru['models.emptyProviders']),
+    ).toBeInTheDocument();
+    await user.click(
+      screen.getByRole('button', { name: ru['models.addProvider'] }),
+    );
+    await screen.findByRole('dialog', { name: ru['models.newProvider'] });
+
+    expect(screen.getByTestId('pm-provider-test')).toBeDisabled();
+
+    await user.type(screen.getByLabelText(ru['models.baseUrl']), 'not-a-url');
+    expect(screen.getByTestId('pm-provider-test')).toBeDisabled();
+  });
+
+  it('disables the test button for a saved disabled provider', async () => {
+    const api = adminClient({
+      listModelProviders: vi
+        .fn()
+        .mockResolvedValue([makeProvider({ is_enabled: false })]),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+
+    await user.click(await screen.findByTestId('provider-row-prov1'));
+    await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
+
+    expect(screen.getByTestId('pm-provider-test')).toBeDisabled();
   });
 
   it('expands the settings drawer from the shared header button like other panels', async () => {
@@ -598,4 +893,23 @@ describe('settings: providers and models', () => {
       ).not.toBeInTheDocument(),
     );
   });
+});
+
+it('discovers and tests the chosen Anthropic model without creating a provider', async () => {
+  const test = vi.fn().mockResolvedValueOnce({ok:true, models:['claude-test']})
+    .mockResolvedValueOnce({ok:true, latency_ms:20});
+  const api = adminClient({testModelProviderDraft:test});
+  const user = userEvent.setup();
+  renderAt('/settings?section=models', api);
+  await user.click(await screen.findByTestId('pm-add-provider'));
+  await user.selectOptions(screen.getByLabelText(ru['models.kindLabel']), 'anthropic_messages');
+  await user.type(screen.getByLabelText(ru['models.baseUrl']), 'https://api.anthropic.com/v1');
+  await user.type(screen.getByLabelText(ru['models.apiKey']), 'fixture');
+  await user.click(screen.getByText('Найти модели'));
+  expect(test).toHaveBeenCalledWith(expect.objectContaining({kind:'anthropic_messages', discover_only:true}));
+  expect(document.querySelector('#pm-discovered option')?.getAttribute('value')).toBe('claude-test');
+  await user.type(screen.getByLabelText('Модель для проверки'), 'claude-test');
+  await user.click(screen.getByTestId('pm-provider-test'));
+  expect(test).toHaveBeenLastCalledWith(expect.objectContaining({kind:'anthropic_messages',model_id:'claude-test'}));
+  expect(api.createModelProvider).not.toHaveBeenCalled();
 });

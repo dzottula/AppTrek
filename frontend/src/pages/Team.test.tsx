@@ -11,6 +11,7 @@ import {
   makeColleague,
   makeConfig,
   makeProject,
+  makeProvider,
   testMe,
   testParticipant,
 } from '../test-utils';
@@ -56,6 +57,7 @@ function teamClient(
     listColleagues: vi.fn().mockResolvedValue([makeColleague()]),
     listParticipants: vi.fn().mockResolvedValue([testParticipant]),
     listModelConfigs: vi.fn().mockResolvedValue([makeConfig()]),
+    listModelProviders: vi.fn().mockResolvedValue([makeProvider()]),
     ...overrides,
   });
 }
@@ -74,6 +76,10 @@ describe('global team page', () => {
     expect(cards).toHaveTextContent('Alice');
     expect(cards).toHaveTextContent('@alice');
     expect(cards).toHaveTextContent(ru['colleagues.role.developer']);
+    // Тип коллеги показывается маленьким чипом.
+    expect(
+      within(cards).getAllByText(ru['tg.kindBadgeInternal']).length,
+    ).toBeGreaterThan(0);
     // Модель на основной карточке не показывается.
     expect(cards).not.toHaveTextContent(ru['models.displayName']);
     expect(cards).toHaveTextContent('Owner');
@@ -131,6 +137,8 @@ describe('global team page', () => {
     expect(table).toHaveTextContent('Alice');
     expect(table).toHaveTextContent('@alice');
     expect(table).toHaveTextContent(ru['colleagues.role.developer']);
+    // Колонка «Тип» различает внутреннего и внешнего ИИ-коллегу.
+    expect(table).toHaveTextContent(ru['tg.kindAiInternal']);
     expect(table).toHaveTextContent(ru['tg.colProjects']);
   });
 
@@ -181,7 +189,10 @@ describe('global team page', () => {
       screen.queryByRole('button', { name: ru['tg.createAi'] }),
     ).not.toBeInTheDocument();
     expect(screen.getByText(ru['tg.createAiDenied'])).toBeInTheDocument();
-  });  it('honestly requires a model before offering the create form', async () => {
+  });
+
+  it('honestly warns about missing models but still allows the external kind', async () => {
+    const user = userEvent.setup();
     renderTeam(
       teamClient({
         listModelConfigs: vi.fn().mockResolvedValue([]),
@@ -191,9 +202,127 @@ describe('global team page', () => {
     expect(await screen.findByTestId('tg-no-models')).toHaveTextContent(
       ru['tg.noModels'],
     );
+    // Внешний коллега создаётся без модели, поэтому кнопка остаётся
+    // доступной; блокируется только внутренний тип (ADR-057).
+    await user.click(
+      screen.getByRole('button', { name: ru['tg.createAi'] }),
+    );
+    const dialog = await screen.findByRole('dialog', { name: ru['tg.createTitle'] });
+    // Внутренний тип по умолчанию: без модели создание блокируется честно.
     expect(
-      screen.queryByRole('button', { name: ru['tg.createAi'] }),
+      within(dialog).getByRole('button', { name: ru['common.create'] }),
+    ).toBeDisabled();
+    // Переключение на внешний тип открывает создание без модели.
+    await user.selectOptions(
+      within(dialog).getByLabelText(ru['tg.colleagueKind']),
+      'external',
+    );
+    expect(within(dialog).getByTestId('tg-external-note')).toHaveTextContent(
+      ru['tg.externalNote'],
+    );
+    expect(
+      within(dialog).queryByLabelText(ru['colleagues.model']),
     ).not.toBeInTheDocument();
+    expect(
+      within(dialog).getByRole('button', { name: ru['common.create'] }),
+    ).toBeEnabled();
+  });
+
+  it('creates an external colleague without a model or persona', async () => {
+    const user = userEvent.setup();
+    const createColleague = vi
+      .fn()
+      .mockResolvedValue(
+        makeColleague({ id: 'col-ext', kind: 'external', participant_id: 'p-ext' }),
+      );
+    renderTeam(
+      teamClient({
+        createColleague,
+        getColleague: vi.fn((id: string) =>
+          Promise.resolve(
+            makeColleague({ id, kind: 'external', participant_id: 'p-ext' }),
+          ),
+        ),
+      }),
+    );
+
+    await user.click(await screen.findByRole('button', { name: ru['tg.createAi'] }));
+    const dialog = await screen.findByRole('dialog', { name: ru['tg.createTitle'] });
+    await user.selectOptions(
+      within(dialog).getByLabelText(ru['tg.colleagueKind']),
+      'external',
+    );
+    // Поля модели, температуры и персоны для внешнего типа не показываются.
+    expect(
+      within(dialog).queryByLabelText(ru['colleagues.model']),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByTestId('tg-persona-preview'),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByLabelText(ru['tg.gender']),
+    ).not.toBeInTheDocument();
+
+    await user.click(
+      within(dialog).getByRole('button', { name: ru['common.create'] }),
+    );
+
+    await waitFor(() => expect(createColleague).toHaveBeenCalledTimes(1));
+    const body = createColleague.mock.calls[0][0];
+    expect(body.kind).toBe('external');
+    expect(body.model_config_id).toBeNull();
+    expect(body.persona_text).toBeNull();
+    await waitFor(() =>
+      expect(screen.getByTestId('entity-drawer')).toHaveAttribute(
+        'data-entity-id',
+        'col-ext',
+      ),
+    );
+  });
+
+  it('offers only active models in the create form', async () => {
+    const user = userEvent.setup();
+    renderTeam(
+      teamClient({
+        listModelConfigs: vi.fn().mockResolvedValue([
+          makeConfig(),
+          makeConfig({
+            id: 'cfg-off',
+            model_id: 'glm-5.4',
+            display_name: 'GLM 5.4',
+            is_enabled: false,
+          }),
+        ]),
+      }),
+    );
+
+    await user.click(await screen.findByRole('button', { name: ru['tg.createAi'] }));
+    const select = screen.getByLabelText(ru['colleagues.model']) as HTMLSelectElement;
+    expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
+      'Qwen (qwen4-35b-a3b)',
+    ]);
+    expect(select.value).toBe('cfg1');
+  });
+
+  it('blocks internal creation but allows external when the provider is disabled', async () => {
+    const user = userEvent.setup();
+    renderTeam(
+      teamClient({
+        listModelProviders: vi
+          .fn()
+          .mockResolvedValue([makeProvider({ is_enabled: false })]),
+      }),
+    );
+
+    expect(await screen.findByTestId('tg-no-active-models')).toHaveTextContent(
+      ru['tg.noActiveModels'],
+    );
+    await user.click(screen.getByRole('button', { name: ru['tg.createAi'] }));
+    const dialog = within(await screen.findByRole('dialog', { name: ru['tg.createTitle'] }));
+    expect(within(dialog.getByLabelText(ru['colleagues.model'])).queryAllByRole('option')).toHaveLength(0);
+    expect(dialog.getByRole('button', {name: ru['common.create']})).toBeDisabled();
+    await user.selectOptions(dialog.getByLabelText(ru['tg.colleagueKind']), 'external');
+    expect(dialog.getByRole('button', {name: ru['common.create']})).toBeEnabled();
   });
 
   it('creates an AI colleague with the generated persona and opens the profile', async () => {

@@ -65,5 +65,8 @@ def configure_logging(level: str = "INFO") -> None:
     root.addHandler(handler)
     root.setLevel(level.upper())
 
+    # OAuth and provider transport logs may include sensitive URL parameters.
+    for transport in ("httpx", "httpcore"):
+        logging.getLogger(transport).setLevel(logging.WARNING)
     for noisy in ("uvicorn.access",):
         logging.getLogger(noisy).disabled = True

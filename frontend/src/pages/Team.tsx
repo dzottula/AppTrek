@@ -11,13 +11,17 @@ import { Link, useNavigate } from 'react-router-dom';
 import { describeApiError } from '../api/errors';
 import type {
   Colleague,
+  ColleagueCreateRequest,
+  ColleagueKind,
   ColleagueRole,
   ModelConfig,
+  ModelProvider,
   Participant,
   ProjectMember,
 } from '../api/types';
 import { useApiClient, useAuth } from '../auth/AuthProvider';
 import { useProjects } from '../app/ProjectsProvider';
+import { isModelActive } from '../app/settings/pmStatus';
 import {
   generatePersona,
   type GeneratedPersona,
@@ -86,6 +90,7 @@ function shortPersona(text: string | null | undefined): string {
 }
 
 interface PersonaFormState {
+  kind: ColleagueKind;
   name: string;
   handle: string;
   gender: PersonaGender;
@@ -102,6 +107,7 @@ function formFromPersona(
   modelConfigId: string,
 ): PersonaFormState {
   return {
+    kind: 'internal',
     name: persona.name,
     handle: persona.handle,
     gender: persona.gender,
@@ -126,6 +132,7 @@ export function Team() {
   const [participants, setParticipants] = useState<Participant[] | null>(null);
   const [participantsDenied, setParticipantsDenied] = useState(false);
   const [configs, setConfigs] = useState<ModelConfig[] | null>(null);
+  const [providers, setProviders] = useState<ModelProvider[] | null>(null);
   const [configsError, setConfigsError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const reloadRef = useRef(0);
@@ -154,6 +161,20 @@ export function Team() {
     [session?.memberships],
   );
 
+  // Для ИИ-коллеги выбираем только активные модели (включена модель и её
+  // провайдер): неактивные модели скрыты, чтобы список оставался коротким.
+  const activeConfigs = useMemo(() => {
+    if (!configs || !providers) {
+      return [];
+    }
+    const enabledProviders = new Set(
+      providers.filter((provider) => provider.is_enabled && provider.kind !== 'chatgpt_plan').map((provider) => provider.id),
+    );
+    return configs.filter((config) =>
+      isModelActive(config, enabledProviders.has(config.provider_id)),
+    );
+  }, [configs, providers]);
+
   const load = useCallback(async () => {
     const attempt = ++reloadRef.current;
     setColleaguesError(null);
@@ -162,11 +183,12 @@ export function Team() {
       client.listColleagues(),
       client.listParticipants(),
       client.listModelConfigs(),
+      client.listModelProviders(),
     ]);
     if (reloadRef.current !== attempt) {
       return;
     }
-    const [colleaguesRes, participantsRes, configsRes] = settled;
+    const [colleaguesRes, participantsRes, configsRes, providersRes] = settled;
     if (colleaguesRes.status === 'fulfilled') {
       setColleagues(colleaguesRes.value);
     } else {
@@ -179,12 +201,22 @@ export function Team() {
       setParticipants(null);
       setParticipantsDenied(true);
     }
-    if (configsRes.status === 'fulfilled') {
+    // Активную модель определяет пара «включённая модель + включённый
+    // провайдер»: без списка провайдеров выбрать модель для коллеги нельзя.
+    if (configsRes.status === 'fulfilled' && providersRes.status === 'fulfilled') {
       setConfigs(configsRes.value);
+      setProviders(providersRes.value);
       setConfigsError(null);
     } else {
       setConfigs(null);
-      setConfigsError(describeApiError(configsRes.reason, t).message);
+      setProviders(null);
+      const failure =
+        configsRes.status === 'rejected'
+          ? configsRes.reason
+          : providersRes.status === 'rejected'
+            ? providersRes.reason
+            : null;
+      setConfigsError(describeApiError(failure, t).message);
     }
     setLoading(false);
   }, [client, t]);
@@ -343,9 +375,11 @@ export function Team() {
   const startCreate = useCallback(() => {
     setCreateError(null);
     setGenderNote(false);
-    setForm(formFromPersona(generatePersona(takenHandles), configs?.[0]?.id ?? ''));
+    setForm(
+      formFromPersona(generatePersona(takenHandles), activeConfigs[0]?.id ?? ''),
+    );
     setCreateOpen(true);
-  }, [configs, takenHandles]);
+  }, [activeConfigs, takenHandles]);
 
   // Повторная генерация сохраняет выбранный род: имя не меняет пол (CR-05).
   const regenerate = useCallback(() => {
@@ -381,21 +415,38 @@ export function Team() {
 
   async function onCreate(event: FormEvent) {
     event.preventDefault();
-    if (!form || !form.modelConfigId) {
+    if (!form) {
+      return;
+    }
+    if (form.kind === 'internal' && !form.modelConfigId) {
       return;
     }
     setCreating(true);
     setCreateError(null);
+    // Внешнему коллеге модель и персона не передаются: подключение к
+    // провайдеру AppTrek для него запрещено (ADR-057).
+    const body: ColleagueCreateRequest =
+      form.kind === 'internal'
+        ? {
+            name: form.name.trim(),
+            handle: form.handle.trim(),
+            role: form.role,
+            kind: 'internal',
+            persona_text: personaText(form.legend, form.traits, t),
+            model_config_id: form.modelConfigId,
+            temperature: Number(form.temperature) || 0.7,
+            max_tokens: Math.max(1, Math.trunc(Number(form.maxTokens) || 1024)),
+          }
+        : {
+            name: form.name.trim(),
+            handle: form.handle.trim(),
+            role: form.role,
+            kind: 'external',
+            persona_text: null,
+            model_config_id: null,
+          };
     try {
-      const created = await client.createColleague({
-        name: form.name.trim(),
-        handle: form.handle.trim(),
-        role: form.role,
-        persona_text: personaText(form.legend, form.traits, t),
-        model_config_id: form.modelConfigId,
-        temperature: Number(form.temperature) || 0.7,
-        max_tokens: Math.max(1, Math.trunc(Number(form.maxTokens) || 1024)),
-      });
+      const created = await client.createColleague(body);
       setCreateOpen(false);
       setForm(null);
       await load();
@@ -439,7 +490,11 @@ export function Team() {
       key: 'kind',
       header: t('tg.colKind'),
       render: (row: TeamRow) =>
-        row.kind === 'colleague' ? t('pt.kindAi') : t('pt.kindHuman'),
+        row.kind === 'colleague'
+          ? row.colleague.kind === 'internal'
+            ? t('tg.kindAiInternal')
+            : t('tg.kindAiExternal')
+          : t('pt.kindHuman'),
     },
     {
       key: 'status',
@@ -496,17 +551,25 @@ export function Team() {
           <p className="error-banner" role="alert">
             {configsError}
           </p>
-        ) : configs !== null && configs.length === 0 ? (
-          <div className="notice" role="status" data-testid="tg-no-models">
-            {t('tg.noModels')}
-          </div>
         ) : (
-          <div className="row-head">
-            <span />
-            <Button variant="primary" onClick={startCreate}>
-              {t('tg.createAi')}
-            </Button>
-          </div>
+          <>
+            {configs !== null && configs.length === 0 ? (
+              <div className="notice" role="status" data-testid="tg-no-models">
+                {t('tg.noModels')}
+                <div className="muted">{t('tg.noModelsNote')}</div>
+              </div>
+            ) : configs !== null && activeConfigs.length === 0 ? (
+              <div className="notice" role="status" data-testid="tg-no-active-models">
+                {t('tg.noActiveModels')}
+              </div>
+            ) : null}
+            <div className="row-head">
+              <span />
+              <Button variant="primary" onClick={startCreate}>
+                {t('tg.createAi')}
+              </Button>
+            </div>
+          </>
         )
       ) : (
         <p className="hint">{t('tg.createAiDenied')}</p>
@@ -590,6 +653,14 @@ export function Team() {
                     </p>
                     <div className="chips">
                       <Badge tone="accent">{t(COLLEAGUE_ROLE[row.colleague.role])}</Badge>
+                      <span
+                        className="chip"
+                        data-testid={`colleague-kind-${row.colleague.kind}`}
+                      >
+                        {row.colleague.kind === 'internal'
+                          ? t('tg.kindBadgeInternal')
+                          : t('tg.kindBadgeExternal')}
+                      </span>
                       <span className="chip">
                         {row.colleague.status === 'active'
                           ? t('cp.statusActive')
@@ -661,11 +732,33 @@ export function Team() {
       >
         {form ? (
           <form className="form" onSubmit={onCreate}>
-            <p className="muted">{t('tg.portraitsNote')}</p>
-            <div className="row">
-              <Avatar name={form.name || '?'} size={76} />
-              <Button onClick={regenerate}>{t('tg.regenerate')}</Button>
-            </div>
+            <FormField label={t('tg.colleagueKind')} htmlFor="tg-kind">
+              <select
+                id="tg-kind"
+                value={form.kind}
+                onChange={(event) =>
+                  setForm({ ...form, kind: event.target.value as ColleagueKind })
+                }
+              >
+                <option value="internal">{t('tg.kindBadgeInternal')}</option>
+                <option value="external">{t('tg.kindBadgeExternal')}</option>
+              </select>
+            </FormField>
+            <p className="hint">{t('tg.kindHint')}</p>
+            {form.kind === 'external' ? (
+              <div className="notice" role="status" data-testid="tg-external-note">
+                {t('tg.externalNote')}
+              </div>
+            ) : null}
+            {form.kind === 'internal' ? (
+              <>
+                <p className="muted">{t('tg.portraitsNote')}</p>
+                <div className="row">
+                  <Avatar name={form.name || '?'} size={76} />
+                  <Button onClick={regenerate}>{t('tg.regenerate')}</Button>
+                </div>
+              </>
+            ) : null}
             <ErrorBanner message={createError} />
             <FormField label={t('colleagues.name')} htmlFor="tg-name">
               <input
@@ -689,31 +782,35 @@ export function Team() {
                 required
               />
             </FormField>
-            <FormField label={t('tg.gender')} htmlFor="tg-gender">
-              <select
-                id="tg-gender"
-                value={form.gender}
-                onChange={(event) =>
-                  applyGender(event.target.value as PersonaGender)
-                }
-              >
-                <option value="male">{t('tg.genderMale')}</option>
-                <option value="female">{t('tg.genderFemale')}</option>
-              </select>
-            </FormField>
-            {genderNote ? (
-              <div className="notice" role="status" data-testid="tg-gender-note">
-                <div>{t('tg.genderChangedPending')}</div>
-                <div className="muted">{t('tg.genderChangeNote')}</div>
-                <div className="form-actions">
-                  <Button variant="primary" onClick={regenerateForGender}>
-                    {t('tg.genderRegenerate')}
-                  </Button>
-                  <Button onClick={() => setGenderNote(false)}>
-                    {t('tg.genderKeep')}
-                  </Button>
-                </div>
-              </div>
+            {form.kind === 'internal' ? (
+              <>
+                <FormField label={t('tg.gender')} htmlFor="tg-gender">
+                  <select
+                    id="tg-gender"
+                    value={form.gender}
+                    onChange={(event) =>
+                      applyGender(event.target.value as PersonaGender)
+                    }
+                  >
+                    <option value="male">{t('tg.genderMale')}</option>
+                    <option value="female">{t('tg.genderFemale')}</option>
+                  </select>
+                </FormField>
+                {genderNote ? (
+                  <div className="notice" role="status" data-testid="tg-gender-note">
+                    <div>{t('tg.genderChangedPending')}</div>
+                    <div className="muted">{t('tg.genderChangeNote')}</div>
+                    <div className="form-actions">
+                      <Button variant="primary" onClick={regenerateForGender}>
+                        {t('tg.genderRegenerate')}
+                      </Button>
+                      <Button onClick={() => setGenderNote(false)}>
+                        {t('tg.genderKeep')}
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+              </>
             ) : null}
             <FormField label={t('colleagues.role')} htmlFor="tg-role">
               <select
@@ -730,98 +827,102 @@ export function Team() {
                 ))}
               </select>
             </FormField>
-            <FormField
-              label={t('colleagues.model')}
-              htmlFor="tg-model"
-              hint={
-                configs && configs.length > 0 ? undefined : t('tg.noModels')
-              }
-            >
-              <select
-                id="tg-model"
-                value={form.modelConfigId}
-                onChange={(event) =>
-                  setForm({ ...form, modelConfigId: event.target.value })
-                }
-                required
-              >
-                {(configs ?? []).map((config) => (
-                  <option key={config.id} value={config.id}>
-                    {config.display_name} ({config.model_id})
-                  </option>
-                ))}
-              </select>
-            </FormField>
-            <FormField
-              label={t('tg.legend')}
-              htmlFor="tg-legend"
-              hint={t('tg.legendHint')}
-            >
-              <textarea
-                id="tg-legend"
-                value={form.legend}
-                onChange={(event) =>
-                  setForm({ ...form, legend: event.target.value })
-                }
-                rows={3}
-                required
-              />
-            </FormField>
-            <FormField label={t('tg.traits')} htmlFor="tg-traits">
-              <textarea
-                id="tg-traits"
-                value={form.traits}
-                onChange={(event) =>
-                  setForm({ ...form, traits: event.target.value })
-                }
-                rows={3}
-                required
-              />
-            </FormField>
-            <details className="persona-advanced">
-              <summary>{t('tg.advanced')}</summary>
-              <div className="form-row">
-                <FormField label={t('colleagues.temperature')} htmlFor="tg-temperature">
-                  <input
-                    id="tg-temperature"
-                    type="number"
-                    min={0}
-                    max={2}
-                    step="0.1"
-                    value={form.temperature}
+            {form.kind === 'internal' ? (
+              <>
+                <FormField
+                  label={t('colleagues.model')}
+                  htmlFor="tg-model"
+                  hint={
+                    activeConfigs.length ? undefined : t(configs?.length ? 'tg.noActiveModels' : 'tg.noModels')
+                  }
+                >
+                  <select
+                    id="tg-model"
+                    value={form.modelConfigId}
                     onChange={(event) =>
-                      setForm({ ...form, temperature: event.target.value })
+                      setForm({ ...form, modelConfigId: event.target.value })
                     }
+                    required
+                  >
+                    {activeConfigs.map((config) => (
+                      <option key={config.id} value={config.id}>
+                        {config.display_name} ({config.model_id})
+                      </option>
+                    ))}
+                  </select>
+                </FormField>
+                <FormField
+                  label={t('tg.legend')}
+                  htmlFor="tg-legend"
+                  hint={t('tg.legendHint')}
+                >
+                  <textarea
+                    id="tg-legend"
+                    value={form.legend}
+                    onChange={(event) =>
+                      setForm({ ...form, legend: event.target.value })
+                    }
+                    rows={3}
+                    required
                   />
                 </FormField>
-                <FormField label={t('colleagues.maxTokens')} htmlFor="tg-max-tokens">
-                  <input
-                    id="tg-max-tokens"
-                    type="number"
-                    min={1}
-                    value={form.maxTokens}
+                <FormField label={t('tg.traits')} htmlFor="tg-traits">
+                  <textarea
+                    id="tg-traits"
+                    value={form.traits}
                     onChange={(event) =>
-                      setForm({ ...form, maxTokens: event.target.value })
+                      setForm({ ...form, traits: event.target.value })
                     }
+                    rows={3}
+                    required
                   />
                 </FormField>
-              </div>
-            </details>
-            <FormField label={t('tg.personaPreview')} htmlFor="tg-persona-preview">
-              <textarea
-                id="tg-persona-preview"
-                value={personaText(form.legend, form.traits, t)}
-                readOnly
-                rows={4}
-                data-testid="tg-persona-preview"
-              />
-            </FormField>
+                <details className="persona-advanced">
+                  <summary>{t('tg.advanced')}</summary>
+                  <div className="form-row">
+                    <FormField label={t('colleagues.temperature')} htmlFor="tg-temperature">
+                      <input
+                        id="tg-temperature"
+                        type="number"
+                        min={0}
+                        max={2}
+                        step="0.1"
+                        value={form.temperature}
+                        onChange={(event) =>
+                          setForm({ ...form, temperature: event.target.value })
+                        }
+                      />
+                    </FormField>
+                    <FormField label={t('colleagues.maxTokens')} htmlFor="tg-max-tokens">
+                      <input
+                        id="tg-max-tokens"
+                        type="number"
+                        min={1}
+                        value={form.maxTokens}
+                        onChange={(event) =>
+                          setForm({ ...form, maxTokens: event.target.value })
+                        }
+                      />
+                    </FormField>
+                  </div>
+                </details>
+                <FormField label={t('tg.personaPreview')} htmlFor="tg-persona-preview">
+                  <textarea
+                    id="tg-persona-preview"
+                    value={personaText(form.legend, form.traits, t)}
+                    readOnly
+                    rows={4}
+                    data-testid="tg-persona-preview"
+                  />
+                </FormField>
+              </>
+            ) : null}
             <div className="form-actions">
               <Button
                 type="submit"
                 variant="primary"
                 pending={creating}
-                disabled={!form.modelConfigId || (configs ?? []).length === 0}
+                disabled={form.kind === 'internal' && (!form.modelConfigId || !activeConfigs.length)}
               >
                 {creating ? t('common.creating') : t('common.create')}
               </Button>

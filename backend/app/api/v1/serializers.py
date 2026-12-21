@@ -344,6 +344,7 @@ def model_provider_dict(provider, settings) -> dict:
         "name": provider.name,
         "kind": provider.kind,
         "base_url": provider.base_url,
+        "auth_method": provider.auth_method,
         "has_api_key": provider.api_key_encrypted is not None,
         "masked_api_key": masked_api_key(provider, settings),
         "timeout_seconds": provider.timeout_seconds,
@@ -385,6 +386,11 @@ def colleague_dict(colleague, revision=None) -> dict:
         "portrait_path": colleague.portrait_path,
         "role": colleague.role,
         "status": colleague.status,
+        "kind": colleague.kind,
+        # The AI participant identity; ``null`` until lazily created.
+        "participant_id": str(colleague.participant_id)
+        if colleague.participant_id
+        else None,
         "created_at": _iso(colleague.created_at),
         "revision": colleague_revision_dict(revision) if revision else None,
     }
@@ -397,7 +403,9 @@ def colleague_revision_dict(revision) -> dict:
         "colleague_id": str(revision.colleague_id),
         "revision_number": revision.revision_number,
         "persona_text": revision.persona_text,
-        "model_config_id": str(revision.model_config_id),
+        "model_config_id": str(revision.model_config_id)
+        if revision.model_config_id
+        else None,
         "temperature": str(revision.temperature),
         "max_tokens": revision.max_tokens,
         "created_by": str(revision.created_by),

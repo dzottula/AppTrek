@@ -1,5 +1,10 @@
 name: CI
 
+# Third-party actions are pinned to full commit SHAs of reviewed releases.
+# To update one: resolve the release tag to a commit
+# (`git ls-remote https://github.com/actions/checkout.git refs/tags/vX.Y.Z`)
+# and check the commit on GitHub before replacing the SHA and version comment.
+
 on:
   push:
   pull_request:
@@ -33,10 +38,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
           cache: pip
@@ -52,6 +57,9 @@ jobs:
       - name: Run backend tests
         working-directory: backend
         run: pytest -q
+
+      - name: Run external bridge unit tests
+        run: python -m unittest discover -s scripts/tests
 
       - name: Repeat migration and verify data retention
         working-directory: backend
@@ -101,10 +109,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: npm

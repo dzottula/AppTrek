@@ -1,12 +1,16 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { describeApiError } from '../../../api/errors';
 import type {
   Colleague,
+  ColleagueKind,
   ColleagueRevision,
+  ColleagueStats,
   ModelConfig,
+  ModelProvider,
 } from '../../../api/types';
 import { useApiClient, useAuth } from '../../../auth/AuthProvider';
 import { formatDateTime } from '../../../app/dates';
+import { isModelActive } from '../../settings/pmStatus';
 import { nameFor, useParticipantNames } from '../../../app/participantNames';
 import { ErrorBanner } from '../../../components/ErrorBanner';
 import { useI18n } from '../../../i18n';
@@ -23,18 +27,18 @@ import {
 } from '../../../shared/ui';
 
 const HONEST_TABS: TranslationKey[] = [
-  'cp.tabStats',
   'cp.tabProjects',
   'cp.tabSkills',
   'cp.tabMemory',
   'cp.tabExperience',
 ];
 
-type PanelTab = 'cp.tabProfile' | 'cp.tabConfig' | (typeof HONEST_TABS)[number];
+type PanelTab = 'cp.tabProfile' | 'cp.tabConfig' | 'cp.tabStats' | (typeof HONEST_TABS)[number];
 
 const TAB_KEYS: TranslationKey[] = [
   'cp.tabProfile',
   'cp.tabConfig',
+  'cp.tabStats',
   ...HONEST_TABS,
 ];
 
@@ -44,11 +48,21 @@ const COLLEAGUE_ROLE: Record<Colleague['role'], TranslationKey> = {
   reviewer: 'colleagues.role.reviewer',
 };
 
+const COLLEAGUE_KIND: Record<ColleagueKind, TranslationKey> = {
+  internal: 'cp.kindInternal',
+  external: 'cp.kindExternal',
+};
+
 function temperatureOf(value: string | number | null | undefined): string {
   if (value === null || value === undefined) {
     return '—';
   }
   return String(value);
+}
+
+// Честная статистика: null — «нет данных», не ноль (ADR-057).
+function statsValue(value: number | null, t: (key: TranslationKey) => string): string {
+  return value === null ? t('cp.statsNoData') : String(value);
 }
 
 export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
@@ -64,8 +78,12 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [configs, setConfigs] = useState<ModelConfig[] | null>(null);
+  const [providers, setProviders] = useState<ModelProvider[] | null>(null);
   const [revisions, setRevisions] = useState<ColleagueRevision[] | null>(null);
   const [revisionsError, setRevisionsError] = useState<string | null>(null);
+
+  const [stats, setStats] = useState<ColleagueStats | null>(null);
+  const [statsError, setStatsError] = useState<string | null>(null);
 
   const [revisionOpen, setRevisionOpen] = useState(false);
   const [revisionPersona, setRevisionPersona] = useState('');
@@ -75,6 +93,14 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
   const [revisionSaving, setRevisionSaving] = useState(false);
   const [revisionError, setRevisionError] = useState<string | null>(null);
   const [revisionSaved, setRevisionSaved] = useState(false);
+
+  const [toExternalOpen, setToExternalOpen] = useState(false);
+  const [toInternalOpen, setToInternalOpen] = useState(false);
+  const [toInternalModel, setToInternalModel] = useState('');
+  const [toInternalPersona, setToInternalPersona] = useState('');
+  const [kindSaving, setKindSaving] = useState(false);
+  const [kindError, setKindError] = useState<string | null>(null);
+  const [kindSaved, setKindSaved] = useState(false);
 
   const [disableOpen, setDisableOpen] = useState(false);
   const [disabling, setDisabling] = useState(false);
@@ -91,6 +117,20 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
     setColleague(loaded);
   }, [client, colleagueId]);
 
+  // В ревизии можно выбрать только активные модели (включена модель и её
+  // провайдер): список ведёт себя так же, как при создании коллеги.
+  const activeConfigs = useMemo(() => {
+    if (!configs || !providers) {
+      return [];
+    }
+    const enabledProviders = new Set(
+      providers.filter((provider) => provider.is_enabled && provider.kind !== 'chatgpt_plan').map((provider) => provider.id),
+    );
+    return configs.filter((config) =>
+      isModelActive(config, enabledProviders.has(config.provider_id)),
+    );
+  }, [configs, providers]);
+
   useEffect(() => {
     let active = true;
     setLoading(true);
@@ -98,15 +138,20 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
     setColleague(null);
     setRevisions(null);
     setRevisionsError(null);
+    setStats(null);
+    setStatsError(null);
     setRevisionOpen(false);
     setRevisionSaved(false);
+    setKindSaved(false);
+    setKindError(null);
     setDisableError(null);
     setDisableDenied(false);
     void (async () => {
       try {
-        const [loaded, configList, revisionList] = await Promise.all([
+        const [loaded, configList, providerList, revisionList] = await Promise.all([
           client.getColleague(colleagueId),
           client.listModelConfigs().catch(() => null),
+          client.listModelProviders().catch(() => null),
           client.listColleagueRevisions(colleagueId).catch((err: unknown) => {
             if (active) {
               setRevisionsError(describeApiError(err, t).message);
@@ -119,15 +164,27 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
         }
         setColleague(loaded);
         setConfigs(configList);
+        setProviders(providerList);
         setRevisions(revisionList);
+        const enabledProviderIds = new Set(
+          (providerList ?? [])
+            .filter((provider) => provider.is_enabled && provider.kind !== 'chatgpt_plan')
+            .map((provider) => provider.id),
+        );
+        const activeModels = (configList ?? []).filter((config) =>
+          isModelActive(config, enabledProviderIds.has(config.provider_id)),
+        );
+        const currentModelId = loaded.revision?.model_config_id ?? '';
         if (loaded.revision) {
-          setRevisionPersona(loaded.revision.persona_text);
-          setRevisionModel(loaded.revision.model_config_id);
+          setRevisionPersona(loaded.revision.persona_text ?? '');
           setRevisionTemperature(temperatureOf(loaded.revision.temperature));
           setRevisionMaxTokens(String(loaded.revision.max_tokens ?? 1024));
-        } else if (configList && configList.length > 0) {
-          setRevisionModel(configList[0].id);
         }
+        setRevisionModel(
+          currentModelId && activeModels.some((config) => config.id === currentModelId)
+            ? currentModelId
+            : (activeModels[0]?.id ?? ''),
+        );
         setLoading(false);
       } catch (err) {
         if (!active) {
@@ -143,6 +200,31 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, colleagueId]);
 
+  // Статистика загружается при открытии вкладки; null — «нет данных».
+  useEffect(() => {
+    if (tab !== 'cp.tabStats' || stats !== null) {
+      return;
+    }
+    let active = true;
+    void (async () => {
+      try {
+        const loaded = await client.getColleagueStats(colleagueId);
+        if (active) {
+          setStats(loaded);
+          setStatsError(null);
+        }
+      } catch (err) {
+        if (active) {
+          setStatsError(describeApiError(err, t).message);
+        }
+      }
+    })();
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, colleagueId, client, stats]);
+
   const modelLabel = useCallback(
     (modelConfigId: string | null | undefined) => {
       if (!modelConfigId) {
@@ -156,6 +238,7 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
 
   async function refreshAll() {
     setRevisionSaved(false);
+    setKindSaved(false);
     try {
       await reload();
     } catch (err) {
@@ -166,6 +249,12 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
       setRevisionsError(null);
     } catch (err) {
       setRevisionsError(describeApiError(err, t).message);
+    }
+    try {
+      setStats(await client.getColleagueStats(colleagueId));
+      setStatsError(null);
+    } catch (err) {
+      setStatsError(describeApiError(err, t).message);
     }
   }
 
@@ -191,19 +280,24 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
 
   async function onAddRevision(event: FormEvent) {
     event.preventDefault();
-    if (!revisionModel) {
+    // Внешнему коллеге модель не передаётся: persona-only ревизия (ADR-057).
+    if (colleague?.kind === 'internal' && !revisionModel) {
       return;
     }
     setRevisionSaving(true);
     setRevisionError(null);
     setRevisionSaved(false);
     try {
-      await client.addColleagueRevision(colleagueId, {
-        persona_text: revisionPersona.trim(),
-        model_config_id: revisionModel,
-        temperature: Number(revisionTemperature) || 0.7,
-        max_tokens: Math.max(1, Math.trunc(Number(revisionMaxTokens) || 1024)),
-      });
+      const body =
+        colleague?.kind === 'external'
+          ? { persona_text: revisionPersona.trim(), model_config_id: null }
+          : {
+              persona_text: revisionPersona.trim(),
+              model_config_id: revisionModel,
+              temperature: Number(revisionTemperature) || 0.7,
+              max_tokens: Math.max(1, Math.trunc(Number(revisionMaxTokens) || 1024)),
+            };
+      await client.addColleagueRevision(colleagueId, body);
       setRevisionOpen(false);
       await refreshAll();
       setRevisionSaved(true);
@@ -211,6 +305,47 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
       setRevisionError(describeApiError(err, t).message);
     } finally {
       setRevisionSaving(false);
+    }
+  }
+
+  async function onMakeExternal() {
+    setKindSaving(true);
+    setKindError(null);
+    setKindSaved(false);
+    try {
+      await client.updateColleague(colleagueId, { kind: 'external' });
+      setToExternalOpen(false);
+      await refreshAll();
+      setKindSaved(true);
+    } catch (err) {
+      setKindError(describeApiError(err, t).message);
+    } finally {
+      setKindSaving(false);
+    }
+  }
+
+  async function onMakeInternal(event: FormEvent) {
+    event.preventDefault();
+    if (!toInternalModel) {
+      return;
+    }
+    setKindSaving(true);
+    setKindError(null);
+    setKindSaved(false);
+    try {
+      await client.updateColleague(colleagueId, {
+        kind: 'internal',
+        model_config_id: toInternalModel,
+        persona_text: toInternalPersona.trim() || null,
+      });
+      setToInternalOpen(false);
+      setToInternalPersona('');
+      await refreshAll();
+      setKindSaved(true);
+    } catch (err) {
+      setKindError(describeApiError(err, t).message);
+    } finally {
+      setKindSaving(false);
     }
   }
 
@@ -240,6 +375,7 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
             </h2>
             <p className="muted">
               {t(COLLEAGUE_ROLE[colleague.role])} ·{' '}
+              {t(COLLEAGUE_KIND[colleague.kind])} ·{' '}
               {active ? t('cp.statusActive') : t('cp.statusDisabled')}
             </p>
           </div>
@@ -272,6 +408,8 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
               <dd>@{colleague.handle}</dd>
               <dt>{t('cp.fieldRole')}</dt>
               <dd>{t(COLLEAGUE_ROLE[colleague.role])}</dd>
+              <dt>{t('cp.fieldKind')}</dt>
+              <dd>{t(COLLEAGUE_KIND[colleague.kind])}</dd>
               <dt>{t('cp.fieldStatus')}</dt>
               <dd>
                 {active ? t('cp.statusActive') : t('cp.statusDisabled')}
@@ -279,9 +417,13 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
               <dt>{t('cp.fieldCreated')}</dt>
               <dd>{formatDateTime(colleague.created_at, lang)}</dd>
             </dl>
-            <p className="hint">{t('cp.modelNote')}</p>
+            {colleague.kind === 'external' ? (
+              <p className="hint">{t('cp.externalConfigNote')}</p>
+            ) : (
+              <p className="hint">{t('cp.modelNote')}</p>
+            )}
             <h4>{t('cp.persona')}</h4>
-            {colleague.revision ? (
+            {colleague.revision?.persona_text ? (
               <pre className="spec-body">{colleague.revision.persona_text}</pre>
             ) : (
               <p className="muted">{t('cp.personaEmpty')}</p>
@@ -302,12 +444,20 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
 
       {tab === 'cp.tabConfig' ? (
         <>
-          <p className="muted" role="status">
-            {t('cp.newRevisionNote')}
-          </p>
-          <p className="muted" role="status">
-            {t('cp.runNote')}
-          </p>
+          {colleague.kind === 'external' ? (
+            <p className="muted" role="status">
+              {t('cp.externalConfigNote')}
+            </p>
+          ) : (
+            <>
+              <p className="muted" role="status">
+                {t('cp.newRevisionNote')}
+              </p>
+              <p className="muted" role="status">
+                {t('cp.runNote')}
+              </p>
+            </>
+          )}
           <section className="card">
             <h3>{t('cp.revisionCurrent')}</h3>
             {colleague.revision ? (
@@ -316,10 +466,14 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
                 <dd>v{colleague.revision.revision_number}</dd>
                 <dt>{t('cp.revisionModel')}</dt>
                 <dd>{modelLabel(colleague.revision.model_config_id)}</dd>
-                <dt>{t('colleagues.temperature')}</dt>
-                <dd>{temperatureOf(colleague.revision.temperature)}</dd>
-                <dt>{t('colleagues.maxTokens')}</dt>
-                <dd>{colleague.revision.max_tokens ?? '—'}</dd>
+                {colleague.kind === 'internal' ? (
+                  <>
+                    <dt>{t('colleagues.temperature')}</dt>
+                    <dd>{temperatureOf(colleague.revision.temperature)}</dd>
+                    <dt>{t('colleagues.maxTokens')}</dt>
+                    <dd>{colleague.revision.max_tokens ?? '—'}</dd>
+                  </>
+                ) : null}
                 <dt>{t('cp.revisionAuthor')}</dt>
                 <dd>{nameFor(names, colleague.revision.created_by)}</dd>
                 <dt>{t('common.created')}</dt>
@@ -329,6 +483,94 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
               <p className="muted">{t('cp.revisionEmpty')}</p>
             )}
           </section>
+
+          {isAdmin ? (
+            <section className="card">
+              <h3>{t('cp.kindChangeTitle')}</h3>
+              <p className="muted">{t('cp.kindChangeNote')}</p>
+              {kindSaved ? (
+                <div className="notice" role="status">
+                  {t('cp.kindSaved')}
+                </div>
+              ) : null}
+              <ErrorBanner message={kindError} />
+              {colleague.kind === 'internal' ? (
+                <Button
+                  variant="danger"
+                  disabled={colleague.role === 'system_secretary'}
+                  onClick={() => {
+                    setKindError(null);
+                    setToExternalOpen(true);
+                  }}
+                >
+                  {t('cp.toExternal')}
+                </Button>
+              ) : !toInternalOpen ? (
+                <Button
+                  variant="primary"
+                  disabled={activeConfigs.length === 0}
+                  onClick={() => {
+                    setKindError(null);
+                    setKindSaved(false);
+                    setToInternalModel(activeConfigs[0]?.id ?? '');
+                    setToInternalOpen(true);
+                  }}
+                >
+                  {t('cp.toInternal')}
+                </Button>
+              ) : (
+                <form className="form" onSubmit={onMakeInternal}>
+                  <FormField
+                    label={t('cp.toInternalModel')}
+                    htmlFor="cp-kind-model"
+                  >
+                    <select
+                      id="cp-kind-model"
+                      value={toInternalModel}
+                      onChange={(event) =>
+                        setToInternalModel(event.target.value)
+                      }
+                      required
+                    >
+                      {activeConfigs.map((config) => (
+                        <option key={config.id} value={config.id}>
+                          {config.display_name} ({config.model_id})
+                        </option>
+                      ))}
+                    </select>
+                  </FormField>
+                  <FormField
+                    label={t('cp.toInternalPersona')}
+                    htmlFor="cp-kind-persona"
+                  >
+                    <textarea
+                      id="cp-kind-persona"
+                      value={toInternalPersona}
+                      onChange={(event) =>
+                        setToInternalPersona(event.target.value)
+                      }
+                      rows={4}
+                    />
+                  </FormField>
+                  <p className="hint">{t('cp.toInternalHint')}</p>
+                  <div className="form-actions">
+                    <Button type="submit" variant="primary" pending={kindSaving}>
+                      {kindSaving ? t('common.saving') : t('cp.toInternal')}
+                    </Button>
+                    <Button onClick={() => setToInternalOpen(false)}>
+                      {t('common.cancel')}
+                    </Button>
+                  </div>
+                </form>
+              )}
+              {colleague.role === 'system_secretary' ? (
+                <p className="hint">{t('cp.secretaryKindLocked')}</p>
+              ) : null}
+              {activeConfigs.length === 0 && colleague.kind === 'external' ? (
+                <p className="hint">{t('tg.noModelsNote')}</p>
+              ) : null}
+            </section>
+          ) : null}
 
           {isAdmin ? (
             <section className="card">
@@ -366,59 +608,71 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
                       required
                     />
                   </FormField>
-                  <FormField
-                    label={t('cp.revisionModel')}
-                    htmlFor="cp-revision-model"
-                  >
-                    <select
-                      id="cp-revision-model"
-                      value={revisionModel}
-                      onChange={(event) =>
-                        setRevisionModel(event.target.value)
-                      }
-                      required
-                    >
-                      {(configs ?? []).map((config) => (
-                        <option key={config.id} value={config.id}>
-                          {config.display_name} ({config.model_id})
-                        </option>
-                      ))}
-                    </select>
-                  </FormField>
-                  <div className="form-row">
-                    <FormField
-                      label={t('colleagues.temperature')}
-                      htmlFor="cp-revision-temperature"
-                    >
-                      <input
-                        id="cp-revision-temperature"
-                        type="number"
-                        min={0}
-                        max={2}
-                        step="0.1"
-                        value={revisionTemperature}
-                        onChange={(event) =>
-                          setRevisionTemperature(event.target.value)
-                        }
-                      />
-                    </FormField>
-                    <FormField
-                      label={t('colleagues.maxTokens')}
-                      htmlFor="cp-revision-max-tokens"
-                    >
-                      <input
-                        id="cp-revision-max-tokens"
-                        type="number"
-                        min={1}
-                        value={revisionMaxTokens}
-                        onChange={(event) =>
-                          setRevisionMaxTokens(event.target.value)
-                        }
-                      />
-                    </FormField>
-                  </div>
+                  {colleague.kind === 'external' ? (
+                    <p className="hint">{t('cp.externalConfigNote')}</p>
+                  ) : (
+                    <>
+                      <FormField
+                        label={t('cp.revisionModel')}
+                        htmlFor="cp-revision-model"
+                        hint={activeConfigs.length ? undefined : t('cp.noActiveModels')}
+                      >
+                        <select
+                          id="cp-revision-model"
+                          value={revisionModel}
+                          onChange={(event) =>
+                            setRevisionModel(event.target.value)
+                          }
+                          required
+                        >
+                          {activeConfigs.map((config) => (
+                            <option key={config.id} value={config.id}>
+                              {config.display_name} ({config.model_id})
+                            </option>
+                          ))}
+                        </select>
+                      </FormField>
+                      <div className="form-row">
+                        <FormField
+                          label={t('colleagues.temperature')}
+                          htmlFor="cp-revision-temperature"
+                        >
+                          <input
+                            id="cp-revision-temperature"
+                            type="number"
+                            min={0}
+                            max={2}
+                            step="0.1"
+                            value={revisionTemperature}
+                            onChange={(event) =>
+                              setRevisionTemperature(event.target.value)
+                            }
+                          />
+                        </FormField>
+                        <FormField
+                          label={t('colleagues.maxTokens')}
+                          htmlFor="cp-revision-max-tokens"
+                        >
+                          <input
+                            id="cp-revision-max-tokens"
+                            type="number"
+                            min={1}
+                            value={revisionMaxTokens}
+                            onChange={(event) =>
+                              setRevisionMaxTokens(event.target.value)
+                            }
+                          />
+                        </FormField>
+                      </div>
+                    </>
+                  )}
                   <div className="form-actions">
-                    <Button type="submit" variant="primary" pending={revisionSaving}>
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      pending={revisionSaving}
+                      disabled={colleague.kind === 'internal' && (!revisionModel || !activeConfigs.length)}
+                    >
                       {revisionSaving ? t('common.saving') : t('common.save')}
                     </Button>
                     <Button onClick={() => setRevisionOpen(false)}>
@@ -453,13 +707,46 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
                         {t('cp.revisionModel')}: {modelLabel(revision.model_config_id)}
                       </span>
                     </div>
-                    <pre className="spec-body">{revision.persona_text}</pre>
+                    {revision.persona_text ? (
+                      <pre className="spec-body">{revision.persona_text}</pre>
+                    ) : (
+                      <p className="muted">{t('cp.personaEmpty')}</p>
+                    )}
                   </li>
                 ))}
               </ul>
             )}
           </section>
         </>
+      ) : null}
+
+      {tab === 'cp.tabStats' ? (
+        <section className="card">
+          <h3>{t('cp.tabStats')}</h3>
+          <ErrorBanner message={statsError} />
+          {statsError ? null : stats === null ? (
+            <LoadingState label={t('common.loading')} />
+          ) : (
+            <>
+              <dl className="kv">
+                <dt>{t('cp.statsAssignments')}</dt>
+                <dd>{statsValue(stats.assignments_total, t)}</dd>
+                <dt>{t('cp.statsSubmissions')}</dt>
+                <dd>{statsValue(stats.submissions_total, t)}</dd>
+                <dt>{t('cp.statsReviews')}</dt>
+                <dd>{statsValue(stats.reviews_total, t)}</dd>
+                <dt>{t('cp.statsModelRuns')}</dt>
+                <dd>{statsValue(stats.model_runs_total, t)}</dd>
+              </dl>
+              {stats.assignments_total === null ? (
+                <p className="hint">{t('cp.statsNoParticipant')}</p>
+              ) : null}
+              {stats.kind === 'external' ? (
+                <p className="hint">{t('cp.statsExternalRuns')}</p>
+              ) : null}
+            </>
+          )}
+        </section>
       ) : null}
 
       {HONEST_TABS.includes(tab) ? (
@@ -476,6 +763,17 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
         cancelLabel={t('common.cancel')}
         danger
         pending={disabling}
+      />
+
+      <ConfirmDialog
+        open={toExternalOpen}
+        onClose={() => setToExternalOpen(false)}
+        onConfirm={() => void onMakeExternal()}
+        title={t('cp.toExternalTitle')}
+        description={t('cp.toExternalText')}
+        confirmLabel={t('cp.toExternal')}
+        cancelLabel={t('common.cancel')}
+        pending={kindSaving}
       />
     </div>
   );

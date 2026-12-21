@@ -1,3 +1,4 @@
+import { Logs } from './pages/Logs';
 import {
   Link,
   Navigate,
@@ -391,7 +392,8 @@ function PageRoutes({
         path="/integrations"
         element={<Navigate to="/settings" replace />}
       />
-      <Route path="/audit" element={<Navigate to="/settings" replace />} />
+      <Route path="/logs" element={<Logs />} />
+      <Route path="/audit" element={<Navigate to="/logs?tab=audit" replace />} />
       <Route path="/login" element={<Navigate to="/projects" replace />} />
       <Route path="/setup" element={<Navigate to="/projects" replace />} />
       <Route path="*" element={<SectionUnavailable />} />

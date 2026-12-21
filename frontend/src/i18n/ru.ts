@@ -71,6 +71,7 @@ export const ru = {
   'nav.profile': 'Профиль',
   'nav.models': 'Модели',
   'nav.integrations': 'Интеграции',
+  'nav.logs': 'Журналы',
   'nav.settings': 'Настройки',
   'nav.audit': 'Аудит',
   'nav.primary': 'Основная навигация',
@@ -808,6 +809,12 @@ export const ru = {
   'error.invalid_credentials': 'Неверные email или пароль.',
   'error.owner_exists': 'Владелец уже создан.',
   'error.rate_limited': 'Слишком много попыток. Попробуйте позже.',
+  'error.invalid_colleague_config':
+    'Конфигурация коллеги не соответствует выбранному типу: внутреннему нужна модель и персона, внешнему они не нужны.',
+  'error.colleague_external':
+    'У внешнего коллеги нет привязки к модели AppTrek: запуск модели для него запрещён.',
+  'error.external_colleague_required':
+    'ИИ-исполнитель за пределами AppTrek должен быть зарегистрированным активным внешним коллегой.',
   'error.network': 'Нет связи с сервером. Проверьте сеть и повторите.',
   'error.session_expired': 'Сессия истекла. Войдите снова.',
   'error.forbidden': 'Действие запрещено.',
@@ -833,6 +840,7 @@ export const ru = {
   'models.testing': 'Проверка…',
   'models.testOk': 'Подключение работает',
   'models.testFail': 'Проверка не удалась',
+  'models.testErrorJournal': 'Журнал',
   'models.noKey': 'без ключа',
   'models.configs': 'Модели',
   'models.newConfig': 'Новая модель',
@@ -906,7 +914,8 @@ export const ru = {
   'models.masterConnectionAria': 'Активность подключения',
   'models.disabledNote': 'Подключение выключено. Настройки и выбор моделей доступны только для просмотра.',
   'models.kindLabel': 'Тип API',
-  'models.kindHelp': 'Поддерживаемый протокол: OpenAI-compatible.',
+  'models.kindOpenai': 'OpenAI-compatible',
+  'models.kindHelp': 'Выберите протокол сервера.',
   'models.baseUrlHelp': 'Базовый адрес API, без имени модели.',
   'models.apiKeyKeep': 'Оставьте пустым, чтобы сохранить текущий ключ',
   'models.apiKeyOptional': 'Необязательно',
@@ -959,6 +968,13 @@ export const ru = {
   'models.modelsFoundFew': 'Найдено {count} модели',
   'models.modelsFoundMany': 'Найдено {count} моделей',
   'models.refreshModels': 'Обновить модели',
+  'models.refreshDone': 'Каталог обновлён',
+  'models.refreshUpToDate': 'Каталог уже актуален',
+  'models.refreshAddedOne': 'Добавлена {count} новая модель — выключена',
+  'models.refreshAddedFew': 'Добавлено {count} новые модели — выключены',
+  'models.refreshAddedMany': 'Добавлено {count} новых моделей — выключены',
+  'models.refreshFail': 'Не удалось обновить каталог',
+  'models.refreshSaveFirst': 'Сначала сохраните изменённое подключение',
   'models.testNotPassed': 'Тест не пройден',
   'models.testNote': 'Запрос может расходовать токены; действуют бюджет и системные политики. Возможности модели этим тестом не проверяются.',
   'models.colleaguesUnavailable': 'Список коллег не загрузился',
@@ -1370,6 +1386,8 @@ export const ru = {
     'Создание ИИ-коллеги доступно администратору установки; сервер проверит права независимо от интерфейса.',
   'tg.noModels':
     'Сначала добавьте модель в Настройках → Модели: создание ИИ-коллеги требует модель.',
+  'tg.noActiveModels':
+    'Нет активных моделей: включите нужную модель в Настройках → Модели (в карточке провайдера).',
   'tg.createTitle': 'Создание ИИ-коллеги',
   'tg.regenerate': 'Сгенерировать заново',
   'tg.gender': 'Род',
@@ -1391,6 +1409,17 @@ export const ru = {
   'tg.projectsNone': '—',
   'tg.loadError': 'Не удалось загрузить команду.',
   'tg.colleagueArchived': 'в архиве',
+  'tg.colleagueKind': 'Тип коллеги',
+  'tg.kindBadgeInternal': 'Внутренний',
+  'tg.kindBadgeExternal': 'Внешний',
+  'tg.kindAiInternal': 'ИИ · внутренний',
+  'tg.kindAiExternal': 'ИИ · внешний',
+  'tg.kindHint':
+    'Внутренним коллегой управляет AppTrek: модель из каталога, запуски через Model Gateway. Внешний коллега исполняет делегированные задачи через внешний harness в своей среде; модель AppTrek не подключается.',
+  'tg.externalNote':
+    'Внешний коллега (ADR-057): достаточно имени, handle и роли — модель, температура и персона не требуются. Подключить его к модели AppTrek нельзя.',
+  'tg.noModelsNote':
+    'Создание внутреннего коллеги требует модель; внешний коллега может быть создан без неё.',
 
   'cp.loading': 'Загрузка коллеги…',
   'cp.backToTeam': 'К команде',
@@ -1418,6 +1447,8 @@ export const ru = {
   'cp.disableDenied': 'Отключение доступно администратору установки.',
   'cp.revisionCurrent': 'Текущая ревизия',
   'cp.revisionModel': 'Модель',
+  'cp.noActiveModels':
+    'Нет активных моделей: включите модель в Настройках → Модели, затем выберите её здесь.',
   'cp.revisionAuthor': 'Автор',
   'cp.revisionHistory': 'История ревизий',
   'cp.revisionEmpty': 'Ревизий пока нет.',
@@ -1431,6 +1462,34 @@ export const ru = {
   'cp.statusActive': 'активен',
   'cp.statusDisabled': 'отключён',
   'cp.revisionSaved': 'Ревизия сохранена.',
+  'cp.fieldKind': 'Тип',
+  'cp.kindInternal': 'внутренний: управляется AppTrek',
+  'cp.kindExternal': 'внешний: внешний harness',
+  'cp.externalConfigNote':
+    'Внешний коллега (ADR-057): модель не подключается к AppTrek, исполнение — внешний harness в среде коллеги. Доступна ревизия персоны без модели; запуск модели AppTrek для него запрещён.',
+  'cp.kindChangeNote':
+    'Смена типа — авторизованное событие с аудитом (ADR-057): id, handle, ИИ-участник, ревизии и связи сохраняются. Тип не меняет права и положение в команде.',
+  'cp.kindChangeTitle': 'Смена типа коллеги',
+  'cp.secretaryKindLocked':
+    'Системному секретарю (Даше) внешние harness-сценарии запрещены: смена типа на внешний недоступна.',
+  'cp.toExternal': 'Сделать внешним',
+  'cp.toExternalTitle': 'Сделать коллегу внешним?',
+  'cp.toExternalText':
+    'Коллега будет исполнять делегированные задачи через внешний harness. Привязка к модели AppTrek перестаёт использоваться, история ревизий сохраняется.',
+  'cp.toInternal': 'Сделать внутренним',
+  'cp.toInternalModel': 'Модельный конфиг',
+  'cp.toInternalPersona': 'Персона (необязательно)',
+  'cp.toInternalHint':
+    'Внутреннему коллеге нужен включённый модельный конфиг. Без персоны будет использована последняя известная персона или имя коллеги.',
+  'cp.kindSaved': 'Тип коллеги изменён.',
+  'cp.statsAssignments': 'Назначения',
+  'cp.statsSubmissions': 'Результаты',
+  'cp.statsReviews': 'Ревью',
+  'cp.statsModelRuns': 'Модельные запуски',
+  'cp.statsNoData': 'нет данных',
+  'cp.statsNoParticipant':
+    'У коллеги пока нет ИИ-участника: рабочая статистика не собиралась (не ноль, а «нет данных»).',
+  'cp.statsExternalRuns': 'AppTrek не запускал модель для внешнего коллеги.',
 
   'skills.title': 'Навыки',
   'skills.subtitle': 'Общие и проектные навыки коллег: каталог, версии, проверки.',

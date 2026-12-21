@@ -13,6 +13,8 @@ import os
 import signal
 import socket
 import threading
+import time
+from app.services.diagnostics import observe, prune
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -101,7 +103,8 @@ def _process_job(
     try:
         handler(guarded, job, settings=settings)  # type: ignore[operator]
     except Exception as exc:  # noqa: BLE001 - handed to the lease protocol
-        logger.exception(
+        observe(db, job_id, "system", "worker_job", "error", code="job_handler_failed")
+        logger.error(
             "job_handler_failed",
             extra={
                 "event": "job_handler_failed",
@@ -278,7 +281,17 @@ def run(settings: Settings | None = None) -> None:
         },
     )
     try:
+        next_cleanup = 0.0
+        with session_factory() as db:
+            observe(db, uuid.uuid4(), "system", "worker_started", "ok")
         while not stop.is_set():
+            if time.monotonic() >= next_cleanup:
+                next_cleanup = time.monotonic() + 300
+                try:
+                    with session_factory.begin() as maintenance:
+                        prune(maintenance, settings.diagnostic_retention_days)
+                except SQLAlchemyError:
+                    logger.warning("diagnostics_cleanup_failed")
             try:
                 counters = run_once(
                     session_factory, settings=settings, worker_id=worker_id

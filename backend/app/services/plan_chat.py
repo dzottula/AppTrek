@@ -1,5 +1,7 @@
 """Owner-scoped text turns. No lead commands or externally supplied tools."""
 import importlib
+import itertools
+import re
 import uuid
 
 from sqlalchemy import or_, select, text
@@ -117,7 +119,30 @@ def auth_client(settings):
                                 timeout=12, transport=None, proxy_url=proxy_url)
 
 
-def request_text(client, token, model_id, messages, max_chars):
+def _response_lines(response):
+    """Some Responses streams arrive without a canonical SSE media type."""
+    media = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+    response.encoding = "utf-8"
+    lines = response.iter_lines()
+    if media == "text/event-stream":
+        return lines
+    if media:
+        deny("chatgpt_malformed")
+    # SIWC can omit Content-Type. Only admit an SSE prefix. The regular
+    # parser still requires a matching, complete response before returning.
+    for line in itertools.islice(lines, 16):
+        if len(line) > 1_000_000:
+            deny("chatgpt_limit")
+        first = line.lstrip("\ufeff")
+        if not first.strip():
+            continue
+        if first.startswith(("event:", "data:", ":")):
+            return itertools.chain([first], lines)
+        break
+    deny("chatgpt_malformed")
+
+
+def request_text(client, token, model_id, messages, max_chars, *, metrics=None):
     stream = parser()
     if [m["role"] for m in messages] != ["system", "user"]:
         deny("chatgpt_input")
@@ -126,6 +151,8 @@ def request_text(client, token, model_id, messages, max_chars):
                "input": [{"role": "user", "content": messages[1]["content"]}]}
     with client.stream("POST", oauth.RESOURCE + "/responses", json=payload,
                        headers={"Authorization": "Bearer " + token, "Accept": "text/event-stream"}) as response:
+        if metrics is not None:
+            metrics["http"] = response.status_code
         if response.status_code != 200:
             if response.status_code == 429:
                 raw = bytearray()
@@ -136,10 +163,8 @@ def request_text(client, token, model_id, messages, max_chars):
                 deny("chatgpt_quota" if b"subscription_sharing_usage_limit_exceeded" in raw
                      else "chatgpt_rate_limited")
             deny("chatgpt_auth" if response.status_code in (401, 403) else "chatgpt_provider_error")
-        if not response.headers.get("content-type", "").startswith("text/event-stream"):
-            deny("chatgpt_malformed")
         try:
-            result = stream.parse_text_stream(response.iter_lines(), max_chars=max_chars)
+            result = stream.parse_text_stream(_response_lines(response), max_chars=max_chars, metrics=metrics)
         except stream.StreamError as exc:
             code = exc.code if exc.code in {"malformed", "incomplete", "refused", "tool_call",
                 "limit", "provider_error", "quota", "rate_limited", "auth"} else "provider_error"
@@ -147,3 +172,63 @@ def request_text(client, token, model_id, messages, max_chars):
         if not result.strip() or len(result) > max_chars:
             deny("chatgpt_malformed")
         return result
+
+
+def discover(settings, access):
+    from app.services import gateway
+    target = gateway.resolve_egress(oauth.RESOURCE, settings)
+    with gateway._http_client(target, timeout=12, transport=None,
+                              proxy_url=proxy(settings)) as client:
+        response = client.get(oauth.RESOURCE + "/models",
+                              headers={"Authorization": "Bearer " + access})
+    if response.status_code != 200:
+        deny(f"http_{response.status_code}")
+    try:
+        entries = response.json()["models"]
+        if not isinstance(entries, list):
+            deny("chatgpt_malformed")
+        models = {}
+        for item in entries:
+            if not isinstance(item, dict) or item.get("visibility") != "list":
+                continue
+            slug = item.get("slug")
+            if isinstance(slug, str) and re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", slug):
+                name = item.get("display_name")
+                models[slug] = name[:160] if isinstance(name, str) and name else slug
+    except (ValueError, KeyError, TypeError):
+        deny("chatgpt_malformed")
+    if not models:
+        deny("chatgpt_no_models")
+    return models
+
+
+def latest(db, plan):
+    return db.scalar(select(ColleagueRevision).where(
+        ColleagueRevision.colleague_id == plan.colleague_id
+    ).order_by(ColleagueRevision.revision_number.desc()).limit(1))
+
+
+def select_model(db, plan, setup):
+    colleague = db.get(Colleague, plan.colleague_id, with_for_update=True)
+    if (not colleague or colleague.status != "active"
+            or colleague.participant_id != setup.participant_id):
+        deny("chatgpt_binding_conflict")
+    check_member(db, plan.project_id, setup.participant_id)
+    previous = latest(db, plan)
+    if not previous:
+        deny("chatgpt_binding_conflict")
+    config = db.scalar(select(ModelConfig).where(
+        ModelConfig.provider_id == plan.provider_id, ModelConfig.model_id == setup.model_id))
+    if not config:
+        config = ModelConfig(provider_id=plan.provider_id, model_id=setup.model_id,
+                             display_name=setup.model_id, capabilities={"streaming": True})
+        db.add(config)
+        db.flush()
+    if not config.is_enabled:
+        deny("model_disabled")
+    if previous.model_config_id != config.id:
+        db.add(ColleagueRevision(colleague_id=colleague.id,
+            revision_number=previous.revision_number + 1, model_config_id=config.id,
+            persona_text=previous.persona_text, max_tokens=previous.max_tokens,
+            temperature=previous.temperature, created_by=plan.owner_id))
+        db.flush()

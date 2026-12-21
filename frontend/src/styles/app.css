@@ -959,6 +959,16 @@ summary {
   font-weight: 400;
 }
 
+/* Ссылка на журнал аудита внутри плашки ошибки проверки подключения. */
+.toast .toast-link {
+  display: block;
+  margin-top: 6px;
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .empty {
   padding: 28px;
   color: var(--muted);

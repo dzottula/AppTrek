@@ -1,11 +1,11 @@
-"""Process-local SIWC credentials. Authenticated API/worker channel, no disk cache."""
+"""Authenticated API/worker channel. Committed credentials live in PostgreSQL."""
 import base64
 import hashlib
 import hmac
 import json
 import secrets
-import threading
 import time
+import uuid
 
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
@@ -37,56 +37,46 @@ def _decode(settings, direction, packet):
 
 
 class Sessions:
-    """One vault per API lifetime. No credentials in SQL, queue or public responses."""
+    """Refresh under a database lock shared by every API process."""
 
-    def __init__(self):
+    def __init__(self, factory):
+        self.factory = factory
         self.boot = secrets.token_hex(24)
-        self._lock = threading.RLock()
-        self._entries = {}
 
-    def clear(self):
-        with self._lock:
-            self._entries.clear()
-
-    def connect(self, key, credentials):
-        with self._lock:
-            self._entries[key[0]] = (key[1], credentials)
-
-    def disconnect(self, provider_id):
-        with self._lock:
-            self._entries.pop(str(provider_id), None)
-
-    def connected(self, key):
-        with self._lock:
-            entry = self._entries.get(key[0])
-            return bool(entry and entry[0] == key[1])
-
-    def _lookup(self, settings, key, action):
+    def persistent(self, settings, key, action):
+        from app.models.gateway import ChatPlan
         from app.services.plan_chat import auth_client
-        with self._lock:
-            if not self.connected(key):
+        with self.factory.begin() as db:
+            plan = db.get(ChatPlan, uuid.UUID(key[0]), with_for_update=action == "access")
+            if not plan or not plan.consent_at or generation(plan) != key or not plan.credentials:
+                oauth.deny("chatgpt_not_connected")
+            saved = oauth.unseal(settings, plan.credentials)
+            if not saved.get("access_token"):
                 oauth.deny("chatgpt_not_connected")
             if action == "check":
                 return True
             if action != "access":
                 oauth.deny()
-            saved = self._entries[key[0]][1]
             if saved["expires"] < time.time() + 60:
                 try:
                     with auth_client(settings) as client:
                         saved = oauth.refresh(client, saved)
                 except DomainError as exc:
-                    if exc.reason_code == "chatgpt_auth":
-                        self.disconnect(key[0])
-                    raise
-                self.connect(key, saved)
-            return saved["access_token"]
+                    if exc.reason_code != "chatgpt_revoked":
+                        raise
+                    plan.consent_at = None
+                    saved = {k: saved[k] for k in ("client_id", "sub")}
+                plan.credentials = oauth.seal(settings, saved)
+            if plan.consent_at:
+                return saved["access_token"]
+        # The invalidation must commit before we return the failure to the worker.
+        oauth.deny("chatgpt_not_connected")
 
     def answer(self, settings, packet):
         request = _decode(settings, b"request", packet)
         result = {"nonce": request["nonce"]}
         try:
-            result["value"] = self._lookup(settings, request["key"], request["action"])
+            result["value"] = self.persistent(settings, request["key"], request["action"])
         except DomainError as exc:
             result["error"] = exc.reason_code
         return _encode(settings, b"reply", result)

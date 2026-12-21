@@ -5,10 +5,12 @@ import type {
   BudgetUpsertRequest,
   Colleague,
   ColleagueCreateRequest,
+  ColleaguePatchRequest,
   ColleagueRevision,
   ColleagueRevisionCreateRequest,
   ColleagueRun,
   ColleagueRunDetail,
+  ColleagueStats,
   CompleteRequest,
   CompleteResult,
   Decision,
@@ -45,6 +47,8 @@ import type {
   ModelConfigCreateRequest,
   ModelProvider,
   ModelProviderCreateRequest,
+  ModelProviderDraftTestRequest,
+  ModelProviderRefreshResult,
   ModelProviderTestResult,
   ModelRun,
   ModelRunsPage,
@@ -258,6 +262,12 @@ export interface AppTrekApiClient extends SystemApiClient {
     providerId: string,
     modelId?: string,
   ) => Promise<ModelProviderTestResult>;
+  testModelProviderDraft: (
+    body: ModelProviderDraftTestRequest,
+  ) => Promise<ModelProviderTestResult>;
+  refreshProviderModels: (
+    providerId: string,
+  ) => Promise<ModelProviderRefreshResult>;
 
   listModelConfigs: () => Promise<ModelConfig[]>;
   createModelConfig: (
@@ -275,6 +285,11 @@ export interface AppTrekApiClient extends SystemApiClient {
   getColleague: (colleagueId: string) => Promise<Colleague>;
   listColleagueRevisions: (colleagueId: string) => Promise<ColleagueRevision[]>;
   createColleague: (body: ColleagueCreateRequest) => Promise<Colleague>;
+  updateColleague: (
+    colleagueId: string,
+    body: ColleaguePatchRequest,
+  ) => Promise<Colleague>;
+  getColleagueStats: (colleagueId: string) => Promise<ColleagueStats>;
   addColleagueRevision: (
     colleagueId: string,
     body: ColleagueRevisionCreateRequest,
@@ -356,6 +371,7 @@ export function getCsrfToken(): string | null {
 }
 
 export class ApiError extends Error {
+  operation_id?: string;
   readonly status: number;
   readonly reason_code: string;
   readonly detail: string;
@@ -459,7 +475,9 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   }
 
   if (!response.ok) {
-    throw await toApiError(response);
+    const error = await toApiError(response);
+    error.operation_id = response.headers?.get('X-Operation-ID') ?? undefined;
+    throw error;
   }
 
   if (response.status === 204) {
@@ -471,7 +489,10 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     return undefined as T;
   }
 
-  return JSON.parse(text) as T;
+  const payload = JSON.parse(text);
+  const operation = response.headers?.get('X-Operation-ID');
+  if (operation && payload && typeof payload === 'object') payload.operation_id = operation;
+  return payload as T;
 }
 
 function unwrap<T>(payload: Record<string, T>, key: string): T {
@@ -942,6 +963,18 @@ export const apiClient: AppTrekApiClient = {
       },
     ),
 
+  testModelProviderDraft: (body) =>
+    request<ModelProviderTestResult>('/api/v1/model-providers/test', {
+      method: 'POST',
+      body,
+    }),
+
+  refreshProviderModels: (providerId) =>
+    request<ModelProviderRefreshResult>(
+      `/api/v1/model-providers/${providerId}/refresh-models`,
+      { method: 'POST' },
+    ),
+
   listModelConfigs: async () =>
     unwrap(
       await request<{ configs: ModelConfig[] }>('/api/v1/model-configs'),
@@ -1002,6 +1035,23 @@ export const apiClient: AppTrekApiClient = {
         body,
       }),
       'colleague',
+    ),
+
+  updateColleague: async (colleagueId, body) =>
+    unwrap(
+      await request<{ colleague: Colleague }>(
+        `/api/v1/colleagues/${colleagueId}`,
+        { method: 'PATCH', body },
+      ),
+      'colleague',
+    ),
+
+  getColleagueStats: async (colleagueId) =>
+    unwrap(
+      await request<{ stats: ColleagueStats }>(
+        `/api/v1/colleagues/${colleagueId}/stats`,
+      ),
+      'stats',
     ),
 
   addColleagueRevision: async (colleagueId, body) =>
@@ -1182,12 +1232,50 @@ export const apiClient: AppTrekApiClient = {
 
 
 export interface ChatPlanStatus {
+  helper?: boolean;
+  provider_id?: string;
+  participant_id: string | null;
+  revision: string | null;
+  reason: string | null;
   enabled: boolean;
   connected: boolean;
   model: string | null;
 }
 
 export function chatPlanRequest<T>(projectId: string,
-  action: 'authorize' | 'callback' | 'disconnect' | 'status', body?: unknown) {
-  return request<T>(`/api/v1/projects/${projectId}/chatgpt/${action}`, { method: 'POST', body });
+  action: 'authorize' | 'callback' | 'disconnect' | 'status' | 'start' | 'finish' | 'models' | 'select' | 'cancel',
+  body?: unknown, operation?: string) {
+  return request<T>(`/api/v1/projects/${projectId}/chatgpt/${action}${operation ? "?operation_id=" + encodeURIComponent(operation) : ""}`, { method: 'POST', body });
+}
+
+export interface LogItem {
+  id: string;
+  source: string;
+  at: string;
+  project: string | null;
+  operation: string;
+  stage: string;
+  outcome: string;
+  code: string | null;
+  data: Record<string, string | number | boolean>;
+}
+
+export function loadLogs(params: URLSearchParams) {
+  return request<{items: LogItem[]; cursor: string | null}>('/api/v1/logs?' + params);
+}
+
+export async function exportLogs(params: URLSearchParams, format: 'json' | 'csv') {
+  const response = await fetch(API_BASE + '/api/v1/logs/export?format=' + format, {
+    method: 'POST', credentials: 'include',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken ?? '' },
+    body: JSON.stringify(Object.fromEntries(params)),
+  });
+  if (!response.ok) throw await toApiError(response);
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'AppTrek-logs.' + format;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+  return { count: response.headers.get('X-Export-Count'), truncated: response.headers.get('X-Export-Truncated') === 'true' };
 }

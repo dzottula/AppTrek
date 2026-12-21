@@ -23,6 +23,7 @@ from decimal import Decimal
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
+from app.services import model_protocol
 from sqlalchemy import select
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Session
@@ -30,6 +31,7 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.core.errors import DomainError
 from app.services import plan_chat
+from app.services.diagnostics import observe
 from app.models.gateway import (
     Colleague,
     ColleagueRevision,
@@ -141,6 +143,8 @@ def resolve_egress(base_url: str, settings: Settings) -> EgressTarget:
     host = parts.hostname
     if not host:
         raise _invalid_base_url("base_url must contain a host")
+    if parts.query or parts.fragment:
+        raise _invalid_base_url("base_url must not contain a query or fragment")
     if parts.username or parts.password:
         raise _invalid_base_url("base_url must not embed credentials")
     try:
@@ -428,7 +432,10 @@ def _request_headers(provider: ModelProvider, settings: Settings) -> dict[str, s
         if not settings.app_secret_key:
             raise SecretCipherError("APP_SECRET_KEY is not configured")
         plaintext = decrypt_secret_any(settings, provider.api_key_encrypted)
-        headers["Authorization"] = f"Bearer {plaintext}"
+        if provider.kind == "anthropic_messages":
+            headers.update({"x-api-key": plaintext, "anthropic-version": "2023-06-01"})
+        else:
+            headers["Authorization"] = f"Bearer {plaintext}"
     return headers
 
 
@@ -635,9 +642,55 @@ def next_revision_number(db: Session, colleague_id: uuid.UUID) -> int:
 # --- Test connection -------------------------------------------------------
 
 
+def _extract_error_detail(response: httpx.Response) -> str | None:
+    """Return local labels only. Provider bodies may echo authorization or prompts."""
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    if not isinstance(body, dict):
+        return None
+    error = body.get("error", body)
+    if not isinstance(error, dict):
+        return None
+    message = error.get("message")
+    code = str(error.get("code", ""))
+    if code == "1211":
+        return "Unknown Model (code 1211)"
+    if isinstance(message, str):
+        for phrase in ("Unknown Model", "Invalid API key", "Model not found",
+                       "Rate limit exceeded", "Insufficient quota", "Permission denied"):
+            if phrase.lower() in message.lower():
+                return phrase
+    return None
+
+
+def transport_reason(exc):
+    if isinstance(exc, httpx.ProxyError):
+        return "proxy_error"
+    if isinstance(exc, httpx.ConnectTimeout):
+        return "connect_timeout"
+    if isinstance(exc, httpx.ReadTimeout):
+        return "read_timeout"
+    if isinstance(exc, httpx.ConnectError):
+        import ssl
+        cause = exc
+        for _ in range(6):
+            if isinstance(cause, ssl.SSLError):
+                return "tls_error"
+            if isinstance(cause, socket.gaierror):
+                return "dns_error"
+            cause = cause.__cause__ or cause.__context__
+            if cause is None:
+                break
+        return "connection_failed"
+    return "provider_error"
+
+
 def test_connection(
     db: Session,
     *,
+    discover_only: bool = False,
     settings: Settings,
     provider: ModelProvider,
     model_id: str | None = None,
@@ -648,7 +701,7 @@ def test_connection(
     target = resolve_egress(provider.base_url, settings)
     base_url = target.base_url
     proxy_url = parse_egress_proxy(settings.gateway_egress_proxy)
-    if model_id is None:
+    if model_id is None and not discover_only:
         config = db.execute(
             select(ModelConfig)
             .where(
@@ -658,13 +711,128 @@ def test_connection(
             .order_by(ModelConfig.is_default.desc(), ModelConfig.created_at)
             .limit(1)
         ).scalar_one_or_none()
-        model_id = config.model_id if config is not None else "default"
+        if config is not None:
+            model_id = config.model_id
 
-    payload = {
-        "model": model_id,
-        "messages": [{"role": "user", "content": "ping"}],
-        "max_tokens": 1,
-    }
+    started = time.perf_counter()
+    try:
+        headers = _request_headers(provider, settings)
+        models_discovered = None
+        if discover_only or not model_id:
+            ids = []
+            try:
+                with _http_client(target, timeout=provider.timeout_seconds, transport=transport,
+                                  proxy_url=proxy_url) as client:
+                    catalog = client.get(f"{base_url}/models", headers=headers)
+                if catalog.is_success:
+                    entries = catalog.json()["data"]
+                    if isinstance(entries, list):
+                        ids = list(dict.fromkeys(item["id"].strip() for item in entries
+                            if isinstance(item, dict) and isinstance(item.get("id"), str)
+                            and 0 < len(item["id"].strip()) <= 255))
+                        models_discovered = len(ids)
+            except (httpx.HTTPError, ValueError, KeyError, TypeError):
+                pass
+            if discover_only or not ids:
+                return dict(ok=bool(ids), models=ids, models_discovered=models_discovered,
+                            latency_ms=round((time.perf_counter()-started)*1000, 2),
+                            error_code=None if ids else "model_id_required")
+            model_id = ids[0]
+
+        payload = {
+            "model": model_id,
+            "messages": [{"role": "user", "content": "ping"}],
+            "max_tokens": 128,
+        }
+        with _http_client(
+            target,
+            timeout=provider.timeout_seconds,
+            transport=transport,
+            proxy_url=proxy_url,
+        ) as client:
+            path, wire = model_protocol.encode(provider.kind, payload)
+            response = client.post(base_url + path, json=wire, headers=headers)
+        latency_ms = round((time.perf_counter() - started) * 1000, 2)
+        if response.status_code >= 400:
+            return {
+                "ok": False,
+                "latency_ms": latency_ms,
+                "error_code": f"http_{response.status_code}",
+                "error_detail": _extract_error_detail(response),
+            }
+        decoded = model_protocol.decode(provider.kind, response)
+        content = decoded and decoded["choices"][0]["message"].get("content")
+        if not isinstance(content, str) or not content.strip():
+            return {
+                "ok": False,
+                "latency_ms": latency_ms,
+                "error_code": "invalid_response",
+                "error_detail": _extract_error_detail(response),
+            }
+        if models_discovered is None:
+            # Try to discover available models from /models endpoint
+            try:
+                with _http_client(
+                    target,
+                    timeout=provider.timeout_seconds,
+                    transport=transport,
+                    proxy_url=proxy_url,
+                ) as models_client:
+                    models_response = models_client.get(f"{base_url}/models", headers=headers)
+                    if models_response.status_code < 400:
+                        models_data = models_response.json()
+                        models_discovered = len(models_data.get("data", []))
+                    else:
+                        models_discovered = None
+            except Exception:
+                models_discovered = None
+        return {
+            "ok": True,
+            "latency_ms": latency_ms,
+            "error_code": None,
+            "error_detail": None,
+            "models_discovered": models_discovered,
+        }
+    except httpx.TimeoutException as exc:
+        latency_ms = round((time.perf_counter() - started) * 1000, 2)
+        return {
+            "ok": False,
+            "latency_ms": latency_ms,
+            "error_code": transport_reason(exc) if isinstance(exc, (httpx.ConnectTimeout, httpx.ReadTimeout)) else "timeout",
+            "error_detail": None,
+        }
+    except (httpx.HTTPError, SecretCipherError) as exc:
+        latency_ms = round((time.perf_counter() - started) * 1000, 2)
+        return {
+            "ok": False,
+            "latency_ms": latency_ms,
+            "error_code": transport_reason(exc),
+            "error_detail": None,
+        }
+
+
+def refresh_provider_models(
+    db: Session,
+    *,
+    settings: Settings,
+    provider: ModelProvider,
+    transport: httpx.BaseTransport | None = None,
+) -> dict:
+    """Fetch ``GET {base_url}/models`` and add unseen models to the catalog.
+
+    Newly discovered ids become ``model_config`` rows that are always disabled
+    (``is_enabled=False``): the owner reviews and enables them explicitly.
+    Existing rows are never modified or deleted — even when their id is no
+    longer reported by the provider — so configuration, prices and enablement
+    survive a refresh. Nothing is committed here; the endpoint commits the
+    catalog and the audit record in one transaction.
+    """
+
+    if provider.kind == plan_chat.KIND:
+        plan_chat.deny("chatgpt_access", 403)
+    target = resolve_egress(provider.base_url, settings)
+    base_url = target.base_url
+    proxy_url = parse_egress_proxy(settings.gateway_egress_proxy)
     started = time.perf_counter()
     try:
         headers = _request_headers(provider, settings)
@@ -674,55 +842,107 @@ def test_connection(
             transport=transport,
             proxy_url=proxy_url,
         ) as client:
-            response = client.post(
-                f"{base_url}/chat/completions", json=payload, headers=headers
-            )
+            response = client.get(f"{base_url}/models", headers=headers)
         latency_ms = round((time.perf_counter() - started) * 1000, 2)
         if response.status_code >= 400:
             return {
                 "ok": False,
                 "latency_ms": latency_ms,
                 "error_code": f"http_{response.status_code}",
+                "error_detail": _extract_error_detail(response),
+                "models_discovered": None,
+                "created": 0,
             }
         try:
-            response.json()
+            body = response.json()
         except ValueError:
+            body = None
+        entries = body.get("data") if isinstance(body, dict) else None
+        if not isinstance(entries, list):
             return {
                 "ok": False,
                 "latency_ms": latency_ms,
                 "error_code": "invalid_response",
+                "error_detail": None,
+                "models_discovered": None,
+                "created": 0,
             }
-        # Try to discover available models from /models endpoint
-        try:
-            with _http_client(
-                target,
-                timeout=provider.timeout_seconds,
-                transport=transport,
-                proxy_url=proxy_url,
-            ) as models_client:
-                models_response = models_client.get(f"{base_url}/models", headers=headers)
-                if models_response.status_code < 400:
-                    models_data = models_response.json()
-                    models_count = len(models_data.get("data", []))
-                else:
-                    models_count = None
-        except Exception:
-            models_count = None
+        # Only dict entries with a non-empty string id count; duplicates keep
+        # the first occurrence and the response order. An empty list is a
+        # valid, successful result.
+        discovered: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            candidate = entry.get("id")
+            if not isinstance(candidate, str):
+                continue
+            model_id = candidate.strip()
+            if not model_id or model_id in seen:
+                continue
+            seen.add(model_id)
+            name = entry.get("name")
+            display_name = (
+                name if isinstance(name, str) and name.strip() else model_id
+            )
+            discovered.append((model_id, display_name))
+
+        existing = db.execute(
+            select(ModelConfig).where(ModelConfig.provider_id == provider.id)
+        ).scalars()
+        known = {config.model_id for config in existing}
+        created = 0
+        for model_id, display_name in discovered:
+            if model_id in known:
+                continue
+            db.add(
+                ModelConfig(
+                    id=uuid.uuid4(),
+                    provider_id=provider.id,
+                    model_id=model_id,
+                    display_name=display_name,
+                    capabilities={},
+                    context_window=8192,
+                    is_default=False,
+                    is_enabled=False,
+                    cost_input_per_1k=None,
+                    cost_output_per_1k=None,
+                    currency="USD",
+                )
+            )
+            created += 1
         return {
             "ok": True,
             "latency_ms": latency_ms,
             "error_code": None,
-            "models_discovered": models_count,
+            "error_detail": None,
+            "models_discovered": len(discovered),
+            "created": created,
         }
-    except httpx.TimeoutException:
-        latency_ms = round((time.perf_counter() - started) * 1000, 2)
-        return {"ok": False, "latency_ms": latency_ms, "error_code": "timeout"}
-    except (httpx.HTTPError, SecretCipherError):
+    except httpx.TimeoutException as exc:
         latency_ms = round((time.perf_counter() - started) * 1000, 2)
         return {
             "ok": False,
             "latency_ms": latency_ms,
-            "error_code": "provider_error",
+            "error_code": (
+                transport_reason(exc)
+                if isinstance(exc, (httpx.ConnectTimeout, httpx.ReadTimeout))
+                else "timeout"
+            ),
+            "error_detail": None,
+            "models_discovered": None,
+            "created": 0,
+        }
+    except (httpx.HTTPError, SecretCipherError) as exc:
+        latency_ms = round((time.perf_counter() - started) * 1000, 2)
+        return {
+            "ok": False,
+            "latency_ms": latency_ms,
+            "error_code": transport_reason(exc),
+            "error_detail": None,
+            "models_discovered": None,
+            "created": 0,
         }
 
 
@@ -815,10 +1035,15 @@ def complete(
     if binding and (not pinned or chat_run is None):
         plan_chat.deny("chatgpt_access", 403)
     if colleague_id is not None:
-        colleague = db.get(Colleague, colleague_id)
+        colleague = db.get(Colleague, colleague_id, populate_existing=True)
         if colleague is None:
             raise DomainError(
                 status_code=404, reason_code="not_found", message="colleague not found"
+            )
+        if colleague.kind != "internal":
+            raise DomainError(
+                status_code=409, reason_code="colleague_external",
+                message="external colleague has no AppTrek model binding",
             )
         if colleague.status != "active":
             raise DomainError(
@@ -960,6 +1185,9 @@ def complete(
                 budget_period="monthly",
             )
             _record_run(db, run)
+            if chat_run:
+                observe(db, chat_run.id, "models", "budget", "blocked", project=project_id,
+                        provider=provider.id, run=run.id, code="cost_unknown")
             raise DomainError(
                 status_code=409,
                 reason_code="cost_unknown",
@@ -1004,6 +1232,9 @@ def complete(
             budget_period="monthly",
         )
         _record_run(db, run)
+        if chat_run:
+            observe(db, chat_run.id, "models", "budget", "blocked", project=project_id,
+                    provider=provider.id, run=run.id, code=exc.reason)
         reasons = [
             {
                 "check": "budget",
@@ -1041,14 +1272,24 @@ def complete(
     content: str | None = None
     tool_calls: list[dict] | None = None
 
+    metrics = {}
+    def mark(stage, **kwargs):
+        if chat_run is not None:
+            observe(db, chat_run.id, "models", stage, project=project_id,
+                    provider=provider.id, owner=plan.owner_id if plan else None, **kwargs)
+
     try:
         if plan:
             token = plan_chat.chat_session.lookup(settings, plan, "access")
             plan_chat.authorize(db, settings, chat_run, provider.id)
             with _http_client(target, timeout=provider.timeout_seconds, transport=transport,
                               proxy_url=proxy_url) as client:
+                mark("dispatch", outcome="running")
                 content = plan_chat.request_text(client, token, config.model_id, messages,
-                                                 max_chars=min(20000, max_tokens * 4))
+                                                 max_chars=min(20000, max_tokens * 4), metrics=metrics)
+            actual_model_id = metrics.get("model", "unknown")
+            prompt_tokens = metrics.get("input_tokens")
+            completion_tokens = metrics.get("output_tokens")
             latency_ms = int(round((time.perf_counter() - started) * 1000))
         else:
             headers = _request_headers(provider, settings)
@@ -1058,18 +1299,15 @@ def complete(
                 transport=transport,
                 proxy_url=proxy_url,
             ) as client:
-                response = client.post(
-                    f"{base_url}/chat/completions", json=payload, headers=headers
-                )
+                mark("dispatch", outcome="running")
+                path, wire = model_protocol.encode(provider.kind, payload)
+                response = client.post(base_url + path, json=wire, headers=headers)
             latency_ms = int(round((time.perf_counter() - started) * 1000))
             if response.status_code >= 400:
                 status = "error"
                 error_code = f"http_{response.status_code}"
             else:
-                try:
-                    body = response.json()
-                except ValueError:
-                    body = None
+                body = model_protocol.decode(provider.kind, response)
                 if not isinstance(body, dict):
                     status = "error"
                     error_code = "invalid_response"
@@ -1097,17 +1335,26 @@ def complete(
                                 tool_calls = [
                                     call for call in raw_calls if isinstance(call, dict)
                                 ]
+                    if not content and not tool_calls:
+                        status = "error"
+                        error_code = "invalid_response"
+    except (TypeError, ValueError, KeyError):
+        latency_ms = int(round((time.perf_counter() - started) * 1000))
+        status = "error"
+        error_code = "invalid_response"
     except DomainError as exc:
         if not plan:
             raise
         latency_ms = int(round((time.perf_counter() - started) * 1000))
         status = "error"
         error_code = exc.reason_code
-    except httpx.TimeoutException:
+    except httpx.TimeoutException as exc:
+        metrics["reason"] = transport_reason(exc)
         latency_ms = int(round((time.perf_counter() - started) * 1000))
         status = "timeout"
         error_code = "timeout"
-    except (httpx.HTTPError, SecretCipherError):
+    except (httpx.HTTPError, SecretCipherError) as exc:
+        metrics["reason"] = transport_reason(exc)
         latency_ms = int(round((time.perf_counter() - started) * 1000))
         status = "error"
         error_code = "provider_error"
@@ -1146,6 +1393,11 @@ def complete(
         cost_unknown=cost_unknown,
         budget_period="monthly",
     )
+    if "first" in metrics:
+        mark("first_fragment", outcome="ok", duration=int((metrics["first"] - started) * 1000))
+    mark("provider_result", outcome=status, code=metrics.get("reason", error_code), duration=latency_ms,
+         run=run.id, status=int(error_code[5:]) if error_code and error_code.startswith("http_")
+         and error_code[5:].isdigit() else metrics.get("http"))
     settled = cost_amount
     if settled is None and cost_unknown and reservations:
         # The price is unknown, so the conservative reserve stays charged.

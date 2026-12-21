@@ -55,10 +55,18 @@ def test_worker_session_refresh_replay_and_reset(monkeypatch):
     from app.services import chat_session, plan_chat
 
     settings = Settings(database_url="postgresql://db/test", app_secret_key="test-key")
-    plan = SimpleNamespace(provider_id="test", consent_at=datetime.now(timezone.utc))
-    sessions = chat_session.Sessions()
+    from contextlib import contextmanager
+    import uuid
+
+    plan = SimpleNamespace(provider_id=uuid.uuid4(), consent_at=datetime.now(timezone.utc))
+    plan.credentials = oauth.seal(settings, {"expires": 0, "access_token":"old", "refresh_token":"old-refresh"})
+
+    @contextmanager
+    def transaction():
+        yield SimpleNamespace(get=lambda *args, **kwargs: plan)
+
+    sessions = chat_session.Sessions(SimpleNamespace(begin=transaction))
     key = chat_session.generation(plan)
-    sessions.connect(key, {"expires": 0, "refresh_token": "old-refresh"})
     replies = []
     def post(packet):
         data = sessions.answer(settings, packet)
@@ -78,5 +86,81 @@ def test_worker_session_refresh_replay_and_reset(monkeypatch):
     monkeypatch.setattr(chat_session, "_post", lambda packet: replies[0])
     with pytest.raises(DomainError):
         chat_session.lookup(settings, plan, "access")
-    sessions.clear()
-    assert not sessions.connected(key)
+    assert "new-refresh" not in plan.credentials
+    assert oauth.unseal(settings, plan.credentials)["refresh_token"] == "new-refresh"
+    plan.credentials = oauth.seal(settings, dict(client_id="cid", sub="s", access_token="expired",
+                                                expires=0, refresh_token="revoked"))
+    monkeypatch.setattr(oauth, "refresh", lambda *_: oauth.deny("chatgpt_revoked"))
+    with pytest.raises(DomainError):
+        sessions.persistent(settings, key, "access")
+    assert plan.consent_at is None
+    assert oauth.unseal(settings, plan.credentials) == {"client_id":"cid", "sub":"s"}
+    with pytest.raises(DomainError):
+        sessions.persistent(settings, key, "access")
+
+
+def test_plan_catalog_filters_by_visibility_and_preserves_order(monkeypatch):
+    from app.services import gateway, plan_chat
+    settings = Settings(database_url="postgresql://localhost/test",
+                        gateway_egress_proxy="http://proxy.test:8080")
+    def serve(request):
+        assert request.url == "https://api.openai.com/v1/models"
+        assert request.headers["authorization"] == "Bearer fixture"
+        return httpx.Response(200, json={"models": [
+            {"slug": "z", "display_name": "Zed", "visibility": "list"},
+            {"slug": "hidden", "visibility": "hide"},
+            {"slug": "a", "visibility": "list"},
+        ]})
+    monkeypatch.setattr(gateway, "resolve_egress", lambda *_: None)
+    monkeypatch.setattr(gateway, "_http_client", lambda *a, **k: httpx.Client(
+        transport=httpx.MockTransport(serve)))
+    assert list(plan_chat.discover(settings, "fixture").items()) == [("z", "Zed"), ("a", "a")]
+
+
+def test_provider_diagnostic_never_echoes_credentials():
+    from app.services.gateway import _extract_error_detail
+    for value in ("Bearer sensitive", "unknown model key=secret", "debug payload"):
+        response = httpx.Response(400, json={"error":{"message":value,"code":"secret"}})
+        assert _extract_error_detail(response) in (None, "Unknown Model")
+
+
+def test_remote_revocation_checks_destination_and_uses_refresh_token(monkeypatch):
+    from app.services import plan_chat
+    calls = []
+    endpoint = oauth.ISSUER + "/api/accounts/oauth/revoke"
+
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(200, json=dict(issuer=oauth.ISSUER, revocation_endpoint=endpoint))
+        calls.append(request)
+        return httpx.Response(200)
+
+    monkeypatch.setattr(plan_chat, "auth_client", lambda _: httpx.Client(transport=httpx.MockTransport(handler)))
+    saved = dict(client_id="issued", refresh_token="fixture")
+    assert oauth.revoke(None, saved)
+    assert parse_qs(calls[0].content.decode()) == {
+        "client_id":["issued"], "token":["fixture"], "token_type_hint":["refresh_token"]}
+    endpoint = "https://other.invalid/revoke"
+    assert not oauth.revoke(None, saved)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("media", ["", "Text/Event-Stream; charset=UTF-8"])
+def test_siwc_media_requires_complete_sse(media):
+    from app.services import plan_chat
+
+    headers = {"content-type": media} if media else {}
+
+    def run(data):
+        with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(
+                200, headers=headers, content=data.encode()))) as client:
+            return plan_chat.request_text(client, "fixture", "example", [
+                {"role":"system","content":"test"}, {"role":"user","content":"ping"}], 256)
+    complete = ('event: response.completed\ndata: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}]}}\n\n')
+    assert run(complete) == "OK"
+    for data in ("<html>error</html>", 'data: {"type":"response.output_text.delta","delta":"partial"}\n\n'):
+        with pytest.raises(DomainError):
+            run(data)
+    headers["content-type"] = "text/html"
+    with pytest.raises(DomainError):
+        run(complete)

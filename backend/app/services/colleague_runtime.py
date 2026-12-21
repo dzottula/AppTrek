@@ -53,6 +53,7 @@ from app.services.auth import utcnow
 from app.services.jobs import enqueue_job, renew_lease
 from app.services.stops import check_stop
 from app.services import plan_chat
+from app.services.diagnostics import observe
 
 _MENTION = re.compile(r"(?:^|[\s(])@([a-z0-9_.-]{3,32})", re.IGNORECASE)
 
@@ -295,7 +296,9 @@ def schedule_mentions(
                 Colleague.handle == handle, Colleague.status == "active"
             )
         ).scalar_one_or_none()
-        if colleague is None:
+        # ADR-057: MVP external colleagues only execute delegated tasks; a
+        # mention in a discussion must not start an AppTrek LLM turn for them.
+        if colleague is None or colleague.kind != "internal":
             continue
         binding = db.scalar(select(plan_chat.ChatPlan).where(
             plan_chat.ChatPlan.colleague_id == colleague.id))
@@ -874,6 +877,8 @@ def _stop_reason(
         return code
     if colleague is None or colleague.status != "active":
         return "colleague_disabled"
+    if colleague.kind != "internal":
+        return "colleague_external"
     return None
 
 
@@ -1033,6 +1038,8 @@ def _run_loop(
             )
             return
         use_plan = db.get(ModelProvider, run.provider_id).kind == plan_chat.KIND
+        observe(db, run.id, "models", "context_ready", "ok", project=run.project_id,
+                provider=run.provider_id)
         result = gateway.complete(
             db,
             settings=settings,
@@ -1042,7 +1049,7 @@ def _run_loop(
             purpose="chat",
             messages=messages,
             tools=None if use_plan else TOOL_SPECS,
-            **({"chat_run": run} if use_plan else {}),
+            chat_run=run,
             transport=transport,
             snapshot=snapshot,
         )
@@ -1246,6 +1253,8 @@ def execute_run(
         db.flush()
         return run
 
+    observe(db, run.id, "models", "worker", "running", project=run.project_id,
+            duration=max(0, int((utcnow() - run.created_at).total_seconds() * 1000)))
     colleague = (
         db.get(Colleague, run.colleague_id) if run.colleague_id else None
     )
