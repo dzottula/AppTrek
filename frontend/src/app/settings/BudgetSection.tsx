@@ -96,10 +96,11 @@ export function BudgetSection({ budget, refreshTick }: BudgetSectionProps) {
 
       <div className="metrics">
         <div className="panel metric">
-          <small>{t('gateway.budget.spent')}</small>
+          <small>{t('settings.budgetCommitted')}</small>
           <strong>
             {budget.budget ? budget.budget.spent_amount : '—'} {currency}
           </strong>
+          <p className="hint">{t('settings.budgetReservedNote')}</p>
           {progress !== null ? (
             <div
               className="bar"

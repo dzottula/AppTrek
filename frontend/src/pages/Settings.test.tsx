@@ -552,7 +552,8 @@ describe('settings: honest read-only groups', () => {
       'settings-message-limit',
     ) as HTMLInputElement;
     expect(limit.readOnly).toBe(true);
-    expect(limit.value).toBe('10');
+    expect(limit.value).toBe('');
+    expect(limit.placeholder).toBe('—');
     expect(
       screen.getByText(ru['settings.rulesMessageLimitDemo']),
     ).toBeInTheDocument();
