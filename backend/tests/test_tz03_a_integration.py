@@ -933,7 +933,11 @@ def test_recheck_requires_project_admin(client: TestClient, fake: FakeGitHub):
     assert response.status_code == 403, response.text
 
 
-def test_github_timeout_is_capped_at_ten_seconds(postgres_url: str):
+def test_github_timeout_is_capped_at_ten_seconds(postgres_url: str, monkeypatch):
+    # Exercise URL validation and the timeout cap without relying on external DNS.
+    from app.services import gateway
+
+    monkeypatch.setattr(gateway, "_resolve_addresses", lambda *_: ["8.8.8.8"])
     settings = Settings(
         database_url=postgres_url,
         app_secret_key="unit-test-secret-key-for-tz03-a",
