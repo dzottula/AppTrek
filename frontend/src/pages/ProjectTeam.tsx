@@ -32,6 +32,7 @@ import {
   SearchInput,
   Tabs,
 } from '../shared/ui';
+import { portraitForParticipant } from '../shared/ui/portraits';
 
 const PROJECT_ROLE_LABEL: Record<string, TranslationKey> = {
   owner: 'team.roleOwner',
@@ -414,7 +415,14 @@ export function ProjectTeam() {
           {visibleRows.map((row) => (
             <li className="project-card" key={row.member.participant_id}>
               <div className="project-card-head">
-                <Avatar name={nameOf(row)} />
+                <Avatar
+                  name={nameOf(row)}
+                  portrait={
+                    row.participant
+                      ? portraitForParticipant(row.participant)
+                      : undefined
+                  }
+                />
                 <h3>{nameOf(row)}</h3>
               </div>
               <p className="muted project-description">{handleOf(row)}</p>
@@ -465,7 +473,15 @@ export function ProjectTeam() {
               header: t('pt.colName'),
               render: (row) => (
                 <span className="row">
-                  <Avatar name={nameOf(row)} size={30} />
+                  <Avatar
+                    name={nameOf(row)}
+                    size={30}
+                    portrait={
+                      row.participant
+                        ? portraitForParticipant(row.participant)
+                        : undefined
+                    }
+                  />
                   {nameOf(row)}
                 </span>
               ),

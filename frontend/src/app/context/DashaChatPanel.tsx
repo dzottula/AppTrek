@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useI18n } from '../../i18n';
 import { Avatar, Button, EmptyState, IconButton } from '../../shared/ui';
+import { DASHA_PORTRAIT } from '../../shared/ui/portraits';
 import {
   IconClose,
   IconCollapse,
@@ -64,7 +65,7 @@ export function DashaChatPanel() {
         onScroll={(event) => rememberChatScroll(event.currentTarget.scrollTop)}
       >
         <div className="row">
-          <Avatar name={t('shell.dasha')} size={76} />
+          <Avatar name={t('shell.dasha')} size={76} portrait={DASHA_PORTRAIT} />
           <div>
             <h2>{t('shell.dasha')}</h2>
             <small>{t('shell.dashaChat')}</small>

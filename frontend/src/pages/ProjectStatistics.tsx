@@ -27,6 +27,7 @@ import {
   Panel,
   Tabs,
 } from '../shared/ui';
+import { portraitForParticipant } from '../shared/ui/portraits';
 
 const TABS: TranslationKey[] = [
   'ps.tabOverview',
@@ -431,6 +432,11 @@ export function ProjectStatistics() {
                         <Avatar
                           name={row.participant?.display_name ?? row.member.participant_id}
                           size={30}
+                          portrait={
+                            row.participant
+                              ? portraitForParticipant(row.participant)
+                              : undefined
+                          }
                         />
                         {row.participant?.display_name ?? nameOf(row.member.participant_id)}
                       </span>

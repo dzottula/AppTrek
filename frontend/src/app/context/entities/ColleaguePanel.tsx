@@ -25,6 +25,7 @@ import {
   LoadingState,
   Tabs,
 } from '../../../shared/ui';
+import { portraitForColleague } from '../../../shared/ui/portraits';
 
 const HONEST_TABS: TranslationKey[] = [
   'cp.tabProjects',
@@ -368,7 +369,11 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
     <div className="stack taskpanel">
       <div className="taskpanel-head">
         <div className="row">
-          <Avatar name={colleague.name} size={76} />
+          <Avatar
+            name={colleague.name}
+            size={76}
+            portrait={portraitForColleague(colleague)}
+          />
           <div>
             <h2>
               {colleague.name} <span className="muted">@{colleague.handle}</span>

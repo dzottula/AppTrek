@@ -27,6 +27,7 @@ import {
   Metric,
   Panel,
 } from '../shared/ui';
+import { DASHA_PORTRAIT } from '../shared/ui/portraits';
 
 const STATE_LABEL: Record<Task['state'], TranslationKey> = {
   idea: 'board.column.idea',
@@ -139,7 +140,7 @@ export function GlobalOverview() {
 
       <Panel>
         <div className="row">
-          <Avatar name={t('shell.dasha')} />
+          <Avatar name={t('shell.dasha')} portrait={DASHA_PORTRAIT} />
           <p className="grow muted" style={{ margin: 0 }}>
             {t('go.dashaSummary')}
           </p>

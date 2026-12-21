@@ -42,6 +42,7 @@ import {
   SearchInput,
   Tabs,
 } from '../shared/ui';
+import { portraitForColleague, portraitForParticipant } from '../shared/ui/portraits';
 
 type TeamTab = 'all' | 'human' | 'ai' | 'archive';
 type TeamView = 'cards' | 'table';
@@ -54,6 +55,13 @@ interface ProjectAssignment {
 type TeamRow =
   | { kind: 'colleague'; colleague: Colleague }
   | { kind: 'person'; participant: Participant };
+
+// Портрет ИИ-коллеги по коллеге; у человека монограмма (undefined).
+function portraitOf(row: TeamRow): string | undefined {
+  return row.kind === 'colleague'
+    ? portraitForColleague(row.colleague)
+    : portraitForParticipant(row.participant);
+}
 
 // Обычная роль коллеги: профессия, не правовая роль. Системный секретарь
 // (Даша) создаётся отдельным разрешённым сценарием и в обычной форме
@@ -468,7 +476,7 @@ export function Team() {
       header: t('tg.colName'),
       render: (row: TeamRow) => (
         <span className="row">
-          <Avatar name={nameOf(row)} size={30} />
+          <Avatar name={nameOf(row)} size={30} portrait={portraitOf(row)} />
           {nameOf(row)}
         </span>
       ),
@@ -638,7 +646,7 @@ export function Team() {
                   : {})}
               >
                 <div className="project-card-head">
-                  <Avatar name={nameOf(row)} />
+                  <Avatar name={nameOf(row)} portrait={portraitOf(row)} />
                   <h3>
                     {nameOf(row)}
                     {row.kind === 'colleague' ? (

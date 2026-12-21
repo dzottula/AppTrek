@@ -408,6 +408,17 @@ small,
   font-size: 12px;
 }
 
+.avatar.portrait {
+  overflow: hidden;
+}
+
+.avatar.portrait img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
 .panel {
   background: var(--surface);
   border: 1px solid var(--line);

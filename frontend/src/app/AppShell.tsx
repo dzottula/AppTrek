@@ -24,6 +24,7 @@ import {
   IconMenu,
   IconTheme,
 } from '../shared/ui';
+import { DASHA_PORTRAIT } from '../shared/ui/portraits';
 import { ProfileMenu } from './ProfileMenu';
 import { ProjectPicker, resolveProjectSection } from './ProjectPicker';
 import { ProjectsProvider, useProjects } from './ProjectsProvider';
@@ -187,7 +188,7 @@ function DashaButton() {
       title={t('shell.openDasha')}
       aria-expanded={chatVisible}
     >
-      <Avatar name={t('shell.dasha')} size={30} />
+      <Avatar name={t('shell.dasha')} size={30} portrait={DASHA_PORTRAIT} />
       <span aria-hidden="true">{t('shell.dasha')}</span>
     </button>
   );
