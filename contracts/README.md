@@ -6,5 +6,6 @@ Use POST /api/v1/auth/login and the returned CSRF token in X-CSRF-Token for cook
 
 - Projects and tasks: GET /api/v1/projects, GET /api/v1/projects/{project_id}/tasks. Use the current expected version for mutations.
 - Documents: POST /api/v1/projects/{project_id}/documents/import with operator-approved server paths, keys and hashes. See backend/app/api/v1/documents.py for exact modes. Importing drafts grants no authority.
+- Optional draft CLI: prepare a trusted JSON manifest such as [["guide","guide.md",[]],["notes","notes.md",["guide"]]]. Set APPTREK_URL, APPTREK_PROJECT_ID and a scoped APPTREK_TOKEN via protected environment variables. Run python scripts/import_draft_tz.py --manifest manifest.json --source-root /docs --local-docs docs with matching inputs. Keep private manifests outside the checkout.
 - External execution: inspect assignments under /api/v1/harness/assignments. Claim, preflight, renew and submit against the pinned revision. Keep a stable idempotency key for retries of the same request. Re-read state on conflict and stop on revocation. A merge claim still needs reconciliation. See scripts/harness_example.py and scripts/executor_preflight.py.
 - SSE is a notification channel. After reconnect, refresh authoritative state through REST. Never publish /internal/ through the reverse proxy.

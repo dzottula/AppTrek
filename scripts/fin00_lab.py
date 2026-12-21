@@ -13,7 +13,7 @@ import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-LAB = Path(tempfile.gettempdir()).resolve() / "apptrek-isolated-lab-lab"
+LAB = Path(tempfile.gettempdir()).resolve() / "apptrek-isolated-lab"
 URL = "http://127.0.0.1:18761"
 CONFIG = LAB / "fin.env"
 

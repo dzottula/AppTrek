@@ -50,6 +50,8 @@ python scripts/fin00_snapshot.py --store "$STORE" --keys "$KEYS" backup --bundle
 python scripts/fin00_snapshot.py --store "$STORE" --keys "$KEYS" verify "$STAMP"
 ~~~
 
+On Windows with Git for Windows set APPTREK_GPG to the absolute path of its gpg.exe. Its sibling cygpath.exe translates native paths. Keep the bundle, keys and snapshots in separate directories. Do not copy a live PostgreSQL volume.
+
 The first command also verifies the backup. Retain the UTC stamp and a trusted copy of SHA256SUMS separately. Store inventory and image IDs privately. No automatic pruning. Validate checksums after transfer. Never rely on a partial directory or reuse a key. Repeat before upgrades and after key changes.
 
 Verification uses the archived image IDs already present locally, a new database in RAM (512 MiB data, 64 MiB UI), a closed loopback namespace, no worker, no published ports and no outbound connections. It restores the custom dump, compares all row hashes, restarts PostgreSQL, reapplies migrations of the matching image, verifies encrypted values without printing them and checks API and static assets. Inspect open assignments before recovery. Increase RAM limits with a reviewed change for larger deployments.

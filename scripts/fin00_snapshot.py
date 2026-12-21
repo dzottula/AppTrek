@@ -12,6 +12,14 @@ GPG = [os.getenv("APPTREK_GPG", "gpg"), "--no-options", "--batch",
        "--no-symkey-cache", "--pinentry-mode", "loopback"]
 
 
+def gpg_path(path):
+    # Git for Windows bundles an MSYS GnuPG that expects POSIX paths.
+    converter = Path(GPG[0]).with_name("cygpath.exe")
+    if os.name == "nt" and converter.is_absolute() and converter.is_file():
+        return output(str(converter), "-u", str(path.resolve()))
+    return str(path.resolve())
+
+
 def checksum(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -57,8 +65,8 @@ def backup():
         f.write(secrets.token_hex(32) + "\n")
 
     def save(name, command):
-        pipe(command, GPG + ["--homedir", str(args.keys), "--passphrase-file", str(key), "--symmetric", "--cipher-algo", "AES256",
-                             "--compress-algo", "none", "-o", str(folder / (name + ".gpg"))])
+        pipe(command, GPG + ["--homedir", gpg_path(args.keys), "--passphrase-file", gpg_path(key), "--symmetric", "--cipher-algo", "AES256",
+                             "--compress-algo", "none", "-o", gpg_path(folder / (name + ".gpg"))])
 
     images = [image(args.api), image(args.db)]
     if image(args.worker) != images[0]:
@@ -111,7 +119,7 @@ def verify(stamp):
         raise ValueError("image ID")
 
     def decrypt(name):
-        return GPG + ["--homedir", str(args.keys), "--passphrase-file", str(args.keys / stamp), "--quiet", "-d", str(folder / (name + ".gpg"))]
+        return GPG + ["--homedir", gpg_path(args.keys), "--passphrase-file", gpg_path(args.keys / stamp), "--quiet", "-d", gpg_path(folder / (name + ".gpg"))]
 
     # Validate both tar streams without extracting configuration, TLS keys or source.
     for name in ("instance.tar", "images.tar"):
