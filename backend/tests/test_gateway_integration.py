@@ -1131,14 +1131,6 @@ def test_protocol_draft_without_catalog(client, kind):
     client.app.state.gateway_transport = httpx.MockTransport(serve)
     assert not client.post(url+"/test", json={**body,"discover_only":True}, headers=headers).json()["ok"]
     assert not calls
-    for status in (401, 429, 503):
-        client.app.state.gateway_transport = httpx.MockTransport(
-            lambda request: httpx.Response(status, json={"error": {"message": "fixture-secret"}})
-        )
-        result = client.post(url+"/test", json={**body,"discover_only":True}, headers=headers)
-        assert result.json()["error_code"] == f"http_{status}"
-        assert "fixture-secret" not in result.text
-    client.app.state.gateway_transport = httpx.MockTransport(serve)
     for ok in (True, False):
         result = client.post(url+"/test", json={**body,"model_id":"manual"}, headers=headers)
         assert result.json()["ok"] is ok, result.text
@@ -1148,3 +1140,19 @@ def test_protocol_draft_without_catalog(client, kind):
     created = client.post(url, json={**body,"name":"New"}, headers=headers)
     assert created.status_code == 201 and "fixture-secret" not in created.text
     assert created.json()["provider"]["auth_method"] == ("none" if kind == "openai_compatible" else "api_key")
+
+
+@pytest.mark.parametrize("kind", ["openai_compatible", "anthropic_messages", "openai_responses"])
+def test_discovery_errors_are_safe(client, kind):
+    csrf, _ = _bootstrap(client)
+    body = {"kind": kind, "base_url": FAKE_BASE_URL, "api_key": "fixture-secret",
+            "discover_only": True}
+    for status in (401, 429, 503):
+        client.app.state.gateway_transport = httpx.MockTransport(
+            lambda request: httpx.Response(status, json={"error": {"message": "fixture-secret"}})
+        )
+        result = client.post("/api/v1/model-providers/test", json=body,
+                             headers={"X-CSRF-Token": csrf})
+        assert result.status_code == 200
+        assert result.json()["error_code"] == f"http_{status}"
+        assert "fixture-secret" not in result.text

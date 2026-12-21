@@ -406,6 +406,20 @@ describe('settings: budget and limits', () => {
     return budgetInput();
   }
 
+  it('creates a missing installation budget only after explicit input', async () => {
+    const user = userEvent.setup();
+    const api = budgetClient({ getInstallationBudget: vi.fn().mockResolvedValue(null) });
+    renderAt('/settings?section=budget', api);
+    const input = await openBudget(user);
+    const save = screen.getByRole('button', { name: ru['pset.save'] });
+    expect(input.value).toBe('');
+    expect(save).toBeDisabled();
+    await user.type(input, '250');
+    await user.click(save);
+    expect(api.putInstallationBudget).toHaveBeenCalledWith({ limit_amount: 250, currency: 'USD' });
+    await screen.findByText(ru['gateway.budget.saved']);
+  });
+
   it('saves only after the API responds, cancel reverts', async () => {
     const user = userEvent.setup();
     let resolvePut: (value: ReturnType<typeof makeBudget>) => void = () => undefined;
