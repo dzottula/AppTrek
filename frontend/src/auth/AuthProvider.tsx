@@ -90,7 +90,7 @@ export function AuthProvider({
 
   const expire = useCallback(() => {
     nextGeneration();
-    rememberSession(false);
+    // Keep the non-identifying hint across reloads until explicit logout.
     setCsrfToken(null);
     setSession(null);
     setPhase('unauthenticated');
@@ -177,6 +177,7 @@ export function AuthProvider({
   const applyLogin = useCallback(
     (result: LoginSuccess) => {
       const attempt = nextGeneration();
+      rememberSession(true);
       setCsrfToken(result.csrf_token);
       setSession({
         participant: result.participant,

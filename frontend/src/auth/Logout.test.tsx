@@ -221,3 +221,17 @@ it('drops CSRF and the authenticated view on a protected request rejected by App
   expect(screen.getByTestId('phase')).toHaveTextContent('unauthenticated');
   expect(screen.getByTestId('logout-status')).toHaveTextContent('expired');
 });
+
+it('retains the re-login prompt if reloaded during session expiry', async () => {
+  const client = makeApi({
+    getMe: vi.fn().mockResolvedValueOnce(testMe).mockRejectedValue(unauthorized()),
+  });
+  const first = render(<AuthProvider client={client}><Harness /></AuthProvider>);
+  await screen.findByText('authenticated');
+  window.dispatchEvent(new Event('focus'));
+  await screen.findByText('expired');
+  first.unmount();
+  render(<AuthProvider client={client}><Harness /></AuthProvider>);
+  await screen.findByText('expired');
+  expect(screen.getByTestId('phase')).toHaveTextContent('unauthenticated');
+});
