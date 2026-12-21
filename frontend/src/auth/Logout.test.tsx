@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
-import { ApiError } from '../api/client';
+import { ApiError, apiClient, getCsrfToken } from '../api/client';
 import type { MeResponse } from '../api/types';
 import { App } from '../App';
 import { AuthProvider, useAuth } from './AuthProvider';
@@ -203,4 +203,21 @@ it.each([403, 500, 0])('keeps the session after a failed check (%i)', async (sta
   await act(async () => { window.dispatchEvent(new Event('focus')); });
   expect(client.getMe).toHaveBeenCalledTimes(2);
   expect(screen.getByTestId('phase')).toHaveTextContent('authenticated');
+});
+
+it('drops CSRF and the authenticated view on a protected request rejected by AppTrek', async () => {
+  const client = makeApi({
+    getMe: vi.fn().mockResolvedValue({ ...testMe, csrf_token: 'fixture-csrf' }),
+  });
+  render(<AuthProvider client={client}><Harness /></AuthProvider>);
+  await screen.findByText('authenticated');
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
+    Response.json({ detail: 'authentication required' }, { status: 401 }),
+  ));
+  await act(async () => {
+    await expect(apiClient.listProjects()).rejects.toMatchObject({ status: 401 });
+  });
+  expect(getCsrfToken()).toBeNull();
+  expect(screen.getByTestId('phase')).toHaveTextContent('unauthenticated');
+  expect(screen.getByTestId('logout-status')).toHaveTextContent('expired');
 });

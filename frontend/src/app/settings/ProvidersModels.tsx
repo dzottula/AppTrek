@@ -426,6 +426,12 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
                   const provider = providerById(config.provider_id);
                   const providerEnabled = provider?.is_enabled ?? false;
                   const pill = modelStatus(config, providerEnabled, modelTests);
+                  const code = modelTests[config.id]?.error_code;
+                  const category = code === 'http_401' || code === 'http_403' ? 'models.checkAuth'
+                    : code === 'http_404' ? 'models.checkMissing'
+                    : code === 'http_429' ? 'models.checkLimit'
+                    : code?.includes('timeout') ? 'models.checkTimeout'
+                    : 'models.testNotPassed';
                   const users = colleagues
                     ? colleagues.filter(
                         (c) => c.revision?.model_config_id === config.id,
@@ -458,6 +464,7 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
                         {users === null || users.length === 0 ? '—' : users.length}
                       </td>
                       <td data-testid={`config-state-${config.id}`}>
+                        {code && pill[0] === 'bad' && <p>{t(category)} · {code}</p>}
                         {modelTests[config.id]?.operation_id && <Link className="link" to={'/logs?operation='+modelTests[config.id].operation_id}>{t('models.testErrorJournal')}</Link>}
                         <StatusPill tone={pill[0]} label={t(pill[1])} />
                       </td>
@@ -508,6 +515,14 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
           tests={providerTests}
           onClose={() => setDrawer(null)}
           onSaved={async () => {
+            if (drawer.providerId) {
+              const affected = new Set((configs ?? []).filter(c =>
+                c.provider_id === drawer.providerId).map(c => c.id));
+              setModelTests(previous => Object.fromEntries(
+                Object.entries(previous).filter(([id]) => !affected.has(id))));
+              setProviderTests(previous => Object.fromEntries(
+                Object.entries(previous).filter(([id]) => id !== drawer.providerId)));
+            }
             await load();
           }}
           onProviderPatched={(updated) =>
@@ -546,6 +561,10 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
           colleaguesError={colleaguesError}
           onClose={() => setDrawer(null)}
           onSaved={async () => {
+            if (drawer.configId) {
+              setModelTests(previous => Object.fromEntries(
+                Object.entries(previous).filter(([id]) => id !== drawer.configId)));
+            }
             await Promise.all([load(), loadColleagues()]);
           }}
           onConfigPatched={(updated) =>

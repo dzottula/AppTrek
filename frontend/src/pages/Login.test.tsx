@@ -7,7 +7,7 @@ import { App } from '../App';
 import { I18nProvider } from '../i18n';
 import { ThemeProvider } from '../theme/ThemeProvider';
 import { ru } from '../i18n/ru';
-import { makeApi, unauthorized } from '../test-utils';
+import { makeApi, testMe, unauthorized } from '../test-utils';
 
 function renderGuest(client = makeApi({ getMe: () => Promise.reject(unauthorized()) })) {
   return render(
@@ -69,7 +69,7 @@ describe('login', () => {
       },
     });
     const client = makeApi({
-      getMe: () => Promise.reject(unauthorized()),
+      getMe: vi.fn().mockRejectedValueOnce(unauthorized()).mockResolvedValue(testMe),
       login: vi.fn().mockResolvedValue({
         totp_required: true,
         challenge_id: 'challenge-1',
