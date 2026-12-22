@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
-import { ApiError } from '../api/client';
+import { ApiError, apiClient, getCsrfToken } from '../api/client';
 import type { MeResponse } from '../api/types';
 import { App } from '../App';
 import { AuthProvider, useAuth } from './AuthProvider';
@@ -168,4 +168,91 @@ describe('honest logout', () => {
 
     expect(screen.getByTestId('phase')).toHaveTextContent('unauthenticated');
   });
+});
+
+it('clears protected UI when the server rejects an existing session', async () => {
+  const client = makeApi({
+    getMe: vi.fn().mockResolvedValueOnce(testMe)
+      .mockRejectedValue(new ApiError(401, 'http_401', 'authentication required')),
+  });
+  render(<AuthProvider client={client}><Harness /></AuthProvider>);
+  await screen.findByText('authenticated');
+  window.dispatchEvent(new Event('focus'));
+  await screen.findByText('expired');
+  expect(screen.getByTestId('phase')).toHaveTextContent('unauthenticated');
+});
+
+it('treats a missing session at logout as already ended', async () => {
+  const client = makeApi({
+    getMe: vi.fn().mockResolvedValue(testMe),
+    logout: vi.fn().mockRejectedValue(new ApiError(401, 'http_401', 'authentication required')),
+  });
+  render(<AuthProvider client={client}><Harness /></AuthProvider>);
+  await screen.findByText('authenticated');
+  await userEvent.click(screen.getByText('logout'));
+  await screen.findByText('confirmed');
+});
+
+it.each([403, 500, 0])('keeps the session after a failed check (%i)', async (status) => {
+  const client = makeApi({
+    getMe: vi.fn().mockResolvedValueOnce(testMe)
+      .mockRejectedValue(new ApiError(status, 'failure', 'unavailable')),
+  });
+  render(<AuthProvider client={client}><Harness /></AuthProvider>);
+  await screen.findByText('authenticated');
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(client.getMe).toHaveBeenCalledTimes(2);
+  expect(screen.getByTestId('phase')).toHaveTextContent('authenticated');
+});
+
+it('drops CSRF and the authenticated view on a protected request rejected by AppTrek', async () => {
+  const client = makeApi({
+    getMe: vi.fn().mockResolvedValue({ ...testMe, csrf_token: 'fixture-csrf' }),
+  });
+  render(<AuthProvider client={client}><Harness /></AuthProvider>);
+  await screen.findByText('authenticated');
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
+    Response.json({ detail: 'authentication required' }, { status: 401 }),
+  ));
+  await act(async () => {
+    await expect(apiClient.listProjects()).rejects.toMatchObject({ status: 401 });
+  });
+  expect(getCsrfToken()).toBeNull();
+  expect(screen.getByTestId('phase')).toHaveTextContent('unauthenticated');
+  expect(screen.getByTestId('logout-status')).toHaveTextContent('expired');
+});
+
+it('retains the re-login prompt if reloaded during session expiry', async () => {
+  const client = makeApi({
+    getMe: vi.fn().mockResolvedValueOnce(testMe).mockRejectedValue(unauthorized()),
+  });
+  const first = render(<AuthProvider client={client}><Harness /></AuthProvider>);
+  await screen.findByText('authenticated');
+  window.dispatchEvent(new Event('focus'));
+  await screen.findByText('expired');
+  first.unmount();
+  render(<AuthProvider client={client}><Harness /></AuthProvider>);
+  await screen.findByText('expired');
+  expect(screen.getByTestId('phase')).toHaveTextContent('unauthenticated');
+});
+
+
+it.each([true, false])('retries logout only for the original session (same=%s)', async (same) => {
+  const user = userEvent.setup();
+  const logout = vi.fn().mockRejectedValueOnce(new ApiError(0, 'network_error', 'offline'))
+    .mockImplementationOnce(async () => { expect(getCsrfToken()).toBe('fresh'); });
+  const client = makeApi({
+    logout,
+    getMe: vi.fn().mockResolvedValueOnce({ ...testMe, session_id: 'original', csrf_token: 'old' })
+      .mockResolvedValue({ ...testMe, session_id: same ? 'original' : 'new', csrf_token: 'fresh' }),
+  });
+  render(<AuthProvider client={client}><Harness /></AuthProvider>);
+  await screen.findByText('authenticated');
+  await user.click(screen.getByText('logout'));
+  await screen.findByText('unconfirmed');
+  expect(getCsrfToken()).toBeNull();
+  await user.click(screen.getByText('logout'));
+  expect(logout).toHaveBeenCalledTimes(same ? 2 : 1);
+  expect(getCsrfToken()).toBeNull();
+  expect(screen.getByTestId('logout-status')).toHaveTextContent(same ? /^confirmed$/ : /^unconfirmed$/);
 });

@@ -14,6 +14,7 @@ export interface Membership {
 }
 
 export interface MeResponse {
+  session_id?: string | null;
   participant: Participant;
   auth: string;
   csrf_token?: string | null;
@@ -1090,4 +1091,12 @@ export interface ProjectTokenCreateRequest {
 export interface ProjectTokenCreated {
   token: ProjectToken;
   raw_token?: string;
+}
+
+export interface OwnSession {
+  id: string;
+  current: boolean;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
 }

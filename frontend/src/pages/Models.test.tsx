@@ -772,6 +772,9 @@ describe('settings: providers and models', () => {
         ru['models.stateChecked'],
       ),
     );
+    const check = screen.getByTestId('config-state-cfg1').querySelector('time');
+    expect(check?.dateTime).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(screen.getByTestId('config-state-cfg1')).toHaveTextContent(ru['models.lastCheck']);
   });
 
   it('shows colleagues of a model from listColleagues and a dash when the list fails', async () => {

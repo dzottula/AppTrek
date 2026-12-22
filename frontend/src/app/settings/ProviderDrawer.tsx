@@ -305,7 +305,7 @@ export function ProviderDrawer({
         if (!result.models?.length) setError(lang === 'ru' ? 'Каталог недоступен. Введите Model ID вручную.' : 'Enter a model ID manually.');
         return;
       }
-      if (provider) {
+      if (provider && !dirty) {
         onTestRecorded(provider.id, result);
       }
       if (result.ok) {
@@ -339,7 +339,7 @@ export function ProviderDrawer({
         );
       }
     } catch (err) {
-      if (provider) {
+      if (provider && !dirty) {
         onTestRecorded(provider.id, {
           ok: false,
           latency_ms: 0,

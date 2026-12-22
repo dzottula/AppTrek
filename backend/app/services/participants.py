@@ -27,11 +27,12 @@ def find_participant_by_handle(
 
 
 def find_account_by_email(
-    db: Session, email: str
+    db: Session, email: str, *, lock: bool = False
 ) -> HumanAccount | None:
-    return db.execute(
-        select(HumanAccount).where(HumanAccount.email == email)
-    ).scalar_one_or_none()
+    stmt = select(HumanAccount).where(HumanAccount.email == email)
+    if lock:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    return db.execute(stmt).scalar_one_or_none()
 
 
 HANDLE_MIN_LENGTH = 3

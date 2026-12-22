@@ -1422,10 +1422,23 @@ def test_chat_plan(client, csrf_and_owner, session_factory, settings, gateway, m
         assert finish.status_code == 200, finish.text
         assert client.post(path+"finish", json=cb, headers=headers).status_code == 409
         assert client.post(path+"models?operation_id="+op, headers=headers).json()["models"] == ["test-model", "other-model"]
+        from app.models.diagnostics import PlanLogin
+        with session_factory() as db:
+            staged = db.get(PlanLogin, pid).credentials
+            assert staged and "fixture-only" not in staged
+            assert chat_oauth.unseal(settings, staged)["access_token"] == "fixture-only"
         selection = {**setup, "revision": None, "operation_id": op}
         assert client.post(path+"select", json={**selection, "model_id": "missing"}, headers=headers).status_code == 409
         selected = client.post(path+"select", json=selection, headers=headers)
         assert selected.status_code == 200, selected.text
+        assert client.post(path+"status", headers=headers).json()["connected"]
+        with session_factory() as db:
+            assert db.get(PlanLogin, pid).credentials is None
+            bound = db.scalar(select(ChatPlan).where(ChatPlan.project_id == pid))
+            assert bound.credentials == staged
+        assert client.post("/api/v1/auth/logout", headers=headers).status_code == 200
+        assert client.get("/api/v1/auth/me").status_code == 401
+        headers["X-CSRF-Token"] = _login(client, email=OWNER_EMAIL, password=OWNER_PASSWORD)
         assert client.post(path+"status", headers=headers).json()["connected"]
         history = client.get("/api/v1/logs?tab=auth&operation="+op)
         assert history.status_code == 200, history.text
@@ -1449,6 +1462,11 @@ def test_chat_plan(client, csrf_and_owner, session_factory, settings, gateway, m
         assert current["model"] == "other-model" and current["participant_id"] == str(actor)
         assert client.post(path+"disconnect", headers=headers).status_code == 200
         assert not client.post(path+"status", headers=headers).json()["connected"]
+        assert client.get("/api/v1/auth/me").status_code == 200
+        with session_factory() as db:
+            disconnected = db.scalar(select(ChatPlan).where(ChatPlan.project_id == pid))
+            assert disconnected.consent_at is None
+            assert chat_oauth.unseal(settings, disconnected.credentials) == {"client_id": "test", "sub": "u"}
         return
     start = client.post(path+"authorize", json=setup, headers=headers)
     assert start.status_code == 200, start.text

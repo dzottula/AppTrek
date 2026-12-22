@@ -1,3 +1,4 @@
+import { AccountSecurity } from '../app/settings/AccountSecurity';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { describeApiError } from '../api/errors';
@@ -368,16 +369,7 @@ export function Profile() {
             )}
           </section>
 
-          <section className="card">
-            <h3>{t('pf.passwordChange')}</h3>
-            <p className="muted" role="status">
-              {t('pf.apiMissing')}
-            </p>
-            <h3>{t('pf.sessions')}</h3>
-            <p className="muted" role="status">
-              {t('pf.apiMissing')}
-            </p>
-          </section>
+          <AccountSecurity />
         </>
       ) : null}
 

@@ -48,7 +48,7 @@ export function useInstallationBudget(
 
   const apply = useCallback((value: ModelBudget | null) => {
     setBudget(value);
-    setLimitInput(value ? value.limit_amount : '0');
+    setLimitInput(value?.limit_amount ?? '');
     setSaveError(null);
     setSavedNote(false);
   }, []);
@@ -79,7 +79,7 @@ export function useInstallationBudget(
   }, [load]);
 
   const save = useCallback(async () => {
-    if (!budget || !installationLimitIsValid(limitInput) || saving) {
+    if (phase !== 'ready' || !installationLimitIsValid(limitInput) || saving) {
       return;
     }
     setSaving(true);
@@ -88,7 +88,7 @@ export function useInstallationBudget(
     try {
       const updated = await client.putInstallationBudget({
         limit_amount: Number(limitInput.replace(',', '.')),
-        currency: budget.currency,
+        currency: budget?.currency ?? 'USD',
       });
       // Success only after the server confirms it.
       apply(updated);
@@ -98,14 +98,14 @@ export function useInstallationBudget(
     } finally {
       setSaving(false);
     }
-  }, [apply, budget, client, limitInput, saving, t]);
+  }, [apply, budget, client, limitInput, phase, saving, t]);
 
   const dirty = useMemo(() => {
-    if (!budget || !installationLimitIsValid(limitInput)) {
+    if (!installationLimitIsValid(limitInput)) {
       return false;
     }
     return (
-      Number(limitInput.replace(',', '.')) !== Number(budget.limit_amount)
+      !budget || Number(limitInput.replace(',', '.')) !== Number(budget.limit_amount)
     );
   }, [budget, limitInput]);
 

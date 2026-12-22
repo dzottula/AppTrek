@@ -29,6 +29,12 @@ class BootstrapRequest(BaseModel):
     password: Password
 
 
+class PasswordChangeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    current_password: Password
+    new_password: Password
+
+
 class LoginRequest(BaseModel):
     email: Email
     password: str

@@ -82,6 +82,8 @@ export function Login() {
         <p className="muted">{t('auth.login.subtitle')}</p>
       )}
 
+      {logoutStatus === 'unavailable' && <p role="alert">{t('error.network')}</p>}
+      {logoutStatus === 'expired' && <p role="alert">{t('error.session_expired')}</p>}
       {logoutStatus === 'unconfirmed' ? (
         <div className="notice" role="alert" data-testid="logout-unconfirmed">
           <p>{t('auth.logout.unconfirmed')}</p>
@@ -89,7 +91,7 @@ export function Login() {
             type="button"
             className="button"
             onClick={() => void onRetryLogout()}
-            disabled={retryingLogout}
+            disabled={retryingLogout || pending}
           >
             {retryingLogout
               ? t('auth.logout.retrying')
@@ -118,7 +120,7 @@ export function Login() {
               autoFocus
             />
           </label>
-          <button type="submit" className="button primary" disabled={pending}>
+          <button type="submit" className="button primary" disabled={pending || retryingLogout}>
             {pending ? t('auth.totp.submitting') : t('auth.totp.submit')}
           </button>
           <button
@@ -155,7 +157,7 @@ export function Login() {
               required
             />
           </label>
-          <button type="submit" className="button primary" disabled={pending}>
+          <button type="submit" className="button primary" disabled={pending || retryingLogout}>
             {pending ? t('auth.signingIn') : t('auth.signIn')}
           </button>
         </form>

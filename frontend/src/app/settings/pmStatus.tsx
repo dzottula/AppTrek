@@ -37,12 +37,18 @@ export type ModelStatusKey =
   | 'models.stateProviderOff'
   | 'models.stateActive';
 
-/** Пилюля модели: тест в сессии → выключена → провайдер выключен → активна. */
+/** Пилюля модели: текущее отключение важнее прежнего результата проверки. */
 export function modelStatus(
   config: Pick<ModelConfig, 'id' | 'is_enabled'>,
   providerEnabled: boolean,
   tests: ProviderTestMap,
 ): [PillTone, ModelStatusKey] {
+  if (!config.is_enabled) {
+    return ['', 'models.stateInactive'];
+  }
+  if (!providerEnabled) {
+    return ['wait', 'models.stateProviderOff'];
+  }
   const result = tests[config.id];
   if (result?.ok) {
     return ['good', 'models.stateChecked'];
@@ -50,13 +56,7 @@ export function modelStatus(
   if (result && !result.ok) {
     return ['bad', 'models.stateCallError'];
   }
-  if (!config.is_enabled) {
-    return ['', 'models.stateInactive'];
-  }
-  if (!providerEnabled) {
-    return ['wait', 'models.stateProviderOff'];
-  }
-  return ['good', 'models.stateActive'];
+  return ['wait', 'models.stateActive'];
 }
 
 /** Модель активна для новых вызовов только вместе со своим провайдером. */

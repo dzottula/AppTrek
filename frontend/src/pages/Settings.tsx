@@ -334,7 +334,7 @@ function RulesSection() {
           <span>{t('settings.rulesMessageLimit')}</span>
           <HelpHint text={t('settings.rulesMessageLimitHelp')} />
         </label>
-        <input id="settings-message-limit" value="10" readOnly />
+        <input id="settings-message-limit" value="" placeholder="—" readOnly />
         <p className="hint" role="status">
           {t('settings.rulesMessageLimitDemo')}
         </p>

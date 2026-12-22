@@ -383,3 +383,32 @@ def test_crash_between_reserve_and_settle_keeps_reserve_spent(
     spent = _spent(session_factory, seed["budget_id"])
     assert spent == reserve
     assert spent >= Decimal("0")
+
+
+def test_two_readers_compete_for_last_reserve(session_factory, settings, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    reserve = _reserve_for(settings, cost_input="1.0", cost_output="1.0")
+    seed = _seed_gateway(
+        session_factory, cost_input="1.0", cost_output="1.0", limit=str(reserve)
+    )
+    both_read = threading.Barrier(2, timeout=15)
+    find = gateway._find_budgets
+
+    def simultaneous_read(*args, **kwargs):
+        rows = find(*args, **kwargs)
+        both_read.wait()
+        return rows
+
+    monkeypatch.setattr(gateway, "_find_budgets", simultaneous_read)
+
+    def attempt():
+        with session_factory() as db:
+            return gateway._reserve_budget(
+                db, project_id=seed["project_id"], reserve=reserve
+            )[0]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(attempt) for _ in range(2)]
+        assert sorted(f.result(timeout=25) for f in futures) == [False, True]
+    assert _spent(session_factory, seed["budget_id"]) == reserve

@@ -406,6 +406,39 @@ describe('settings: budget and limits', () => {
     return budgetInput();
   }
 
+  it.each(['79.99', '80', '100'])('warns at the committed threshold %s', async amount => {
+    const api = budgetClient({
+      getInstallationBudget: vi.fn().mockResolvedValue(makeBudget({ limit_amount: '100', spent_amount: amount })),
+    });
+    renderAt('/settings?section=budget', api);
+    await screen.findByRole('progressbar');
+    expect(Boolean(screen.queryByText(ru['settings.budgetWarning']))).toBe(amount === '80');
+    expect(Boolean(screen.queryByText(ru['settings.budgetReached']))).toBe(amount === '100');
+  });
+
+  it('distinguishes a zero budget from a missing budget', async () => {
+    const api = budgetClient({
+      getInstallationBudget: vi.fn().mockResolvedValue(makeBudget({ limit_amount: '0', spent_amount: '0' })),
+    });
+    renderAt('/settings?section=budget', api);
+    expect(await screen.findByText(ru['settings.budgetReached'])).toBeInTheDocument();
+    expect(screen.queryByText(ru['settings.budgetProgressNone'])).toBeNull();
+  });
+
+  it('creates a missing installation budget only after explicit input', async () => {
+    const user = userEvent.setup();
+    const api = budgetClient({ getInstallationBudget: vi.fn().mockResolvedValue(null) });
+    renderAt('/settings?section=budget', api);
+    const input = await openBudget(user);
+    const save = screen.getByRole('button', { name: ru['pset.save'] });
+    expect(input.value).toBe('');
+    expect(save).toBeDisabled();
+    await user.type(input, '250');
+    await user.click(save);
+    expect(api.putInstallationBudget).toHaveBeenCalledWith({ limit_amount: 250, currency: 'USD' });
+    await screen.findByText(ru['gateway.budget.saved']);
+  });
+
   it('saves only after the API responds, cancel reverts', async () => {
     const user = userEvent.setup();
     let resolvePut: (value: ReturnType<typeof makeBudget>) => void = () => undefined;
@@ -552,7 +585,8 @@ describe('settings: honest read-only groups', () => {
       'settings-message-limit',
     ) as HTMLInputElement;
     expect(limit.readOnly).toBe(true);
-    expect(limit.value).toBe('10');
+    expect(limit.value).toBe('');
+    expect(limit.placeholder).toBe('—');
     expect(
       screen.getByText(ru['settings.rulesMessageLimitDemo']),
     ).toBeInTheDocument();
