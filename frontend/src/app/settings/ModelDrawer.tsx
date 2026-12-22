@@ -451,7 +451,7 @@ export function ModelDrawer({
                 {caps.map(([key, value]) => (
                   <li key={key}>
                     <span className="pm-key">{key}</span>
-                    <span className="pm-value">{String(value)}</span>
+                    <span className="pm-value">{String(value)} · {t('models.unverified')}</span>
                   </li>
                 ))}
               </ul>

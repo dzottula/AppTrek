@@ -235,3 +235,24 @@ it('retains the re-login prompt if reloaded during session expiry', async () => 
   await screen.findByText('expired');
   expect(screen.getByTestId('phase')).toHaveTextContent('unauthenticated');
 });
+
+
+it.each([true, false])('retries logout only for the original session (same=%s)', async (same) => {
+  const user = userEvent.setup();
+  const logout = vi.fn().mockRejectedValueOnce(new ApiError(0, 'network_error', 'offline'))
+    .mockImplementationOnce(async () => { expect(getCsrfToken()).toBe('fresh'); });
+  const client = makeApi({
+    logout,
+    getMe: vi.fn().mockResolvedValueOnce({ ...testMe, session_id: 'original', csrf_token: 'old' })
+      .mockResolvedValue({ ...testMe, session_id: same ? 'original' : 'new', csrf_token: 'fresh' }),
+  });
+  render(<AuthProvider client={client}><Harness /></AuthProvider>);
+  await screen.findByText('authenticated');
+  await user.click(screen.getByText('logout'));
+  await screen.findByText('unconfirmed');
+  expect(getCsrfToken()).toBeNull();
+  await user.click(screen.getByText('logout'));
+  expect(logout).toHaveBeenCalledTimes(same ? 2 : 1);
+  expect(getCsrfToken()).toBeNull();
+  expect(screen.getByTestId('logout-status')).toHaveTextContent(same ? /^confirmed$/ : /^unconfirmed$/);
+});

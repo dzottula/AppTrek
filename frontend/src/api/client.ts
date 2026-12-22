@@ -1,3 +1,4 @@
+import type { OwnSession } from './types';
 import type {
   Approval,
   ApprovalCreateRequest,
@@ -122,6 +123,9 @@ export interface AppTrekApiClient extends SystemApiClient {
   bootstrap: (body: BootstrapRequest, setupToken?: string) => Promise<Participant>;
   login: (body: LoginRequest) => Promise<LoginResult>;
   loginTotp: (body: LoginTotpRequest) => Promise<LoginSuccess>;
+  listSessions: () => Promise<{ sessions: OwnSession[] }>;
+  revokeSession: (id: string) => Promise<void>;
+  changePassword: (current: string, next: string) => Promise<void>;
   logout: () => Promise<void>;
   getMe: () => Promise<MeResponse>;
 
@@ -483,7 +487,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   if (!response.ok) {
     const error = await toApiError(response);
     if (initialToken && initialToken === csrfToken && sessionEnded(error) &&
-        !path.startsWith('/api/v1/auth/')) {
+        !['/api/v1/auth/login', '/api/v1/auth/login/totp', '/api/v1/auth/logout', '/api/v1/auth/me'].includes(path)) {
       window.dispatchEvent(new Event('apptrek:session-ended'));
     }
     error.operation_id = response.headers?.get('X-Operation-ID') ?? undefined;
@@ -544,6 +548,12 @@ export const apiClient: AppTrekApiClient = {
 
   logout: () =>
     request<void>('/api/v1/auth/logout', { method: 'POST' }),
+
+  listSessions: () => request('/api/v1/auth/sessions'),
+  revokeSession: (id) => request('/api/v1/auth/sessions/' + encodeURIComponent(id), { method: 'DELETE' }),
+  changePassword: (current, next) => request('/api/v1/auth/password', {
+    method: 'POST', body: { current_password: current, new_password: next },
+  }),
 
   getMe: () => request<MeResponse>('/api/v1/auth/me'),
 

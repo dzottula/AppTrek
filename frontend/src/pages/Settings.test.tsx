@@ -406,6 +406,25 @@ describe('settings: budget and limits', () => {
     return budgetInput();
   }
 
+  it.each(['79.99', '80', '100'])('warns at the committed threshold %s', async amount => {
+    const api = budgetClient({
+      getInstallationBudget: vi.fn().mockResolvedValue(makeBudget({ limit_amount: '100', spent_amount: amount })),
+    });
+    renderAt('/settings?section=budget', api);
+    await screen.findByRole('progressbar');
+    expect(Boolean(screen.queryByText(ru['settings.budgetWarning']))).toBe(amount === '80');
+    expect(Boolean(screen.queryByText(ru['settings.budgetReached']))).toBe(amount === '100');
+  });
+
+  it('distinguishes a zero budget from a missing budget', async () => {
+    const api = budgetClient({
+      getInstallationBudget: vi.fn().mockResolvedValue(makeBudget({ limit_amount: '0', spent_amount: '0' })),
+    });
+    renderAt('/settings?section=budget', api);
+    expect(await screen.findByText(ru['settings.budgetReached'])).toBeInTheDocument();
+    expect(screen.queryByText(ru['settings.budgetProgressNone'])).toBeNull();
+  });
+
   it('creates a missing installation budget only after explicit input', async () => {
     const user = userEvent.setup();
     const api = budgetClient({ getInstallationBudget: vi.fn().mockResolvedValue(null) });

@@ -195,9 +195,15 @@ describe('profile page', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
-  it('marks password change and sessions as not connected', async () => {
+  it('changes the password and offers revocation only for other sessions', async () => {
     const user = userEvent.setup();
-    renderProfile(profileClient());
+    const row = { created_at: '2026-01-01', last_seen_at: '2026-01-02', expires_at: '2026-01-08' };
+    const api = profileClient(testMe, {
+      listSessions: vi.fn().mockResolvedValue({ sessions: [
+        { ...row, current: true, id: 'this' }, { ...row, current: false, id: 'other' },
+      ] }),
+    });
+    renderProfile(api);
 
     await screen.findByRole('heading', { name: ru['pf.title'], level: 1 });
     await user.click(
@@ -205,6 +211,16 @@ describe('profile page', () => {
     );
     expect(screen.getByText(ru['pf.passwordChange'])).toBeInTheDocument();
     expect(screen.getByText(ru['pf.sessions'])).toBeInTheDocument();
-    expect(screen.getAllByText(ru['pf.apiMissing']).length).toBe(2);
+    const end = await screen.findByRole('button', { name: ru['pf.revoke'] });
+    await user.click(end);
+    expect(api.revokeSession).toHaveBeenCalledWith('other');
+    await user.type(screen.getByLabelText(ru['pf.current']), 'current-fixture');
+    await user.type(screen.getByLabelText(ru['pf.next']), 'next-fixture');
+    await user.type(screen.getByLabelText(ru['pf.repeat']), 'next-fixture');
+    await user.click(screen.getByRole('button', { name: ru['pf.applyPassword'] }));
+    expect(api.changePassword).toHaveBeenCalledWith('current-fixture', 'next-fixture');
+    await screen.findByText(ru['pf.passwordChanged']);
+    expect(screen.getByLabelText(ru['pf.next'])).toHaveValue('');
+    expect(dumpStorage()).not.toContain('fixture');
   });
 });

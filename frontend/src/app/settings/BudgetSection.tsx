@@ -45,7 +45,7 @@ export function BudgetSection({ budget, refreshTick }: BudgetSectionProps) {
     void loadRuns();
   }, [loadRuns, refreshTick]);
 
-  if (budget.phase === 'loading') {
+  if (budget.phase === 'idle' || budget.phase === 'loading') {
     return <LoadingState label={t('common.loading')} />;
   }
 
@@ -67,7 +67,7 @@ export function BudgetSection({ budget, refreshTick }: BudgetSectionProps) {
   const limitAmount = budget.budget ? Number(budget.budget.limit_amount) : 0;
   const spentAmount = budget.budget ? Number(budget.budget.spent_amount) : 0;
   const progress =
-    limitAmount > 0 ? Math.min(100, Math.round((spentAmount / limitAmount) * 100)) : null;
+    limitAmount > 0 ? Math.min(100, Math.floor((spentAmount / limitAmount) * 100)) : null;
 
   return (
     <div className="stack">
@@ -101,6 +101,12 @@ export function BudgetSection({ budget, refreshTick }: BudgetSectionProps) {
             {budget.budget ? budget.budget.spent_amount : '—'} {currency}
           </strong>
           <p className="hint">{t('settings.budgetReservedNote')}</p>
+          {limitAmount > 0 && spentAmount * 100 >= 80 * limitAmount && spentAmount < limitAmount && (
+            <p role="status">{t('settings.budgetWarning')}</p>
+          )}
+          {budget.budget && spentAmount >= limitAmount && (
+            <p role="alert">{t('settings.budgetReached')}</p>
+          )}
           {progress !== null ? (
             <div
               className="bar"
@@ -111,9 +117,9 @@ export function BudgetSection({ budget, refreshTick }: BudgetSectionProps) {
             >
               <i style={{ width: `${progress}%` }} />
             </div>
-          ) : (
+          ) : !budget.budget ? (
             <small className="muted">{t('settings.budgetProgressNone')}</small>
-          )}
+          ) : null}
         </div>
       </div>
 

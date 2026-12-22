@@ -91,7 +91,7 @@ export function Login() {
             type="button"
             className="button"
             onClick={() => void onRetryLogout()}
-            disabled={retryingLogout}
+            disabled={retryingLogout || pending}
           >
             {retryingLogout
               ? t('auth.logout.retrying')
@@ -120,7 +120,7 @@ export function Login() {
               autoFocus
             />
           </label>
-          <button type="submit" className="button primary" disabled={pending}>
+          <button type="submit" className="button primary" disabled={pending || retryingLogout}>
             {pending ? t('auth.totp.submitting') : t('auth.totp.submit')}
           </button>
           <button
@@ -157,7 +157,7 @@ export function Login() {
               required
             />
           </label>
-          <button type="submit" className="button primary" disabled={pending}>
+          <button type="submit" className="button primary" disabled={pending || retryingLogout}>
             {pending ? t('auth.signingIn') : t('auth.signIn')}
           </button>
         </form>

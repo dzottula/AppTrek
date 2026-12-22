@@ -17,6 +17,23 @@ import { useApiClient } from '../../auth/AuthProvider';
 import { useI18n } from '../../i18n';
 import { Button, EmptyState, ErrorState, LoadingState } from '../../shared/ui';
 
+type RecordedCheck = ModelProviderTestResult & { checkedAt: string };
+
+function recorded(result: ModelProviderTestResult): RecordedCheck {
+  return { ...result, checkedAt: new Date().toISOString() };
+}
+
+function LastCheck({ result }: { result?: RecordedCheck }) {
+  const { t, lang } = useI18n();
+  if (!result) return null;
+  return (
+    <small className="muted">
+      <br />{t('models.lastCheck')}{' '}
+      <time dateTime={result.checkedAt}>{new Date(result.checkedAt).toLocaleString(lang)}</time>
+    </small>
+  );
+}
+
 interface ProvidersModelsProps {
   /** Incremented by the sticky action bar to request a reload. */
   refreshTick: number;
@@ -57,10 +74,10 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
   const [modelProviderFilter, setModelProviderFilter] = useState('all');
 
   const [providerTests, setProviderTests] = useState<
-    Record<string, ModelProviderTestResult>
+    Record<string, RecordedCheck>
   >({});
   const [modelTests, setModelTests] = useState<
-    Record<string, ModelProviderTestResult>
+    Record<string, RecordedCheck>
   >({});
   const [pendingConfigId, setPendingConfigId] = useState<string | null>(null);
   const [pendingTestId, setPendingTestId] = useState<string | null>(null);
@@ -133,11 +150,12 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
         config.provider_id,
         config.model_id,
       );
-      setModelTests((currentTests) => ({ ...currentTests, [config.id]: result }));
+      setModelTests((currentTests) => ({ ...currentTests, [config.id]: recorded(result) }));
     } catch (err) {
       setModelTests((currentTests) => ({
         ...currentTests,
         [config.id]: {
+          checkedAt: new Date().toISOString(),
           ok: false,
           latency_ms: 0,
           operation_id: err instanceof ApiError ? err.operation_id : undefined,
@@ -392,6 +410,7 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
                     data-testid={`provider-state-${provider.id}`}
                   >
                     <StatusPill tone={pill[0]} label={t(pill[1])} />
+                    <LastCheck result={providerTests[provider.id]} />
                   </span>
                 </button>
               );
@@ -467,6 +486,7 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
                         {code && pill[0] === 'bad' && <p>{t(category)} · {code}</p>}
                         {modelTests[config.id]?.operation_id && <Link className="link" to={'/logs?operation='+modelTests[config.id].operation_id}>{t('models.testErrorJournal')}</Link>}
                         <StatusPill tone={pill[0]} label={t(pill[1])} />
+                        <LastCheck result={modelTests[config.id]} />
                       </td>
                       <td>
                         <div className="pm-model-actions">
@@ -539,7 +559,7 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
           onTestRecorded={(providerId, result) =>
             setProviderTests((currentTests) => ({
               ...currentTests,
-              [providerId]: result,
+              [providerId]: recorded(result),
             }))
           }
           onOpenNewModel={(providerId) => openModel(null, providerId)}
@@ -573,7 +593,7 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
             )
           }
           onTestRecorded={(configId, result) =>
-            setModelTests((currentTests) => ({ ...currentTests, [configId]: result }))
+            setModelTests((currentTests) => ({ ...currentTests, [configId]: recorded(result) }))
           }
         />
       ) : null}

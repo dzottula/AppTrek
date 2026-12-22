@@ -65,6 +65,7 @@ export function AuthProvider({
   const [session, setSession] = useState<MeResponse | null>(null);
   const [logoutStatus, setLogoutStatus] = useState<LogoutStatus>('idle');
   const generation = useRef(0);
+  const logoutSession = useRef<string | null>(null);
 
   const nextGeneration = useCallback(() => {
     generation.current += 1;
@@ -254,19 +255,30 @@ export function AuthProvider({
 
   const logout = useCallback(async () => {
     // Any in-flight getMe from the previous session must not win the race.
-    nextGeneration();
+    const attempt = nextGeneration();
     let confirmed = true;
     try {
+      if (session) {
+        logoutSession.current = session.session_id ?? null;
+      } else if (logoutStatus === 'unconfirmed') {
+        // Reacquire CSRF only for the session whose logout failed.
+        const current = await client.getMe();
+        if (generation.current !== attempt) return;
+        if ((current.session_id ?? null) !== logoutSession.current) return;
+        setCsrfToken(current.csrf_token ?? null);
+      }
       await client.logout();
     } catch (error) {
       confirmed = sessionEnded(error);
     }
+    if (generation.current !== attempt) return;
+    if (confirmed) logoutSession.current = null;
     rememberSession(false);
     setCsrfToken(null);
     setSession(null);
     setPhase('unauthenticated');
     setLogoutStatus(confirmed ? 'confirmed' : 'unconfirmed');
-  }, [client, nextGeneration]);
+  }, [client, nextGeneration, session, logoutStatus]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
