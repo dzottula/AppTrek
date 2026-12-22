@@ -945,6 +945,40 @@ summary {
   border-radius: 9px;
   max-width: min(420px, calc(100vw - 24px));
   pointer-events: auto;
+  /* Кнопка закрытия не «уезжает» при длинном тексте: содержимое тянется,
+     кнопка зафиксирована (flex: none). */
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.toast-body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* Ручное закрытие уведомления: видимо в обеих темах (currentColor повторяет
+   цвет тоста), с комфортной зоной нажатия на мобильной ширине. */
+.toast-close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 4px;
+  margin: -6px -10px -6px 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+/* На подложках тонов общий hover-акцент теряется — контраст по цвету тоста. */
+.toast-close:hover,
+.toast-close:focus-visible {
+  border-color: currentColor;
 }
 
 /* Результат проверки подключения и другие тосты с tone — заметные,
