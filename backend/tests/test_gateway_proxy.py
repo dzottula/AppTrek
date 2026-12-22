@@ -10,9 +10,11 @@ import json
 import os
 import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
+import jwt
 import pytest
 
 from app.config import Settings
@@ -281,19 +283,22 @@ def test_test_connection_unreachable_proxy_is_soft_failure(
     assert stub_origin.requests == []
 
 
-def test_personal_chat_uses_proxy_for_both_openai_hosts(proxy_double, monkeypatch):
+def test_personal_chat_uses_proxy_for_auth_and_chatgpt_hosts(proxy_double, monkeypatch):
     from app.services import gateway, plan_chat
     settings = Settings(database_url="postgresql://db/test", gateway_egress_proxy=
                         f"http://127.0.0.1:{proxy_double.server_port}")
     monkeypatch.setattr(gateway, "_resolve_addresses", lambda *_: ["8.8.8.8"])
     with plan_chat.auth_client(settings) as auth, pytest.raises(httpx.ProxyError):
-        auth.get(plan_chat.oauth.ISSUER + "/.well-known/jwks.json")
-    target = gateway.resolve_egress(plan_chat.oauth.RESOURCE, settings)
+        auth.get(plan_chat.oauth.JWKS)
+    target = gateway.resolve_egress(plan_chat.oauth.CHATGPT, settings)
+    token = jwt.encode({"sub": "user", "exp": int(time.time()) + 600,
+                        plan_chat.oauth.AUTH_CLAIM: {"chatgpt_account_id": "account"}},
+                       "synthetic-hs256-secret-key-for-tests-0123456789", algorithm="HS256")
     with _http_client(target, timeout=2, transport=None, proxy_url=plan_chat.proxy(settings)) as client:
         with pytest.raises(httpx.ProxyError):
-            plan_chat.request_text(client, "synthetic", "example",
+            plan_chat.request_text(client, token, "example",
                 [{"role": "system", "content": "test"}, {"role": "user", "content": "test"}], 10)
-    assert proxy_double.requests == ["auth.openai.com:443", "api.openai.com:443"]
+    assert proxy_double.requests == ["auth.openai.com:443", "chatgpt.com:443"]
     settings.gateway_egress_proxy = ""
     with pytest.raises(DomainError, match="chatgpt_proxy_required"):
         plan_chat.auth_client(settings)

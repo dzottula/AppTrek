@@ -8,10 +8,14 @@ loop step is deterministic.
 import hashlib
 import json
 import pathlib
+import time
 import uuid
+from datetime import timedelta
 
 import httpx
+import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
@@ -1291,7 +1295,57 @@ def test_draft_import_rejects_bad_dependencies_paths_and_hashes(
     assert _count_rows(session_factory, "approval") == 0
 
 
-@pytest.mark.parametrize("mode", ["reply", "disconnect", "quota", "missing", "budget", "revoked", "other", "delegated", "author", "partial", "restart", "staged", "helper"])
+class DeviceAuth:
+    """Scripted auth.openai.com for the device-code login: one synthetic key, queued poll replies."""
+
+    def __init__(self):
+        self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        self.jwks = [{"kid": "test", **jwt.algorithms.RSAAlgorithm.to_jwk(self.key.public_key(), as_dict=True)}]
+        self.polls = ["approve"]
+        self.latency = 0.0
+        self.access = None
+        self.requests = []
+
+    def sent(self, url):
+        return [r for r in self.requests if str(r.url) == url]
+
+    def __call__(self, request):
+        from app.services import chat_oauth
+        self.requests.append(request)
+        url = str(request.url)
+        now = int(time.time())
+        if url == chat_oauth.USERCODE:
+            return httpx.Response(200, json={"device_auth_id": "device-fixture", "user_code": "FIXT-URE1", "interval": "1",
+                                             "expires_at": (utcnow() + timedelta(minutes=15)).isoformat()})
+        if url == chat_oauth.DEVICE_TOKEN:
+            time.sleep(self.latency)
+            if (self.polls.pop(0) if len(self.polls) > 1 else self.polls[0]) != "approve":
+                return httpx.Response(403)
+            return httpx.Response(200, json={"authorization_code": "code-fixture", "code_verifier": "verifier-fixture"})
+        if url == chat_oauth.JWKS:
+            return httpx.Response(200, json={"keys": self.jwks})
+        if url == chat_oauth.TOKEN:
+            self.access = jwt.encode({"sub": "user-fixture", "iss": chat_oauth.ISSUER, "exp": now + 864000,
+                                      "aud": [chat_oauth.RESOURCE],
+                                      chat_oauth.AUTH_CLAIM: {"chatgpt_account_id": "acct-fixture"}},
+                                     self.key, algorithm="RS256", headers={"kid": "test"})
+            refresh = b"grant_type=refresh_token" in request.content
+            return httpx.Response(200, json=dict(token_type="Bearer", access_token=self.access, expires_in=3600,
+                                                 refresh_token="fixture-next" if refresh else "fixture-refresh"))
+        if url == chat_oauth.ISSUER + "/.well-known/openid-configuration":
+            return httpx.Response(200, json={"issuer": chat_oauth.ISSUER,
+                                             "revocation_endpoint": chat_oauth.ISSUER + "/api/accounts/oauth/revoke"})
+        if url == chat_oauth.ISSUER + "/api/accounts/oauth/revoke":
+            return httpx.Response(200)
+        return httpx.Response(500)
+
+
+def _advance(monkeypatch, seconds):
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + seconds)
+
+
+@pytest.mark.parametrize("mode", ["reply", "disconnect", "quota", "missing", "budget", "revoked", "other", "delegated", "author", "partial", "restart", "staged", "refresh"])
 def test_chat_plan(client, csrf_and_owner, session_factory, settings, gateway, monkeypatch, mode):
     from app.models.collab import Message
     from app.models.ai_profile import AIProfile
@@ -1301,7 +1355,6 @@ def test_chat_plan(client, csrf_and_owner, session_factory, settings, gateway, m
     from app.services.auth import utcnow
     from app.services.membership import upsert_membership
     from app.services import chat_session
-    from urllib.parse import parse_qs, urlsplit
 
     csrf, _ = csrf_and_owner
     project = _create_project(client, csrf)
@@ -1317,90 +1370,83 @@ def test_chat_plan(client, csrf_and_owner, session_factory, settings, gateway, m
                           role="member", now=utcnow())
         db.commit()
 
-    settings.chatgpt_local_origin = "http://127.0.0.1:5173"
     path = f"/api/v1/projects/{pid}/chatgpt/"
-    headers = {"X-CSRF-Token": csrf, "Origin": settings.chatgpt_local_origin}
+    headers = {"X-CSRF-Token": csrf}
     setup = {"participant_id": str(actor), "model_id": "test-model", "consent": True}
-    assert client.post(path+"authorize", json=setup, headers=headers).status_code == 403
+    # Without the egress proxy the provider is unreachable: refused before any request.
+    refused = client.post(path+"start", json={"consent": True}, headers=headers)
+    assert refused.status_code == 503 and refused.json()["reason_code"] == "chatgpt_proxy_required"
     settings.gateway_egress_proxy = "http://proxy.test:8080"
     monkeypatch.setattr(chat_session, "_post", lambda packet: client.post(
         chat_session.PATH, content=packet, headers={"Host": "api:8000"}))
     assert client.post(chat_session.PATH, content=b"invalid", headers={"Host": "api:8000"}).status_code == 403
-    assert client.post(path+"authorize", json=setup, headers={**headers, "Origin":"https://else.invalid"}).status_code == 403
     if mode == "missing":
         monkeypatch.setattr(plan_chat, "parser", lambda: chat_oauth.deny("chatgpt_stream_unavailable", 503))
-        assert client.post(path+"authorize", json=setup, headers=headers).status_code == 503
+        assert client.post(path+"start", json={"consent": True}, headers=headers).status_code == 503
         return
 
     monkeypatch.setattr(service, "_resolve_addresses", lambda *_: ["8.8.8.8"])
     original_client = service._http_client
+    provider = DeviceAuth()
     proxies = []
     def routed(target, **kwargs):
         proxies.append(kwargs["proxy_url"])
         assert kwargs["proxy_url"] == settings.gateway_egress_proxy
         if kwargs["transport"] is None:
-            kwargs["transport"] = httpx.MockTransport(lambda r: httpx.Response(500))
+            kwargs["transport"] = httpx.MockTransport(provider if target.host == "auth.openai.com"
+                                                      else lambda r: httpx.Response(500))
         return original_client(target, **kwargs)
     monkeypatch.setattr(service, "_http_client", routed)
-    monkeypatch.setattr(chat_oauth, "exchange", lambda *_: {"access_token": "fixture-only", "expires": 9999999999, "client_id": "test", "sub": "u"})
+    monkeypatch.setattr(plan_chat, "discover", lambda *_: {"test-model":"Test", "other-model":"Other"})
+    exchanges = lambda: len(provider.sent(chat_oauth.TOKEN))
+
+    def sign_in(steps=("pending", "approve")):
+        start = client.post(path+"start", json={"consent": True}, headers=headers)
+        assert start.status_code == 200, start.text
+        assert set(start.json()) == {"operation_id", "user_code", "verification_url", "interval", "expires_in"}
+        operation = start.json()["operation_id"]
+        provider.polls = list(steps)
+        for step in steps:
+            reply = client.post(path+"poll", json={"operation_id": operation}, headers=headers)
+            assert reply.status_code == 200 and reply.json()["state"] == {"pending": "pending", "approve": "authorized"}[step], reply.text
+            assert provider.access is None or provider.access not in reply.text
+            _advance(monkeypatch, 2)
+        return operation
+
     if mode == "delegated":
         from app.models.auth import ApiToken
         with session_factory() as db:
             db.add(ApiToken(participant_id=uuid.UUID(csrf_and_owner[1]), lead_participant_id=actor,
                             project_id=pid, name="existing", token_hash="a"*64))
             db.commit()
-        denied = client.post(path+"authorize", json=setup, headers=headers)
+        operation = sign_in()
+        denied = client.post(path+"select", json={**setup, "operation_id": operation, "revision": None}, headers=headers)
         assert denied.status_code == 409 and "codex_delegation_active" in denied.text
         return
-    if mode == "helper":
+    if mode == "refresh":
         from concurrent.futures import ThreadPoolExecutor
-        settings.chatgpt_server_origin = "https://192.0.2.10"
-        settings.session_cookie_secure = True
-        assert client.post(path+"start", json={"consent":True}, headers=headers).status_code == 403
-        headers["Origin"] = settings.chatgpt_server_origin
-        start = client.post(path+"start", json={"consent": True}, headers=headers)
-        assert start.status_code == 200, start.text
-        cancelled = start.json()
-        assert client.post(path+"cancel", json={"operation_id":cancelled["operation_id"]}, headers=headers).status_code == 200
-        assert client.post("/api/v1/chatgpt/helper", json={"operation_id":cancelled["operation_id"]},
-            headers={"X-AppTrek-Ticket":cancelled["ticket"]}).status_code == 403
-        pair = client.post(path+"start", json={"consent":True}, headers=headers).json()
-        op = pair["operation_id"]
-        endpoint = "/api/v1/chatgpt/helper"
-        local = str(uuid.uuid4())
-        claim = dict(operation_id=op, host_id=local)
-        assert client.post(endpoint, json=claim).status_code == 403
-        first = {"X-AppTrek-Ticket":pair["ticket"]}
-        packet = client.post(endpoint, json=claim, headers=first)
-        assert packet.status_code == 200, packet.text
-        assert client.post(endpoint, json=claim, headers=first).status_code == 403
-        params = parse_qs(urlsplit(packet.json()["url"]).query)
-        assert params["ext_agent_host_id"] == ["urn:uuid:"+local]
-        assert params["redirect_uri"] == ["http://127.0.0.1:18089/chatgpt-callback.html"]
-        second = {"X-AppTrek-Ticket":packet.json()["ticket"]}
-        monkeypatch.setattr(chat_oauth, "verify", lambda *_: dict(access_token="fixture-access",
-            refresh_token="fixture-refresh", expires=9999999999, client_id="test", sub="u"))
-        transfer = dict(operation_id=op, client_id="test", grant={"id_token":"fixture-signed"})
-        result = client.post(endpoint, json=transfer, headers=second)
-        assert result.status_code == 200 and "fixture" not in result.text
-        assert client.post(endpoint, json=transfer, headers=second).status_code == 403
-        poll = client.post(path+"status", json={"operation_id":op}, headers=headers)
-        assert poll.json() == {"ready":True}
-        monkeypatch.setattr(plan_chat, "request_text", lambda *args: "OK")
-        selected = client.post(path+"select", json={**setup,"operation_id":op,"revision":None}, headers=headers)
+        started = client.post(path+"start", json={"consent":True}, headers=headers).json()
+        assert client.post(path+"cancel", json={"operation_id":started["operation_id"]}, headers=headers).json() == {"revocation_pending": False}
+        assert client.post(path+"poll", json={"operation_id":started["operation_id"]}, headers=headers).json()["state"] == "cancelled"
+        operation = sign_in(("pending",))
+        provider.polls, provider.latency = ["approve"], 0.5
+        with ThreadPoolExecutor(2) as pool:
+            replies = list(pool.map(lambda _: client.post(path+"poll", json={"operation_id":operation}, headers=headers), range(2)))
+        assert {reply.status_code for reply in replies} == {200} and {reply.json()["state"] for reply in replies} == {"authorized"}
+        assert exchanges() == 1 and len(provider.sent(chat_oauth.DEVICE_TOKEN)) == 2
+        selected = client.post(path+"select", json={**setup,"operation_id":operation,"revision":None}, headers=headers)
         assert selected.status_code == 200, selected.text
+        assert exchanges() == 1 and not provider.sent(plan_chat.CODEX_RESPONSES)
         with session_factory() as db:
             plan = db.scalar(select(ChatPlan))
-            assert str(plan.host_id) != local and "fixture" not in plan.credentials
             saved = chat_oauth.unseal(settings, plan.credentials)
             key = chat_session.generation(plan)
-            saved["expires"] = 0
-            plan.credentials = chat_oauth.seal(settings, saved)
+            plan.credentials = chat_oauth.seal(settings, {**saved, "expires": 0})
             db.commit()
         calls = []
         def renew(client, old):
             calls.append(old["refresh_token"])
-            return dict(old, refresh_token="fixture-next", access_token="renewed", expires=9999999999)
+            return {**old, "refresh_token": "fixture-next", "access_token": "renewed", "expires": 9999999999}
         monkeypatch.setattr(chat_oauth, "refresh", renew)
         def read(_):
             return chat_session.Sessions(session_factory).persistent(settings, key, "access")
@@ -1412,25 +1458,29 @@ def test_chat_plan(client, csrf_and_owner, session_factory, settings, gateway, m
         assert not client.post(path+"status", headers=headers).json()["connected"]
         return
     if mode == "staged":
-        monkeypatch.setattr(plan_chat, "discover", lambda *_: {"test-model":"Test", "other-model":"Other"})
+        from app.models.diagnostics import PlanLogin
         start = client.post(path+"start", json={"consent": True}, headers=headers)
         assert start.status_code == 200, start.text
         op = start.json()["operation_id"]
-        state = parse_qs(urlsplit(start.json()["url"]).query)["state"][0]
-        cb = {"state": state, "code": "fixture-marker"}
-        finish = client.post(path+"finish", json=cb, headers=headers)
-        assert finish.status_code == 200, finish.text
-        assert client.post(path+"finish", json=cb, headers=headers).status_code == 409
+        provider.polls = ["pending", "approve"]
+        waiting = client.post(path+"poll", json={"operation_id":op}, headers=headers)
+        assert waiting.json()["state"] == "pending" and waiting.json()["user_code"] == start.json()["user_code"]
+        _advance(monkeypatch, 2)
+        finish = client.post(path+"poll", json={"operation_id":op}, headers=headers)
+        assert finish.status_code == 200 and finish.json()["state"] == "authorized", finish.text
+        assert client.post(path+"poll", json={"operation_id":op}, headers=headers).json()["state"] == "authorized"
+        assert exchanges() == 1
         assert client.post(path+"models?operation_id="+op, headers=headers).json()["models"] == ["test-model", "other-model"]
-        from app.models.diagnostics import PlanLogin
         with session_factory() as db:
             staged = db.get(PlanLogin, pid).credentials
-            assert staged and "fixture-only" not in staged
-            assert chat_oauth.unseal(settings, staged)["access_token"] == "fixture-only"
+            assert staged and provider.access not in staged
+            assert chat_oauth.unseal(settings, staged)["access_token"] == provider.access
+        first = provider.access
         selection = {**setup, "revision": None, "operation_id": op}
         assert client.post(path+"select", json={**selection, "model_id": "missing"}, headers=headers).status_code == 409
         selected = client.post(path+"select", json=selection, headers=headers)
         assert selected.status_code == 200, selected.text
+        assert exchanges() == 1 and not provider.sent(plan_chat.CODEX_RESPONSES)
         assert client.post(path+"status", headers=headers).json()["connected"]
         with session_factory() as db:
             assert db.get(PlanLogin, pid).credentials is None
@@ -1442,18 +1492,16 @@ def test_chat_plan(client, csrf_and_owner, session_factory, settings, gateway, m
         assert client.post(path+"status", headers=headers).json()["connected"]
         history = client.get("/api/v1/logs?tab=auth&operation="+op)
         assert history.status_code == 200, history.text
-        assert {item["stage"] for item in history.json()["items"]} == {"start", "finish", "models", "select"}
-        assert "fixture-" not in history.text
+        assert {item["stage"] for item in history.json()["items"]} == {"start", "poll", "models", "select"}
+        assert first not in history.text
         for tab in ("audit", "auth", "models", "system", "events"):
             report = client.post("/api/v1/logs/export", json={"tab":tab}, headers=headers)
             assert report.status_code == 200, report.text
-            assert "fixture-" not in report.text
+            assert first not in report.text
         status = client.post(path+"status", headers=headers).json()
-        again = client.post(path+"start", json={"consent":True}, headers=headers).json()
-        assert "client_id=test" in again["url"]
-        again_state = parse_qs(urlsplit(again["url"]).query)["state"][0]
-        assert client.post(path+"finish", json={"state":again_state,"code":"fake"}, headers=headers).status_code == 200
-        change = {**selection, "operation_id":again["operation_id"], "model_id":"other-model"}
+        again = sign_in()
+        assert exchanges() == 2 and provider.access != first
+        change = {**selection, "operation_id":again, "model_id":"other-model"}
         assert client.post(path+"select", json=change, headers=headers).status_code == 409
         change["revision"] = status["revision"]
         assert client.post(path+"select", json=change, headers=headers).status_code == 200
@@ -1466,21 +1514,18 @@ def test_chat_plan(client, csrf_and_owner, session_factory, settings, gateway, m
         with session_factory() as db:
             disconnected = db.scalar(select(ChatPlan).where(ChatPlan.project_id == pid))
             assert disconnected.consent_at is None
-            assert chat_oauth.unseal(settings, disconnected.credentials) == {"client_id": "test", "sub": "u"}
+            assert chat_oauth.unseal(settings, disconnected.credentials) == {"client_id": chat_oauth.CLIENT_ID, "sub": "user-fixture", "account_id": "acct-fixture"}
         return
-    start = client.post(path+"authorize", json=setup, headers=headers)
-    assert start.status_code == 200, start.text
-    state = parse_qs(urlsplit(start.json()["url"]).query)["state"][0]
-    callback = {"state": state, "code": "fake"}
-    assert client.post(path+"callback", json={**callback, "state": "x"*32}, headers=headers).status_code == 409
-    response = client.post(path+"callback", json=callback, headers=headers)
-    assert response.json() == {"connected": True}, response.text
-    assert client.post(path+"callback", json=callback, headers=headers).status_code == 409
+    operation = sign_in()
+    selection = {**setup, "revision": None, "operation_id": operation}
+    selected = client.post(path+"select", json=selection, headers=headers)
+    assert selected.status_code == 200, selected.text
+    assert client.post(path+"select", json=selection, headers=headers).status_code == 409
     with session_factory() as db:
         plan = db.scalar(select(ChatPlan))
-        assert "fixture-only" not in plan.credentials
-        assert chat_oauth.unseal(settings, plan.credentials)["access_token"] == "fixture-only"
-        assert not plan.pending
+        saved = chat_oauth.unseal(settings, plan.credentials)
+        assert provider.access not in plan.credentials
+        assert saved["access_token"] == provider.access and saved["refresh_token"] == "fixture-refresh"
         if mode == "reply":
             denied = client.patch(f"/api/v1/colleagues/{plan.colleague_id}",
                                   json={"kind":"external"}, headers=headers)
@@ -1490,8 +1535,9 @@ def test_chat_plan(client, csrf_and_owner, session_factory, settings, gateway, m
     calls = []
     def handler(request):
         calls.append(request)
-        assert request.headers["authorization"] == "Bearer fixture-only"
-        assert str(request.url) == chat_oauth.RESOURCE + "/responses"
+        assert request.headers["authorization"] == "Bearer " + saved["access_token"]
+        assert request.headers["chatgpt-account-id"] == "acct-fixture"
+        assert str(request.url) == plan_chat.CODEX_RESPONSES
         payload = json.loads(request.content)
         assert payload["stream"] and not payload["store"] and "tools" not in payload
         assert "@codex привет" in payload["input"][0]["content"]
@@ -1545,12 +1591,13 @@ def test_chat_plan(client, csrf_and_owner, session_factory, settings, gateway, m
     run = _only_run(client, discussion["id"])
     assert run["status"] == ("completed" if mode in ("reply", "restart") else "blocked"), run["error_code"]
     assert len(calls) == int(mode not in ("disconnect", "budget"))
-    assert len(proxies) == 1 + len(calls)
+    # login (3 clients) + remote revocation where it happens + one client per model call
+    assert len(proxies) == 3 + int(mode in ("disconnect", "revoked")) + len(calls)
     history = client.get("/api/v1/logs?operation="+run["id"])
     assert history.status_code == 200, history.text
     rows = history.json()["items"]
     assert any(item["source"] == "turn" for item in rows)
-    assert "fixture-only" not in history.text and "later-message" not in history.text
+    assert saved["access_token"] not in history.text and "later-message" not in history.text
     if calls:
         assert any(item["stage"] == "provider_result" for item in rows)
         assert any(item["source"] == "model" for item in rows)

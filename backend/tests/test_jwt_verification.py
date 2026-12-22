@@ -1,4 +1,4 @@
-"""Negative checks for ID-token verification in the personal OAuth flow.
+"""Negative checks for ID-token verification in the device-code flow.
 
 Covers the verification properties that must hold after a PyJWT upgrade:
 valid signature required, only the pinned algorithm accepted, issuer and
@@ -7,16 +7,16 @@ token endpoints are mocked.
 """
 
 import time
-from types import SimpleNamespace
 
 import httpx
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from app.config import Settings
 from app.core.errors import DomainError
 from app.services import chat_oauth as oauth
+
+APPROVAL = {"authorization_code": "code", "code_verifier": "verifier"}
 
 
 def _rsa_pair():
@@ -27,23 +27,17 @@ def _rsa_pair():
 
 @pytest.mark.parametrize(
     "variant",
-    ["wrong_signature", "algorithm_confusion", "wrong_issuer", "wrong_audience", "expired"],
+    ["valid", "wrong_signature", "algorithm_confusion", "wrong_issuer", "wrong_audience", "wrong_subject", "expired"],
 )
 def test_exchange_rejects_invalid_id_token(variant: str) -> None:
-    settings = Settings(
-        database_url="postgresql://localhost/test",
-        app_secret_key="test-key",
-        gateway_egress_proxy="http://192.0.2.10:8080",
-        chatgpt_local_origin="http://127.0.0.1:5173",
-    )
-    plan = SimpleNamespace(host_id="test", credentials=None)
-    oauth.begin(settings, plan, "session", "boot")
-    attempt = oauth.unseal(settings, plan.pending)
-
     key, public = _rsa_pair()
     other_key, _ = _rsa_pair()
+    access = jwt.encode(
+        {**dict(sub="user", iss=oauth.ISSUER, exp=int(time.time()) + 600, aud=[oauth.RESOURCE]),
+         oauth.AUTH_CLAIM: {"chatgpt_account_id": "account"}},
+        key, algorithm="RS256", headers={"kid": "id"})
     claims = dict(sub="user", iss=oauth.ISSUER, exp=int(time.time()) + 600,
-                  aud="client", nonce=attempt["nonce"])
+                  aud=oauth.CLIENT_ID)
     sign_key: object = key
     algorithm = "RS256"
     if variant == "wrong_signature":
@@ -54,17 +48,24 @@ def test_exchange_rejects_invalid_id_token(variant: str) -> None:
         claims["iss"] = "https://issuer.invalid"
     elif variant == "wrong_audience":
         claims["aud"] = "other-client"
+    elif variant == "wrong_subject":
+        claims["sub"] = "another-user"
     elif variant == "expired":
-        claims["exp"] = int(time.time()) - 30
+        claims["exp"] = int(time.time()) - 3600
 
     def mock(request: httpx.Request) -> httpx.Response:
         if request.method == "GET":
             return httpx.Response(200, json={"keys": [{**public, "kid": "id"}]})
         token = jwt.encode(claims, sign_key, algorithm=algorithm, headers={"kid": "id"})
         return httpx.Response(200, json=dict(
-            token_type="Bearer", access_token="synthetic", refresh_token="synthetic-refresh",
-            expires_in=600, id_token=token, scope=oauth.SCOPE))
+            token_type="Bearer", access_token=access, refresh_token="synthetic-refresh",
+            expires_in=600, id_token=token))
 
     with httpx.Client(transport=httpx.MockTransport(mock)) as client:
-        with pytest.raises(DomainError):
-            oauth.exchange(client, attempt, "code", "client")
+        if variant == "valid":
+            saved = oauth.device_exchange(client, APPROVAL)
+            assert saved["sub"] == "user" and saved["id_token"] == jwt.encode(
+                claims, key, algorithm="RS256", headers={"kid": "id"})
+        else:
+            with pytest.raises(DomainError):
+                oauth.device_exchange(client, APPROVAL)
