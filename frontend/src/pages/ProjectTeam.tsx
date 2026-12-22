@@ -9,6 +9,7 @@ import {
 import { useParams } from 'react-router-dom';
 import { describeApiError } from '../api/errors';
 import type {
+  Colleague,
   Invitation,
   Participant,
   Project,
@@ -32,7 +33,10 @@ import {
   SearchInput,
   Tabs,
 } from '../shared/ui';
-import { portraitForParticipant } from '../shared/ui/portraits';
+import {
+  buildColleagueIndex,
+  portraitForParticipant,
+} from '../shared/ui/portraits';
 
 const PROJECT_ROLE_LABEL: Record<string, TranslationKey> = {
   owner: 'team.roleOwner',
@@ -66,6 +70,9 @@ export function ProjectTeam() {
   const [members, setMembers] = useState<ProjectMember[] | null>(null);
   const [membersError, setMembersError] = useState<string | null>(null);
   const [participants, setParticipants] = useState<Participant[] | null>(null);
+  // Коллеги нужны только как контекст портретов участников; их отказ не
+  // ломает страницу (инвариант «один коллега — один портрет», UX-01.1).
+  const [colleagues, setColleagues] = useState<Colleague[]>([]);
   // Защита от гонок при смене проекта (CR-03).
   const { enter, isLive, scopeMatches } = useScopeGuard();
   const scope = `project:${id ?? ''}`;
@@ -135,13 +142,16 @@ export function ProjectTeam() {
   }, [client, id, t, enter, isLive, scope]);
 
   const loadParticipants = useCallback(async () => {
-    try {
-      const list = await client.listParticipants();
-      setParticipants(list);
-    } catch {
-      // The catalogue may be denied by rights; names fall back to short IDs.
-      setParticipants(null);
-    }
+    // Каталог участников может быть закрыт правами (имена падают до коротких
+    // ID); ошибка загрузки коллег оставляет пустой список — резервный хэш.
+    const [participantsRes, colleaguesRes] = await Promise.allSettled([
+      client.listParticipants(),
+      client.listColleagues(),
+    ]);
+    setParticipants(
+      participantsRes.status === 'fulfilled' ? participantsRes.value : null,
+    );
+    setColleagues(colleaguesRes.status === 'fulfilled' ? colleaguesRes.value : []);
   }, [client]);
 
   useEffect(() => {
@@ -174,6 +184,17 @@ export function ProjectTeam() {
         participants?.find((entry) => entry.id === member.participant_id) ?? null,
     }));
   }, [members, participants]);
+
+  // Индекс строится один раз, а не на каждый рендер строки списка.
+  const colleagueIndex = useMemo(() => buildColleagueIndex(colleagues), [colleagues]);
+
+  const portraitOf = useCallback(
+    (participant: Participant | null) =>
+      participant
+        ? portraitForParticipant(participant, colleagueIndex)
+        : undefined,
+    [colleagueIndex],
+  );
 
   const nameOf = useCallback(
     (row: TeamRow) => row.participant?.display_name ?? shortId(row.member.participant_id),
@@ -415,14 +436,7 @@ export function ProjectTeam() {
           {visibleRows.map((row) => (
             <li className="project-card" key={row.member.participant_id}>
               <div className="project-card-head">
-                <Avatar
-                  name={nameOf(row)}
-                  portrait={
-                    row.participant
-                      ? portraitForParticipant(row.participant)
-                      : undefined
-                  }
-                />
+                <Avatar name={nameOf(row)} portrait={portraitOf(row.participant)} />
                 <h3>{nameOf(row)}</h3>
               </div>
               <p className="muted project-description">{handleOf(row)}</p>
@@ -476,11 +490,7 @@ export function ProjectTeam() {
                   <Avatar
                     name={nameOf(row)}
                     size={30}
-                    portrait={
-                      row.participant
-                        ? portraitForParticipant(row.participant)
-                        : undefined
-                    }
+                    portrait={portraitOf(row.participant)}
                   />
                   {nameOf(row)}
                 </span>

@@ -87,12 +87,60 @@ export function portraitForColleague(colleague: ColleaguePortraitSource): string
   return COLLEAGUE_PORTRAITS[portraitIndexForKey(colleague.participant_id || colleague.id)];
 }
 
-export function portraitForParticipant(participant: {
-  id: string;
-  kind: string;
-}): string | undefined {
+/**
+ * Чистый поиск коллеги по идентификатору участника: только по
+ * `participant_id === id`, никогда по имени, display_name или handle.
+ */
+export function colleagueByParticipantId(
+  colleagues: readonly ColleaguePortraitSource[],
+  participantId: string,
+): ColleaguePortraitSource | undefined {
+  return colleagues.find(
+    (colleague) => colleague.participant_id === participantId,
+  );
+}
+
+/**
+ * Индекс «participant_id → коллега» для страниц: строится один раз в useMemo,
+ * чтобы поиск портрета в строке списка не пересобирал Map на каждый рендер.
+ */
+export function buildColleagueIndex(
+  colleagues: readonly ColleaguePortraitSource[],
+): Map<string, ColleaguePortraitSource> {
+  const index = new Map<string, ColleaguePortraitSource>();
+  colleagues.forEach((colleague) => {
+    if (colleague.participant_id !== null && colleague.participant_id !== undefined) {
+      index.set(colleague.participant_id, colleague);
+    }
+  });
+  return index;
+}
+
+export type ColleaguePortraitContext =
+  | readonly ColleaguePortraitSource[]
+  | ReadonlyMap<string, ColleaguePortraitSource>;
+
+/**
+ * Инвариант «один коллега — один портрет»: ИИ-участник получает портрет
+ * своего коллеги (Даша — `dasha.webp`, внешний коллега — свой `portrait_path`),
+ * а без контекста коллег или для сирот — прежний детерминированный хэш.
+ * Люди всегда без портрета — монограмма.
+ */
+export function portraitForParticipant(
+  participant: { id: string; kind: string },
+  colleagues?: ColleaguePortraitContext,
+): string | undefined {
   if (participant.kind === 'human') {
     return undefined;
+  }
+  if (colleagues) {
+    const colleague =
+      'get' in colleagues
+        ? colleagues.get(participant.id)
+        : colleagueByParticipantId(colleagues, participant.id);
+    if (colleague) {
+      return portraitForColleague(colleague);
+    }
   }
   return COLLEAGUE_PORTRAITS[portraitIndexForKey(participant.id)];
 }

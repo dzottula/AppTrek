@@ -3,6 +3,7 @@ import { useParams } from 'react-router-dom';
 import { describeApiError } from '../api/errors';
 import {
   TASK_STATES,
+  type Colleague,
   type ModelBudget,
   type ModelRun,
   type Participant,
@@ -27,7 +28,10 @@ import {
   Panel,
   Tabs,
 } from '../shared/ui';
-import { portraitForParticipant } from '../shared/ui/portraits';
+import {
+  buildColleagueIndex,
+  portraitForParticipant,
+} from '../shared/ui/portraits';
 
 const TABS: TranslationKey[] = [
   'ps.tabOverview',
@@ -107,6 +111,8 @@ export function ProjectStatistics() {
 
   const [members, setMembers] = useState<ProjectMember[] | null>(null);
   const [participants, setParticipants] = useState<Participant[] | null>(null);
+  // Коллеги — только контекст портретов; отказ не ломает страницу (UX-01.1).
+  const [colleagues, setColleagues] = useState<Colleague[]>([]);
 
   // Защита от гонок при смене проекта (CR-03).
   const { enter, isLive } = useScopeGuard();
@@ -128,6 +134,7 @@ export function ProjectStatistics() {
     setRunsTruncated(false);
     setMembers(null);
     setParticipants(null);
+    setColleagues([]);
   }, [id]);
 
   const load = useCallback(async () => {
@@ -202,18 +209,19 @@ export function ProjectStatistics() {
       setMembers(null);
     }
 
-    try {
-      const loadedParticipants = await client.listParticipants();
-      if (!isLive(scope, attempt)) {
-        return;
-      }
-      setParticipants(loadedParticipants);
-    } catch {
-      if (!isLive(scope, attempt)) {
-        return;
-      }
-      setParticipants(null);
+    // Каталог участников может быть закрыт правами; коллеги — только контекст
+    // портретов, их отказ не ломает страницу (резервный хэш).
+    const [participantsRes, colleaguesRes] = await Promise.allSettled([
+      client.listParticipants(),
+      client.listColleagues(),
+    ]);
+    if (!isLive(scope, attempt)) {
+      return;
     }
+    setParticipants(
+      participantsRes.status === 'fulfilled' ? participantsRes.value : null,
+    );
+    setColleagues(colleaguesRes.status === 'fulfilled' ? colleaguesRes.value : []);
     if (isLive(scope, attempt)) {
       setLoading(false);
     }
@@ -285,6 +293,9 @@ export function ProjectStatistics() {
       })),
     [members, participants],
   );
+
+  // Индекс строится один раз, а не на каждый рендер строки списка.
+  const colleagueIndex = useMemo(() => buildColleagueIndex(colleagues), [colleagues]);
 
   const nameOf = useCallback(
     (participantId: string | null) => {
@@ -434,7 +445,7 @@ export function ProjectStatistics() {
                           size={30}
                           portrait={
                             row.participant
-                              ? portraitForParticipant(row.participant)
+                              ? portraitForParticipant(row.participant, colleagueIndex)
                               : undefined
                           }
                         />
