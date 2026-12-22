@@ -1297,7 +1297,8 @@ def complete(
                               proxy_url=proxy_url) as client:
                 mark("dispatch", outcome="running")
                 content = plan_chat.request_text(client, token, config.model_id, messages,
-                                                 max_chars=min(20000, max_tokens * 4), metrics=metrics)
+                                                 max_chars=min(20000, max_tokens * 4), metrics=metrics,
+                                                 session_id=plan_chat.plan_session_id(plan))
             actual_model_id = metrics.get("model", "unknown")
             prompt_tokens = metrics.get("input_tokens")
             completion_tokens = metrics.get("output_tokens")

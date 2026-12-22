@@ -128,7 +128,7 @@ def _response_lines(response):
         return lines
     if media:
         deny("chatgpt_malformed")
-    # SIWC can omit Content-Type. Only admit an SSE prefix. The regular
+    # A stream can omit Content-Type. Only admit an SSE prefix. The regular
     # parser still requires a matching, complete response before returning.
     for line in itertools.islice(lines, 16):
         if len(line) > 1_000_000:
@@ -142,15 +142,30 @@ def _response_lines(response):
     deny("chatgpt_malformed")
 
 
-def request_text(client, token, model_id, messages, max_chars, *, metrics=None):
+CODEX = oauth.CHATGPT + "/backend-api/codex"
+CODEX_RESPONSES = CODEX + "/responses"
+CODEX_MODELS = CODEX + "/models"
+CODEX_CLIENT_VERSION = "0.155.0"
+
+
+def plan_session_id(plan):
+    """Stable ``session_id`` header of a plan."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, "apptrek/codex/" + str(plan.provider_id)))
+
+
+def request_text(client, token, model_id, messages, max_chars, *, metrics=None, session_id=None):
     stream = parser()
     if [m["role"] for m in messages] != ["system", "user"]:
         deny("chatgpt_input")
     payload = {"model": model_id, "store": False, "stream": True,
                "instructions": messages[0]["content"],
                "input": [{"role": "user", "content": messages[1]["content"]}]}
-    with client.stream("POST", oauth.RESOURCE + "/responses", json=payload,
-                       headers={"Authorization": "Bearer " + token, "Accept": "text/event-stream"}) as response:
+    headers = oauth.codex_headers(token)
+    headers["Accept"] = "text/event-stream"
+    headers["originator"] = "apptrek"
+    headers["session_id"] = session_id or str(uuid.uuid5(uuid.NAMESPACE_URL,
+        "apptrek/account/" + headers["ChatGPT-Account-ID"]))
+    with client.stream("POST", CODEX_RESPONSES, json=payload, headers=headers) as response:
         if metrics is not None:
             metrics["http"] = response.status_code
         if response.status_code != 200:
@@ -176,11 +191,14 @@ def request_text(client, token, model_id, messages, max_chars, *, metrics=None):
 
 def discover(settings, access):
     from app.services import gateway
-    target = gateway.resolve_egress(oauth.RESOURCE, settings)
+    target = gateway.resolve_egress(oauth.CHATGPT, settings)
+    headers = oauth.codex_headers(access)
+    headers["Accept"] = "application/json"
+    headers["originator"] = "apptrek"
     with gateway._http_client(target, timeout=12, transport=None,
                               proxy_url=proxy(settings)) as client:
-        response = client.get(oauth.RESOURCE + "/models",
-                              headers={"Authorization": "Bearer " + access})
+        response = client.get(CODEX_MODELS, params={"client_version": CODEX_CLIENT_VERSION},
+                              headers=headers)
     if response.status_code != 200:
         deny(f"http_{response.status_code}")
     try:

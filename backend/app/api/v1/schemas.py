@@ -407,14 +407,6 @@ class PlanSetup(BaseModel):
     consent: Literal[True]
 
 
-class PlanCallback(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    state: str = Field(min_length=16, max_length=256, pattern=r"^[a-zA-Z0-9_-]+$")
-    code: str | None = Field(default=None, max_length=4096, repr=False)
-    client_id: str | None = Field(default=None, max_length=256)
-    error: str | None = Field(default=None, max_length=128)
-
-
 class ModelProviderCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
