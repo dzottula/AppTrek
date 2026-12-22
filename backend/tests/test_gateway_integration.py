@@ -1174,6 +1174,15 @@ def test_provider_lifecycle_preserves_runs_and_identity(client, fake):
     assert client.post(url+"/test", json={"model_id": MODEL}, headers=headers).json()["ok"]
     assert fake.headers[-1]["authorization"] == "Bearer fixture-next"
     assert client.patch(url, json={"is_enabled": False}, headers=headers).status_code == 200
+    requests = len(fake.headers)
+    for endpoint, payload in (
+        (url + "/test", {"model_id": MODEL}),
+        ("/api/v1/model-providers/test", {"provider_id": provider["id"], "base_url": FAKE_BASE_URL}),
+    ):
+        rejected = client.post(endpoint, headers=headers, json=payload)
+        assert rejected.status_code == 409
+        assert rejected.json()["reason_code"] == "provider_disabled"
+    assert len(fake.headers) == requests
     count = len(fake.calls)
     blocked = _complete(client, csrf, actor["id"])
     assert blocked.status_code == 503

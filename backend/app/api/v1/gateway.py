@@ -474,6 +474,16 @@ def delete_model_provider(
     return {"status": "ok"}
 
 
+def _require_testable(provider: ModelProvider) -> None:
+    _ordinary(provider)
+    if not provider.is_enabled:
+        raise DomainError(
+            status_code=409,
+            reason_code="provider_disabled",
+            message="provider is disabled",
+        )
+
+
 @router.post("/model-providers/{provider_id}/test")
 def test_model_provider(
     provider_id: uuid.UUID,
@@ -486,7 +496,7 @@ def test_model_provider(
     _require_admin(db, principal)
     settings: Settings = get_settings(request)
     provider = _provider_or_404(db, provider_id)
-    _ordinary(provider)
+    _require_testable(provider)
 
     request.state.diagnostic = ("models", "provider_test", principal.participant_id, None)
     request.state.provider = request.path_params.get("provider_id") or getattr(body, "provider_id", None)
@@ -538,14 +548,7 @@ def refresh_model_provider_models(
     _require_admin(db, principal)
     settings: Settings = get_settings(request)
     provider = _provider_or_404(db, provider_id)
-    _ordinary(provider)
-    if not provider.is_enabled:
-        raise DomainError(
-            status_code=409,
-            reason_code="provider_disabled",
-            message="provider is disabled",
-        )
-
+    _require_testable(provider)
     limiter = _test_limiter(request, settings)
     if not limiter.allow(f"{principal.participant_id}:{provider.id}"):
         raise DomainError(
@@ -597,7 +600,7 @@ def test_model_provider_draft(
     stored: ModelProvider | None = None
     if body.provider_id is not None:
         stored = _provider_or_404(db, body.provider_id)
-        _ordinary(stored)
+        _require_testable(stored)
 
     request.state.diagnostic = ("models", "provider_test", principal.participant_id, None)
     request.state.provider = request.path_params.get("provider_id") or getattr(body, "provider_id", None)
