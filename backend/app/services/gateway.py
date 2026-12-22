@@ -533,6 +533,9 @@ def _reserve_budgets(
             row = budget_db.execute(
                 select(ModelBudget)
                 .where(ModelBudget.id == budget.id)
+                # The discovery query populated the identity map before the lock.
+                # Another transaction may have reserved the balance meanwhile.
+                .execution_options(populate_existing=True)
                 .with_for_update()
             ).scalar_one()
             if row.currency != currency:

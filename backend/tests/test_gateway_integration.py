@@ -1156,3 +1156,33 @@ def test_discovery_errors_are_safe(client, kind):
         assert result.status_code == 200
         assert result.json()["error_code"] == f"http_{status}"
         assert "fixture-secret" not in result.text
+
+
+def test_provider_lifecycle_preserves_runs_and_identity(client, fake):
+    csrf, _ = _bootstrap(client)
+    headers = {"X-CSRF-Token": csrf}
+    provider = _create_provider(client, csrf, api_key="fixture-old")
+    url = "/api/v1/model-providers/" + provider["id"]
+    config = _create_config(client, csrf, provider["id"])
+    actor = _create_colleague(client, csrf, config["id"])
+    original = _complete(client, csrf, actor["id"]).json()["run"]
+    assert fake.headers[-1]["authorization"] == "Bearer fixture-old"
+    changed = client.patch(url, headers=headers, json={"name": "Renamed", "api_key": "fixture-next"})
+    assert changed.status_code == 200 and "fixture-" not in changed.text
+    assert changed.json()["provider"]["name"] == "Renamed"
+    assert client.post(url+"/refresh-models", headers=headers).json()["ok"]
+    assert client.post(url+"/test", json={"model_id": MODEL}, headers=headers).json()["ok"]
+    assert fake.headers[-1]["authorization"] == "Bearer fixture-next"
+    assert client.patch(url, json={"is_enabled": False}, headers=headers).status_code == 200
+    count = len(fake.calls)
+    blocked = _complete(client, csrf, actor["id"])
+    assert blocked.status_code == 503
+    assert blocked.json()["reason_code"] == "model_unavailable"
+    assert len(fake.calls) == count
+    assert client.delete(url, headers=headers).status_code == 409
+    assert client.get("/api/v1/model-runs/"+original["id"]).json()["run"] == original
+    assert client.patch(url, json={"is_enabled": True}, headers=headers).status_code == 200
+    resumed = _complete(client, csrf, actor["id"]).json()["run"]
+    assert resumed["status"] == "ok"
+    assert resumed["actual_model_id"] == original["actual_model_id"]
+    assert resumed["config_revision_id"] == original["config_revision_id"]
