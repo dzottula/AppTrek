@@ -345,7 +345,7 @@ def accept_invitation(
     _check_inviter_rank(db, invitation)
 
     hasher = request.app.state.password_hasher
-    account = find_account_by_email(db, email)
+    account = find_account_by_email(db, email, lock=True)
     if account is not None:
         if not hasher.verify(account.password_hash, body.password):
             raise HTTPException(

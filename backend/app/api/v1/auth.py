@@ -1,8 +1,10 @@
 """Authentication endpoints: bootstrap, login/logout, sessions and TOTP."""
 
+import uuid
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
@@ -11,9 +13,11 @@ from app.api.deps import (
     get_db,
     get_principal,
     require_csrf,
+    require_session,
 )
 from app.api.v1.schemas import (
     BootstrapRequest,
+    PasswordChangeRequest,
     LoginRequest,
     LoginTotpRequest,
     TotpDisableRequest,
@@ -21,7 +25,7 @@ from app.api.v1.schemas import (
 )
 from app.config import Settings
 from app.core.logging import request_id_var
-from app.models.auth import TotpBackupCode
+from app.models.auth import AuthSession, LoginChallenge, TotpBackupCode
 from app.models.human_account import HumanAccount
 from app.models.membership import Membership
 from app.models.participant import Participant
@@ -235,7 +239,7 @@ def login(
         )
 
     hasher = request.app.state.password_hasher
-    account = find_account_by_email(db, email)
+    account = find_account_by_email(db, email, lock=True)
 
     participant = (
         db.get(Participant, account.participant_id)
@@ -444,6 +448,7 @@ def me(
     return {
         "participant": _participant_dict(principal.participant),
         "auth": principal.auth_kind,
+        "session_id": str(principal.session.id) if principal.session else None,
         "csrf_token": csrf_token,
         "totp_enabled": bool(account and account.totp_enabled),
         "memberships": [
@@ -464,9 +469,7 @@ def totp_enable(
     db: Session = Depends(get_db),
 ) -> dict:
     settings: Settings = request.app.state.settings
-    account = db.get(HumanAccount, principal.participant_id)
-    if account is None:
-        raise HTTPException(status_code=400, detail="only human accounts can use TOTP")
+    account = _lock_account(db, principal)
     if account.totp_enabled:
         raise HTTPException(status_code=409, detail="TOTP already enabled")
 
@@ -513,9 +516,7 @@ def totp_verify(
     db: Session = Depends(get_db),
 ) -> dict:
     settings: Settings = request.app.state.settings
-    account = db.get(HumanAccount, principal.participant_id)
-    if account is None:
-        raise HTTPException(status_code=400, detail="only human accounts can use TOTP")
+    account = _lock_account(db, principal)
     if not account.totp_secret:
         raise HTTPException(status_code=400, detail="TOTP enrollment not started")
     secret = decrypt_secret_any(settings, account.totp_secret)
@@ -550,9 +551,7 @@ def totp_disable(
     principal: Principal = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> dict:
-    account = db.get(HumanAccount, principal.participant_id)
-    if account is None:
-        raise HTTPException(status_code=400, detail="only human accounts can use TOTP")
+    account = _lock_account(db, principal)
     hasher = request.app.state.password_hasher
     if not hasher.verify(account.password_hash, body.password):
         _audit(
@@ -582,3 +581,88 @@ def totp_disable(
     )
     db.commit()
     return {"totp_enabled": False}
+
+
+def _active_sessions(principal, now):
+    return (
+        AuthSession.participant_id == principal.participant_id,
+        AuthSession.revoked_at.is_(None),
+        AuthSession.expires_at > now,
+    )
+
+
+@router.get("/auth/sessions")
+def own_sessions(principal: Principal = Depends(require_session), db: Session = Depends(get_db)):
+    rows = db.scalars(select(AuthSession).where(
+        *_active_sessions(principal, utcnow())
+    ).order_by(AuthSession.last_seen_at.desc()))
+    return {"sessions": [
+        {"id": row.id, "current": row.id == principal.session.id,
+         "created_at": row.created_at, "last_seen_at": row.last_seen_at,
+         "expires_at": row.expires_at}
+        for row in rows
+    ]}
+
+
+def _lock_account(db, principal):
+    require_session(principal)
+    account = db.get(HumanAccount, principal.participant_id, with_for_update=True)
+    active = db.scalar(select(AuthSession.id).where(
+        *_active_sessions(principal, utcnow()), AuthSession.id == principal.session.id
+    ).with_for_update())
+    if not account or active is None:
+        raise HTTPException(401, "authentication required")
+    return account
+
+
+@router.delete("/auth/sessions/{session_id}")
+def revoke_other_session(session_id: uuid.UUID, request: Request,
+                         principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
+    _lock_account(db, principal)
+    if session_id == principal.session.id:
+        raise HTTPException(409, "use logout")
+    now = utcnow()
+    changed = db.execute(update(AuthSession).where(
+        *_active_sessions(principal, now), AuthSession.id == session_id
+    ).values(revoked_at=now).execution_options(synchronize_session=False))
+    _audit(db, request, action="auth.session.revoke", actor_participant_id=principal.participant_id,
+           result="allow" if changed.rowcount else "deny")
+    db.commit()
+    if not changed.rowcount:
+        raise HTTPException(404, "session not found")
+    return {"status": "ok"}
+
+
+@router.post("/auth/password")
+def change_password(body: PasswordChangeRequest, request: Request,
+                    principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
+    account = _lock_account(db, principal)
+    settings = request.app.state.settings
+    hasher = request.app.state.password_hasher
+    ip = client_ip(request)
+    failures = recent_failure_count(db, email=account.email, ip=ip,
+                                    window_seconds=settings.login_rate_limit_window_seconds)
+    limited = failures >= settings.login_rate_limit_max
+    if limited or not hasher.verify(account.password_hash, body.current_password):
+        if not limited:
+            record_login_attempt(db, email=account.email, ip=ip, success=False)
+        _audit(db, request, action="auth.password.change", result="deny",
+               actor_participant_id=principal.participant_id,
+               reason="rate_limited" if limited else "invalid_credentials")
+        db.commit()
+        raise HTTPException(429 if limited else 400, "password change denied")
+    if body.current_password == body.new_password:
+        raise HTTPException(422, "choose a different password")
+    account.password_hash = hasher.hash(body.new_password)
+    now = utcnow()
+    db.execute(update(AuthSession).where(
+        *_active_sessions(principal, now), AuthSession.id != principal.session.id
+    ).values(revoked_at=now).execution_options(synchronize_session=False))
+    db.execute(update(LoginChallenge).where(
+        LoginChallenge.participant_id == principal.participant_id,
+        LoginChallenge.consumed_at.is_(None)
+    ).values(consumed_at=now))
+    _audit(db, request, action="auth.password.change", result="allow",
+           actor_participant_id=principal.participant_id)
+    db.commit()
+    return {"status": "ok"}

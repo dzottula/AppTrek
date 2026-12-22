@@ -9,3 +9,16 @@ Use POST /api/v1/auth/login and the returned CSRF token in X-CSRF-Token for cook
 - Optional draft CLI: prepare a trusted JSON manifest such as [["guide","guide.md",[]],["notes","notes.md",["guide"]]]. Set APPTREK_URL, APPTREK_PROJECT_ID and a scoped APPTREK_TOKEN via protected environment variables. Run python scripts/import_draft_tz.py --manifest manifest.json --source-root /docs --local-docs docs with matching inputs. Keep private manifests outside the checkout.
 - External execution: inspect assignments under /api/v1/harness/assignments. Claim, preflight, renew and submit against the pinned revision. Keep a stable idempotency key for retries of the same request. Re-read state on conflict and stop on revocation. A merge claim still needs reconciliation. See scripts/harness_example.py and scripts/executor_preflight.py.
 - SSE is a notification channel. After reconnect, refresh authoritative state through REST. Never publish /internal/ through the reverse proxy.
+
+## Personal security
+
+A signed-in human can call GET /api/v1/auth/sessions to list their active sessions
+(id, current, created_at, last_seen_at, expires_at). The id is a reference, never
+a cookie or bearer credential. GET /api/v1/auth/me also returns session_id for
+cookie sessions. DELETE /api/v1/auth/sessions/{session_id} ends another session
+of the same user. Use the existing logout route for the current one.
+
+POST /api/v1/auth/password takes current_password and new_password. On success
+other sessions and pending login challenges are invalidated. TOTP remains enabled
+if configured. Both mutations require the current session and CSRF header.
+Never log request bodies or authentication material.

@@ -495,6 +495,11 @@ def test_scoped_tokens_bearer_revocation_and_membership_loss(
         == 200
     )
 
+    assert client.get("/api/v1/auth/sessions", headers=bearer).status_code == 403
+    assert client.post("/api/v1/auth/totp/enable", headers=bearer).status_code == 403
+    assert client.post("/api/v1/auth/password", headers=bearer, json={
+        "current_password": OWNER_PASSWORD, "new_password": "fixture-only"
+    }).status_code == 403
     # Revocation immediately removes access.
     revoke = client.delete(
         f"/api/v1/tokens/{token_id}", headers={"X-CSRF-Token": csrf}
@@ -800,3 +805,80 @@ def test_login_does_not_reveal_account_existence(client: TestClient):
     missing = statistics.median(_timings("nobody@example.com"))
     assert existing > 0 and missing > 0
     assert max(existing, missing) / min(existing, missing) < 8
+
+
+def test_session_ttl_boundary_does_not_slide(client, settings, engine, monkeypatch):
+    from datetime import timedelta
+    from app.api import deps
+
+    _bootstrap(client)
+    login = _login(client)
+    assert login.status_code == 200
+    with engine.connect() as connection:
+        created, expires = connection.execute(
+            text("SELECT created_at, expires_at FROM session ORDER BY created_at DESC LIMIT 1")
+        ).one()
+    assert expires - created == timedelta(hours=settings.session_ttl_hours)
+    monkeypatch.setattr(deps, "utcnow", lambda: expires - timedelta(microseconds=1))
+    assert client.get("/api/v1/auth/me").status_code == 200
+    monkeypatch.setattr(deps, "utcnow", lambda: expires)
+    assert client.get("/api/v1/auth/me").status_code == 401
+    assert client.post("/api/v1/auth/logout", headers={
+        "X-CSRF-Token": login.json()["csrf_token"]
+    }).status_code == 401
+
+
+def test_self_service_password_and_session_isolation(client):
+    _bootstrap(client)
+    root = "/api/v1/auth/"
+    owner = {"X-CSRF-Token": _csrf(client)}
+    owner_id = client.get(root+"me").json()["session_id"]
+    account = {"email": "member@example.test", "password": "fixture-password"}
+    assert client.post("/api/v1/participants", headers=owner, json={
+        **account, "handle": "member", "display_name": "Member"
+    }).status_code == 201
+    _login(client, **account)
+    first = client.cookies.get("at_session")
+    first_id = client.get(root+"me").json()["session_id"]
+    other = {"X-CSRF-Token": _login(client, **account).json()["csrf_token"]}
+    rows = client.get(root+"sessions").json()["sessions"]
+    assert len(rows) == 2 and sum(row["current"] for row in rows) == 1
+    assert all(set(row) == {"id", "current", "created_at", "expires_at", "last_seen_at"} for row in rows)
+    assert client.delete(root+"sessions/"+owner_id, headers=other).status_code == 404
+    assert client.delete(root+"sessions/"+first_id).status_code == 403
+    assert client.delete(root+"sessions/"+first_id, headers=other).status_code == 200
+    second = client.cookies.get("at_session")
+    other = {"X-CSRF-Token": _login(client, **account).json()["csrf_token"]}
+    body = {"current_password": account["password"], "new_password": "fixture-replacement"}
+    assert client.post(root+"password", json=body).status_code == 403
+    invalid = client.post(root+"password", headers=other, json={**body, "new_password": "short"})
+    assert invalid.status_code == 422 and "short" not in invalid.text
+    wrong = client.post(root+"password", headers=other, json={**body, "current_password": "wrong-value"})
+    assert wrong.status_code == 400
+    assert len(client.get(root+"sessions").json()["sessions"]) == 2
+    assert client.post(root+"password", headers=other, json=body).status_code == 200
+    assert len(client.get(root+"sessions").json()["sessions"]) == 1
+    for cookie in [first, second]:
+        client.cookies.clear()
+        client.cookies.set("at_session", cookie)
+        assert client.get(root+"me").status_code == 401
+    client.cookies.clear()
+    assert _login(client, **account).status_code == 401
+    assert _login(client, email=account["email"], password=body["new_password"]).status_code == 200
+
+
+def test_password_change_invalidates_pending_totp_challenge(client):
+    _bootstrap(client)
+    headers = {"X-CSRF-Token": _csrf(client)}
+    root = "/api/v1/auth/"
+    setup = client.post(root+"totp/enable", headers=headers).json()
+    code = code_for_counter(setup["secret"], current_counter(time.time()))
+    assert client.post(root+"totp/verify", json={"code": code}, headers=headers).status_code == 200
+    challenge = _login(client).json()["challenge_id"]
+    assert client.post(root+"password", headers=headers, json={
+        "current_password": OWNER_PASSWORD, "new_password": "fixture-replacement"
+    }).status_code == 200
+    assert client.post(root+"login/totp", json={
+        "challenge_id": challenge, "code": setup["backup_codes"][0]
+    }).status_code == 401
+    assert _login(client, password="fixture-replacement").json()["totp_required"]

@@ -269,6 +269,13 @@ def verify_second_factor(
 
     max_attempts = settings.totp_max_attempts
     window = settings.login_rate_limit_window_seconds
+    # Use the same lock order as password changes: account, then challenge.
+    account_id = db.scalar(select(LoginChallenge.participant_id).where(
+        LoginChallenge.id == challenge_id
+    ))
+    if account_id is None:
+        return SecondFactorResult(401, "invalid_challenge")
+    account = db.get(HumanAccount, account_id, with_for_update=True, populate_existing=True)
     challenge = db.execute(
         select(LoginChallenge)
         .where(LoginChallenge.id == challenge_id)
@@ -277,7 +284,6 @@ def verify_second_factor(
     if challenge is None:
         return SecondFactorResult(401, "invalid_challenge")
 
-    account = db.get(HumanAccount, challenge.participant_id)
     if account is None or not account.totp_enabled or not account.totp_secret:
         return SecondFactorResult(401, "totp_unavailable")
 
