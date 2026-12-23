@@ -29,8 +29,8 @@ interface ProviderDrawerProps {
   provider: ModelProvider | null;
   configs: ModelConfig[];
   tests: ProviderTestMap;
-  /** Last saved model check of the chatgpt_plan model on the page, if any. */
-  planModelCheck?: { ok: boolean; error_code: string | null } | null;
+  initialModels?: boolean;
+  onConnected: (id: string) => Promise<void>;
   onClose: () => void;
   onSaved: () => Promise<void>;
   onProviderPatched: (provider: ModelProvider) => void;
@@ -51,6 +51,7 @@ const KINDS: string[] = [
 
 /** Authorization methods supported for a given API type (server contract). */
 export function authMethodsForKind(kind: string): ModelAuthMethod[] {
+  if (kind === 'openai_responses') return ['api_key', 'account'];
   if (kind === 'chatgpt_plan') return ['account'];
   if (kind === 'openai_compatible') return ['none', 'api_key'];
   return ['api_key'];
@@ -95,7 +96,7 @@ export function ProviderDrawer({
   provider,
   configs,
   tests,
-  planModelCheck,
+  initialModels, onConnected,
   onClose,
   onSaved,
   onProviderPatched,
@@ -110,11 +111,11 @@ export function ProviderDrawer({
 
   const personal = provider?.kind === 'chatgpt_plan';
   const [current, setCurrent] = useState<ModelProvider | null>(provider);
-  const [tab, setTab] = useState<Tab>('settings');
+  const [tab, setTab] = useState<Tab>(initialModels ? 'models' : 'settings');
   const [name, setName] = useState(provider?.name ?? '');
   const [baseUrl, setBaseUrl] = useState(provider?.base_url ?? '');
   const [kind, setKind] = useState<string>(
-    provider ? provider.kind : 'openai_compatible',
+    personal ? 'openai_responses' : provider?.kind ?? 'openai_compatible',
   );
   const [authMethod, setAuthMethod] = useState<ModelAuthMethod>(
     initialAuthMethod(provider),
@@ -139,20 +140,19 @@ export function ProviderDrawer({
   const [pendingNav, setPendingNav] = useState<(() => void) | null>(null);
 
   const enabled = provider ? (current?.is_enabled ?? false) : newEnabled;
-  const isAccount = personal;
-  // Methods offered for the current API type; an existing provider uses the
-  // list from the server (auth_methods).
-  const supportedMethods: ModelAuthMethod[] = provider
-    ? (provider.auth_methods ?? authMethodsForKind(provider.kind))
+  const supportedMethods = provider && provider.kind === kind && provider.auth_methods?.length
+    ? provider.auth_methods
     : authMethodsForKind(kind);
-  const effectiveAuth: ModelAuthMethod =
-    supportedMethods.includes(authMethod) ? authMethod : supportedMethods[0] ?? 'api_key';
-  const needsKey = effectiveAuth === 'api_key' && !isAccount;
+  const effectiveAuth = supportedMethods.includes(authMethod) ? authMethod : supportedMethods[0];
+  const isAccount = effectiveAuth === 'account';
+  const needsKey = effectiveAuth === 'api_key';
+  // Do not silently transfer credentials or project grants across protocols.
+  const requiresNew = !!provider && isAccount !== personal;
 
   const timeoutValue = Number(timeoutSeconds);
   const timeoutValid =
     Number.isInteger(timeoutValue) && timeoutValue >= 1 && timeoutValue <= 600;
-  const draftTestReady = isValidBaseUrl(baseUrl.trim()) && timeoutValid;
+  const draftTestReady = !requiresNew && (isAccount ? !!provider : isValidBaseUrl(baseUrl.trim())) && timeoutValid;
 
   const dirty = provider
     ? (!personal && kind !== provider.kind) ||
@@ -169,7 +169,7 @@ export function ProviderDrawer({
 
   function validate(): string | null {
     if (!name.trim()) return t('models.errName');
-    if (!isValidBaseUrl(baseUrl.trim())) return t('models.errUrl');
+    if (!isAccount && !isValidBaseUrl(baseUrl.trim())) return t('models.errUrl');
     const timeout = Number(timeoutSeconds);
     if (!Number.isInteger(timeout) || timeout < 1 || timeout > 600) {
       return t('models.errTimeout');
@@ -227,7 +227,7 @@ export function ProviderDrawer({
         if (Number(timeoutSeconds) !== provider.timeout_seconds) {
           patch.timeout_seconds = Number(timeoutSeconds);
         }
-        if (apiKey.trim()) {
+        if (needsKey && apiKey.trim()) {
           patch.api_key = apiKey.trim();
         }
         if (Object.keys(patch).length > 0) {
@@ -267,7 +267,7 @@ export function ProviderDrawer({
 
   /** Connection check without generation; nothing is generated on success. */
   async function runTest() {
-    if (!isValidBaseUrl(baseUrl.trim())) {
+    if (!isAccount && !isValidBaseUrl(baseUrl.trim())) {
       setError(t('models.errUrl'));
       return;
     }
@@ -276,7 +276,7 @@ export function ProviderDrawer({
       setError(t('models.errTimeout'));
       return;
     }
-    if (provider && !dirty) {
+    if (provider && (!dirty || personal)) {
       // Saved provider as is: no form fields leave the browser.
       setTesting(true);
       setError(null);
@@ -519,7 +519,7 @@ export function ProviderDrawer({
         <>
           <Button
             onClick={() => void runTest()}
-            disabled={testing || (provider ? !enabled : false) || !draftTestReady}
+            disabled={locked || testing || (provider ? !enabled : false) || !draftTestReady || (personal && dirty)}
             data-testid="pm-provider-test"
           >
             {testing ? t('models.testing') : t('models.test')}
@@ -537,7 +537,7 @@ export function ProviderDrawer({
       }
       onSave={() => void save()}
       savePending={saving}
-      saveDisabled={locked}
+      saveDisabled={locked || requiresNew || (isAccount && !provider)}
       dirty={dirty && !locked}
       error={error}
       onClose={onClose}
@@ -563,6 +563,7 @@ export function ProviderDrawer({
             role="tab"
             aria-selected={tab === 'models'}
             className={tab === 'models' ? 'active' : ''}
+            disabled={locked}
             onClick={() => setTab('models')}
             data-testid="pm-provider-tab-models"
           >
@@ -571,26 +572,23 @@ export function ProviderDrawer({
         </div>
       ) : null}
 
-      {!locked && (
       <div className="pm-master-switch">
         <div>
           <b>{t('models.masterConnection')}</b>
-          <small>{t('models.masterConnectionHelp')}</small>
         </div>
         <ActivitySwitch
           checked={enabled}
-          pending={toggling}
+          pending={toggling || locked}
           ariaLabel={t('models.masterConnectionAria')}
           testId="pm-master-provider"
           onChange={(next) => void toggleEnabled(next)}
         />
       </div>
-      )}
 
       <fieldset
         className="pm-settings-fields"
         hidden={tab !== 'settings'}
-        disabled={provider ? !enabled : false}
+        disabled={provider ? !enabled && !personal : false}
       >
         {provider && !enabled ? (
           <p className="notice pm-block-note">{t('models.disabledNote')}</p>
@@ -601,7 +599,7 @@ export function ProviderDrawer({
             <label htmlFor="pm-provider-name">{t('models.providerName')}</label>
             <input
               id="pm-provider-name"
-              disabled={personal}
+              disabled={locked}
               type="text"
               value={name}
               maxLength={200}
@@ -614,28 +612,24 @@ export function ProviderDrawer({
             <select
               id="pm-provider-kind"
               value={kind}
-              disabled={personal}
+              disabled={locked}
               onChange={(event) => {
                 const next = event.target.value;
+                setApiKey('');
                 setKind(next);
                 setAuthMethod(authMethodsForKind(next)[0] ?? 'api_key');
               }}
             >
-              {personal ? (
-                <option value="chatgpt_plan">{t('models.kindChatgpt')}</option>
-              ) : (
-                KINDS.map((value) => (
+              {KINDS.map((value) => (
                   <option key={value} value={value}>
                     {kindLabel(value, t)}
                   </option>
-                ))
-              )}
+                ))}
             </select>
-            <small>{t('models.kindHelp')}</small>
           </div>
         </div>
 
-        {!personal ? (
+        <div className="pm-form-grid">
           <div className="pm-field">
             <label htmlFor="pm-provider-auth">{t('models.authLabel')}</label>
             {supportedMethods.length === 1 ? (
@@ -645,8 +639,12 @@ export function ProviderDrawer({
             ) : (
               <select
                 id="pm-provider-auth"
+                disabled={locked}
                 value={effectiveAuth}
-                onChange={(event) => setAuthMethod(event.target.value as ModelAuthMethod)}
+                onChange={(event) => {
+                  setApiKey('');
+                  setAuthMethod(event.target.value as ModelAuthMethod);
+                }}
               >
                 {supportedMethods.map((method) => (
                   <option key={method} value={method}>
@@ -656,22 +654,36 @@ export function ProviderDrawer({
               </select>
             )}
           </div>
-        ) : null}
+          <div className="pm-field">
+            <label htmlFor="pm-provider-timeout">{t('models.timeout')}</label>
+            <input
+              id="pm-provider-timeout"
+              type="number"
+              min={1}
+              max={600}
+              disabled={locked}
+              value={timeoutSeconds}
+              onChange={(event) => setTimeoutSeconds(event.target.value)}
+            />
+          </div>
+        </div>
 
-        {isAccount ? (
+        {requiresNew ? (
+          <p role="status">{lang === 'ru'
+            ? 'Для смены подключения между ключом и аккаунтом создайте нового провайдера. Текущий доступ сохранится.'
+            : 'Create a new provider to switch between keys and accounts. Existing access is preserved.'}</p>
+        ) : isAccount ? (
           <ChatPlanFields
-            projectId={provider?.project_id}
+            enabled={enabled}
+            accountId={provider?.id}
             name={name.trim()}
+            timeout={timeoutValue}
             lock={setLocked}
             onSaved={onSaved}
-            providerEnabled={enabled}
-            onProviderEnabledChange={
-              provider
-                ? (next) => void toggleEnabled(next)
-                : undefined
-            }
-            providerTogglePending={toggling}
-            modelCheck={planModelCheck ?? null}
+            onConnected={async (id, ok) => {
+              await onConnected(id);
+              if (!ok) notify(<span>{lang === 'ru' ? 'Вход выполнен. Не удалось загрузить каталог моделей.' : 'Signed in. Model catalog unavailable.'}</span>);
+            }}
           />
         ) : (
           <>
@@ -705,7 +717,7 @@ export function ProviderDrawer({
                 <small>
                   {provider?.has_api_key && !apiKey.trim()
                     ? `${t('models.keySavedPrefix')} ${provider.masked_api_key ?? '—'}`
-                    : t('models.keyNotSet')}
+                    : null}
                 </small>
                 {baseUrlChangedWithKey && (
                   <small role="alert" className="pm-inline-error" data-testid="pm-reenter-key">
@@ -717,49 +729,42 @@ export function ProviderDrawer({
           </>
         )}
 
-        <div className="pm-form-grid">
-          <div className="pm-field">
-            <label htmlFor="pm-provider-timeout">{t('models.timeout')}</label>
-            <input
-              id="pm-provider-timeout"
-              type="number"
-              min={1}
-              max={600}
-              value={timeoutSeconds}
-              onChange={(event) => setTimeoutSeconds(event.target.value)}
-            />
-          </div>
-        </div>
-
-        {!provider ? (
+        {!provider && !isAccount ? (
           <p className="notice">{t('models.newProviderNote')}</p>
         ) : null}
       </fieldset>
 
       {provider && tab === 'models' ? (
         <div className="pm-connection-models">
-          <p className="muted">{t('models.modelsTabHint')}</p>
-          <div className="row-head">
-            <h3>{t('models.providerModelsTab')}</h3>
+
+          <div className="stack">
             <div className="pm-models-actions">
               <Button
-                variant="ghost"
                 onClick={() => void runRefreshModels()}
                 disabled={!enabled || refreshing}
                 data-testid="pm-refresh-models"
               >
                 {t('models.refreshListModels')}
               </Button>
+              {!personal && (
+                <Button
+                  onClick={() => navigate(() => onOpenNewModel(provider.id))}
+                  disabled={!enabled}
+                  data-testid="pm-add-model-from-provider"
+                >
+                  {t('models.addModelFromProvider')}
+                </Button>
+              )}
             </div>
           </div>
           <div className="pm-toolbar">
-            <input
+            {totalModels > 10 && <input
               type="search"
               aria-label={t('models.search')}
               placeholder={t('models.searchModelAction')}
               value={catalogQuery}
               onChange={(event) => setCatalogQuery(event.target.value)}
-            />
+            />}
             <label className="pm-check-row pm-only-active">
               <input
                 type="checkbox"
@@ -785,7 +790,7 @@ export function ProviderDrawer({
                 <table className="pm-compact-catalog">
                   <thead>
                     <tr>
-                      <th>{t('models.modelId')}</th>
+                      <th>{lang === 'ru' ? 'Модель' : 'Model'}</th>
                       <th>{t('models.colActivity')}</th>
                     </tr>
                   </thead>
@@ -799,7 +804,8 @@ export function ProviderDrawer({
                             title={`${config.display_name} · ${config.model_id}`}
                             onClick={() => navigate(() => onOpenConfig(config))}
                           >
-                            {config.model_id}
+                            {config.display_name}
+                          {config.display_name !== config.model_id && <small style={{display: 'block'}}>{config.model_id}</small>}
                           </button>
                         </td>
                         <td>
@@ -828,20 +834,14 @@ export function ProviderDrawer({
                 </table>
               </div>
               <p className="pm-catalog-note">
-                {t('models.catalogNote')
+                {(query || catalogFilter === 'active' ? t('models.catalogNote') : t('models.catalogNote').split(' · ')[0])
                   .replace('{active}', String(provider.models_enabled ?? providerConfigs.filter((c) => c.is_enabled).length))
                   .replace('{total}', String(totalModels))
                   .replace('{shown}', String(catalog.length))}
               </p>
             </>
           )}
-          <Button
-            onClick={() => navigate(() => onOpenNewModel(provider.id))}
-            disabled={!enabled}
-            data-testid="pm-add-model-from-provider"
-          >
-            {t('models.addModelFromProvider')}
-          </Button>
+
         </div>
       ) : null}
 

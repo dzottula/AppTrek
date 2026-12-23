@@ -299,10 +299,11 @@ describe('settings: providers and models', () => {
     async () => {
       const api = adminClient({
         listModelProviders: vi.fn().mockResolvedValue([
-          makeProvider({ models_total: 2, models_enabled: 1 }),
+          makeProvider({ models_total: 11, models_enabled: 1 }),
         ]),
         listModelConfigs: vi.fn().mockResolvedValue([
           makeConfig(),
+          ...Array.from({length: 9}, (_, i) => makeConfig({ id: 'more'+i, is_enabled: false })),
           makeConfig({ id: 'cfg2', model_id: 'glm-4', display_name: 'GLM', is_enabled: false }),
         ]),
       });
@@ -310,7 +311,7 @@ describe('settings: providers and models', () => {
       renderAt('/settings?section=models', api);
 
       await openProviderModelsTab(user);
-      expect(screen.getByTestId('pm-provider-tab-models')).toHaveTextContent('Модели (2)');
+      expect(screen.getByTestId('pm-provider-tab-models')).toHaveTextContent('Модели (11)');
       // Both models are visible by default.
       expect(await screen.findByTestId('provider-catalog-row-cfg1')).toBeInTheDocument();
       expect(screen.getByTestId('provider-catalog-row-cfg2')).toBeInTheDocument();
@@ -338,7 +339,10 @@ describe('settings: providers and models', () => {
     await openProviderModelsTab(user);
     await user.click(screen.getByTestId('pm-add-model-from-provider'));
     await screen.findByRole('dialog', { name: ru['models.newConfig'] });
-    expect(screen.getByLabelText(ru['models.provider'])).toHaveValue('prov1');
+    expect(screen.queryByLabelText(ru['models.provider'])).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toHaveTextContent(makeProvider().name);
+    await user.keyboard('{Escape}');
+    expect(await screen.findByTestId('pm-provider-tab-models')).toHaveAttribute('aria-selected', 'true');
   });
 
   it('refreshes the catalog from the provider tab and lists new models disabled', async () => {
@@ -840,22 +844,10 @@ describe('settings: providers and models', () => {
     );
     // With ≤10 configs the search/filter toolbar is hidden.
     expect(screen.queryByLabelText(ru['models.search'])).not.toBeInTheDocument();
-    // Both models are shown: activity and availability are separate columns.
-    expect(screen.getByTestId('model-row-cfg1')).toBeInTheDocument();
-    expect(screen.getByTestId('model-row-cfg2')).toBeInTheDocument();
-    // Activity column has the switch; cfg2's provider is disabled → switch off/disabled.
+    expect(screen.queryByTestId('model-row-cfg2')).not.toBeInTheDocument();
     expect(screen.getByTestId('config-toggle-cfg1')).toBeChecked();
-    expect(screen.getByTestId('config-toggle-cfg2')).toBeDisabled();
-    // Availability column shows «Не проверялась» for both.
-    expect(screen.getByTestId('config-state-cfg1')).toHaveTextContent(
-      ru['models.availNotChecked'],
-    );
-    expect(
-      screen.getByTestId('config-state-cfg2'),
-    ).toHaveTextContent(ru['models.availNotChecked']);
-    // Check column has the «Проверить» button; disabled for a model behind a disabled provider.
+    expect(screen.getByTestId('config-state-cfg1')).toHaveTextContent(ru['models.availNotChecked']);
     expect(screen.getByTestId('config-test-cfg1')).toBeEnabled();
-    expect(screen.getByTestId('config-test-cfg2')).toBeDisabled();
   });
 
   it('shows «N из M» counts including zero for providers with no models', async () => {
@@ -1014,6 +1006,12 @@ describe('settings: providers and models', () => {
     expect(
       within(dialog).getByRole('link', { name: ru['models.colleaguesOpenTeam'] }),
     ).toHaveAttribute('href', '/team');
+    await user.click(colleagueLink);
+    await waitFor(() => expect(api.getColleague).toHaveBeenCalled());
+    expect(dialog).not.toBeVisible();
+    await user.keyboard('{Escape}');
+    expect(await screen.findByRole('dialog', { name: 'Qwen' })).toBeVisible();
+    expect(screen.getByTestId('pm-model-tab-colleagues')).toHaveAttribute('aria-selected', 'true');
   });
 
   it('keeps the model table working when colleagues are not readable', async () => {
@@ -1264,7 +1262,7 @@ describe('settings: FIN-01.3 C2 — model catalog and model card', () => {
     expect(screen.getByTestId('config-duration-cfg1')).toHaveTextContent('12');
   });
 
-  it('filters models by availability and activity separately', async () => {
+  it('shows all active models including unchecked ones without extra filters', async () => {
     const configs = Array.from({ length: 11 }, (_, i) =>
       makeConfig({ id: `c${i}`, model_id: `m-${i}`, display_name: `Model ${i}` }),
     );
@@ -1287,18 +1285,10 @@ describe('settings: FIN-01.3 C2 — model catalog and model card', () => {
         ru['models.availOk'],
       ),
     );
-    await user.selectOptions(
-      screen.getByLabelText(ru['models.filterAvailability']),
-      'ok',
-    );
+    expect(screen.queryByLabelText(ru['models.filterAvailability'])).not.toBeInTheDocument();
+    expect(screen.queryByTestId('pm-model-only-active')).not.toBeInTheDocument();
     expect(screen.getByTestId('model-row-c0')).toBeInTheDocument();
-    expect(screen.queryByTestId('model-row-c1')).not.toBeInTheDocument();
-    await user.selectOptions(
-      screen.getByLabelText(ru['models.filterAvailability']),
-      'all',
-    );
-    await user.click(screen.getByTestId('pm-model-only-active'));
-    expect(screen.getByTestId('model-row-c0')).toBeInTheDocument();
+    expect(screen.getByTestId('model-row-c1')).toBeInTheDocument();
   });
 
   it('syncs the check status between the catalog and the open model card', async () => {
@@ -1340,8 +1330,8 @@ describe('settings: FIN-01.3 C2 — model catalog and model card', () => {
     expect(provider).toHaveAttribute('readonly');
     const modelId = screen.getByTestId('pm-model-id');
     expect(modelId).toHaveAttribute('readonly');
-    expect(screen.getByText(ru['models.providerReadOnly'])).toBeInTheDocument();
-    expect(screen.getByText(ru['models.modelIdReadOnly'])).toBeInTheDocument();
+    expect(screen.queryByText(ru['models.providerReadOnly'])).not.toBeInTheDocument();
+    expect(screen.queryByText(ru['models.modelIdReadOnly'])).not.toBeInTheDocument();
   });
 
   it('capabilities tab shows the four strict statuses across six capabilities', async () => {
@@ -1741,11 +1731,7 @@ describe('settings: FIN-01.3 C2 — model catalog and model card', () => {
     renderAt('/settings?section=models', api);
     await openModelCard(user);
 
-    // Limitation message from declared.
-    expectText(
-      screen.getByTestId('pm-model-declared-note'),
-      ru['models.declaredSetNote'].replace('{n}', fmt(10000)),
-    );
+    expect(screen.getByTestId('pm-model-declared')).toHaveValue(10000);
     const slider = screen.getByTestId('pm-model-context-slider');
     // Stops above 10000 (16K…) are not available: max is the last stop ≤ declared (8K = index 0).
     const ticks = Array.from(document.querySelectorAll('.pm-slider-tick')).map((n) => n.textContent);
@@ -1777,8 +1763,8 @@ describe('settings: FIN-01.3 C2 — model catalog and model card', () => {
     renderAt('/settings?section=models', api);
     await openModelCard(user);
     expect(
-      screen.getByText(ru['models.declaredUnknownNote']),
-    ).toBeInTheDocument();
+      screen.queryByText(ru['models.declaredUnknownNote']),
+    ).not.toBeInTheDocument();
     expect(screen.getByTestId('limit-declared')).toHaveTextContent(
       ru['models.limitUnknown'],
     );
@@ -1794,11 +1780,11 @@ describe('settings: FIN-01.3 C2 — model catalog and model card', () => {
           limits: {
             declared: 262144,
             chosen: 262144,
-            system_limit: 24000,
+            system_limit: null,
             reserve: 512,
-            effective_context: 24000,
-            effective_prompt: 23488,
-            limited_by: 'policy',
+            effective_context: 262144,
+            effective_prompt: 261632,
+            limited_by: 'model',
             max_output: { model: 4096, provider: 1024, colleague: 64, effective: 64 },
           },
         }),
@@ -1810,19 +1796,16 @@ describe('settings: FIN-01.3 C2 — model catalog and model card', () => {
 
     expectText(screen.getByTestId('limit-declared'), fmt(262144));
     expectText(screen.getByTestId('limit-chosen'), fmt(262144));
-    expectText(screen.getByTestId('limit-system'), fmt(24000));
+    expect(screen.queryByTestId('limit-system')).not.toBeInTheDocument();
     expectText(screen.getByTestId('limit-reserve'), '512');
-    expectText(screen.getByTestId('limit-effective-context'), fmt(24000));
-    expectText(screen.getByTestId('limit-effective-prompt'), fmt(23488));
-    expectText(screen.getByTestId('limit-limited-by'), ru['models.limitByPolicy']);
+    expectText(screen.getByTestId('limit-effective-context'), fmt(262144));
+    expectText(screen.getByTestId('limit-effective-prompt'), fmt(261632));
+    expectText(screen.getByTestId('limit-limited-by'), ru['models.limitByModel']);
     expectText(screen.getByTestId('limit-max-output-model'), fmt(4096));
     expectText(screen.getByTestId('limit-max-output-provider'), fmt(1024));
     expectText(screen.getByTestId('limit-max-output-colleague'), '64');
     expectText(screen.getByTestId('limit-max-output-effective'), '64');
-    expectText(
-      screen.getByTestId('pm-model-limits-note'),
-      ru['models.limitsPolicyNote'].replace('{system}', fmt(24000)),
-    );
+    expect(screen.getByTestId('limit-chosen').closest('details')).not.toHaveAttribute('open');
   });
 
   it('saves context_window, context_window_declared and max_output_tokens via PATCH', async () => {
@@ -1921,6 +1904,22 @@ describe('settings: ChatGPT plan device-code sign-in', () => {
     });
   }
 
+  it('offers sign-in in the shared Responses form without requiring a project', async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({enabled:true, connected:false})));
+    vi.stubGlobal('fetch', fetchMock);
+    renderAt('/settings?section=models', deviceApi());
+    await user.click(await screen.findByTestId('pm-add-provider'));
+    await user.type(screen.getByLabelText(ru['models.providerName']), 'Synthetic');
+    await user.selectOptions(screen.getByLabelText(ru['models.kindLabel']), 'openai_responses');
+    expect(screen.getByLabelText(ru['models.apiKey'])).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText(ru['models.authLabel']), 'account');
+    expect(screen.queryByLabelText(ru['models.apiKey'])).not.toBeInTheDocument();
+    expect(await screen.findByTestId('chatplan-authorize')).toBeEnabled();
+    expect(screen.queryByText(ru['chatplan.consent'])).not.toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('shows the code, link, countdown, opens the page and copies the code', async () => {
     const user = userEvent.setup();
     const popup = vi.spyOn(window, 'open');
@@ -1945,7 +1944,9 @@ describe('settings: ChatGPT plan device-code sign-in', () => {
 
     await user.click(await screen.findByTestId('provider-row-plan1'));
     await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
-    const consent = screen.getByRole('checkbox', { name: /Сервер под моим контролем/ });
+    expect(screen.queryByText(ru['chatplan.consent'])).not.toBeInTheDocument();
+    await user.click(await screen.findByTestId('chatplan-authorize'));
+    const consent = screen.getByRole('checkbox', { name: ru['chatplan.consent'] });
     const startButton = screen.getByTestId('chatplan-start');
     expect(startButton).toBeDisabled();
     await user.click(consent);
@@ -1961,21 +1962,21 @@ describe('settings: ChatGPT plan device-code sign-in', () => {
     expect(popup).not.toHaveBeenCalled();
     expect(document.body.innerHTML).not.toMatch(/AppTrek-SignIn|chatgpt-callback|18089/);
     // The operation id is remembered for a reload of the page.
-    expect(sessionStorage.getItem('chatgpt_op:p1')).toBe('op-1');
+    expect(sessionStorage.getItem('provider_op:plan1')).toBe('op-1');
   });
 
-  it('poll pending → authorized → model list → assign @codex', async () => {
+  it('poll pending → authorized → account without project assignment', async () => {
     const user = userEvent.setup();
     let connected = false;
     let polls = 0;
     const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
       const action = url.split('?')[0].split('/').pop()!;
-      if (action === 'select') {
-        expect(JSON.parse(String(init.body))).toMatchObject({
-          model_id: 'gpt-5-mini', participant_id: 'actor', consent: true, operation_id: 'op-1',
+      if (action === 'finish') {
+        expect(JSON.parse(String(init.body))).toEqual({
+          name: planProvider.name, timeout_seconds: planProvider.timeout_seconds, operation_id: 'op-1',
         });
         connected = true;
-        return new Response(JSON.stringify({ connected: true, model: 'gpt-5-mini' }));
+        return new Response(JSON.stringify({ connected: true, provider_id: 'plan1', catalog_ok: true }));
       }
       if (action === 'poll') {
         expect(JSON.parse(String(init.body))).toEqual({ operation_id: 'op-1' });
@@ -2004,29 +2005,16 @@ describe('settings: ChatGPT plan device-code sign-in', () => {
 
     await user.click(await screen.findByTestId('provider-row-plan1'));
     await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
-    await user.click(screen.getByRole('checkbox', { name: /Сервер под моим контролем/ }));
+    await user.click(await screen.findByTestId('chatplan-authorize'));
+    await user.click(screen.getByRole('checkbox', { name: ru['chatplan.consent'] }));
     await user.click(screen.getByTestId('chatplan-start'));
-    // Authorized → the model picker appears with the catalog names.
-    const select = await screen.findByLabelText(ru['chatplan.model']);
-    expect(within(select).getByText('GPT-5 Codex')).toBeInTheDocument();
-    expect(within(select).getByText('GPT-5 mini')).toBeInTheDocument();
-    // Button does not say "check": the model test is a separate action.
-    const assign = screen.getByTestId('chatplan-assign');
-    expect(assign).toHaveTextContent(ru['chatplan.assign']);
-    await user.selectOptions(select, 'gpt-5-mini');
-    await user.click(assign);
-    await waitFor(() =>
-      expect(screen.getByTestId('chatplan-details')).toHaveTextContent('owner@example.com'),
-    );
-    expect(screen.getByTestId('chatplan-details')).toHaveTextContent('plus');
-    expect(screen.getByTestId('chatplan-details')).toHaveTextContent('@codex');
-    expect(screen.getByTestId('chatplan-details')).toHaveTextContent('gpt-5-mini');
-    // Three separate states: auth done, provider active, availability not checked.
-    expect(screen.getByTestId('chatplan-auth-state')).toHaveTextContent(ru['chatplan.authDone']);
-    expect(screen.getByTestId('chatplan-provider-state')).toHaveTextContent(ru['chatplan.providerOn']);
-    expect(screen.getByTestId('chatplan-model-state')).toHaveTextContent(ru['chatplan.availabilityNotChecked']);
-    expect(screen.getByText(ru['chatplan.toDiscussions'])).toBeInTheDocument();
-    expect(screen.getByText(ru['chatplan.diagnostics'])).toBeInTheDocument();
+    const details = (await screen.findByText(/Аккаунт · Доступ сохранён/, {}, {timeout: 5000})).closest('details');
+    expect(details).not.toHaveAttribute('open');
+    expect(details).toHaveTextContent('owner@example.com');
+    expect(screen.queryByText(ru['chatplan.toDiscussions'])).not.toBeInTheDocument();
+    expect(screen.queryByText(ru['chatplan.consent'])).not.toBeInTheDocument();
+    expect(screen.queryByTestId('chatplan-assign')).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.every(([url]) => url.includes('/model-accounts/plan1/'))).toBe(true);
     // No manual-model advice for the account provider.
     expect(screen.queryByText(/добавьте модель вручную/)).not.toBeInTheDocument();
   });
@@ -2056,7 +2044,8 @@ describe('settings: ChatGPT plan device-code sign-in', () => {
 
     await user.click(await screen.findByTestId('provider-row-plan1'));
     await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
-    await user.click(screen.getByRole('checkbox', { name: /Сервер под моим контролем/ }));
+    await user.click(await screen.findByTestId('chatplan-authorize'));
+    await user.click(screen.getByRole('checkbox', { name: ru['chatplan.consent'] }));
     await user.click(screen.getByTestId('chatplan-start'));
     const ended = await screen.findByTestId('chatplan-ended');
     expect(ended).toHaveTextContent(ru['chatplan.expired']);
@@ -2064,7 +2053,7 @@ describe('settings: ChatGPT plan device-code sign-in', () => {
     await waitFor(() => expect(started).toBe(2));
     expect(await screen.findByTestId('chatplan-code')).toHaveTextContent('CODE-0001');
     // The operation id is refreshed after a retry.
-    expect(sessionStorage.getItem('chatgpt_op:p1')).toBe('op-2');
+    expect(sessionStorage.getItem('provider_op:plan1')).toBe('op-2');
   });
 
   it('cancels the waiting attempt and clears the stored operation', async () => {
@@ -2091,14 +2080,15 @@ describe('settings: ChatGPT plan device-code sign-in', () => {
 
     await user.click(await screen.findByTestId('provider-row-plan1'));
     await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
-    await user.click(screen.getByRole('checkbox', { name: /Сервер под моим контролем/ }));
+    await user.click(await screen.findByTestId('chatplan-authorize'));
+    await user.click(screen.getByRole('checkbox', { name: ru['chatplan.consent'] }));
     await user.click(screen.getByTestId('chatplan-start'));
     expect(await screen.findByTestId('chatplan-code')).toBeInTheDocument();
     await user.click(screen.getByTestId('chatplan-cancel'));
     await waitFor(() =>
       expect(screen.queryByTestId('chatplan-waiting')).not.toBeInTheDocument(),
     );
-    expect(sessionStorage.getItem('chatgpt_op:p1')).toBeNull();
+    expect(sessionStorage.getItem('provider_op:plan1')).toBeNull();
     // Back to the initial state: the start button is available again.
     expect(screen.getByTestId('chatplan-start')).toBeInTheDocument();
     expect(await screen.findByTestId('chatplan-revocation-pending')).toHaveTextContent(
@@ -2129,12 +2119,13 @@ describe('settings: ChatGPT plan device-code sign-in', () => {
 
     await user.click(await screen.findByTestId('provider-row-plan1'));
     await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
+    await user.click(await screen.findByText(/Аккаунт · Доступ сохранён/));
     await user.click(await screen.findByTestId('chatplan-disconnect'));
     const dialog = await screen.findByRole('dialog', {
       name: ru['chatplan.disconnectTitle'],
     });
-    expect(dialog).toHaveTextContent(/Запросы @codex перестанут работать/);
-    expect(dialog).toHaveTextContent(/локальное отключение/);
+    expect(dialog).toHaveTextContent(/Запросы через эту подписку остановятся/);
+    expect(dialog).toHaveTextContent(/удалит локальный доступ/);
     // Nothing is called before confirmation.
     expect(disconnected).toBe(false);
     await user.click(
@@ -2143,7 +2134,7 @@ describe('settings: ChatGPT plan device-code sign-in', () => {
     expect(await screen.findByTestId('chatplan-revocation-pending')).toHaveTextContent(
       ru['chatplan.revocationPending'],
     );
-    expect(screen.getByTestId('chatplan-auth-state')).toHaveTextContent(ru['chatplan.authNone']);
+    expect(await screen.findByTestId('chatplan-authorize')).toBeEnabled();
   });
 
   it('shows the provider master switch for the chatgpt_plan provider and pauses without losing auth', async () => {
@@ -2162,8 +2153,8 @@ describe('settings: ChatGPT plan device-code sign-in', () => {
 
     await user.click(await screen.findByTestId('provider-row-plan1'));
     await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
-    expect(await screen.findByTestId('chatplan-provider-switch')).toBeChecked();
-    await user.click(screen.getByTestId('chatplan-provider-switch'));
+    expect(await screen.findByTestId('pm-master-provider')).toBeChecked();
+    await user.click(screen.getByTestId('pm-master-provider'));
     await waitFor(() =>
       expect(api.patchModelProvider).toHaveBeenCalledWith('plan1', { is_enabled: false }),
     );

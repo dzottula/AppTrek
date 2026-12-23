@@ -531,11 +531,12 @@ export interface ModelProviderDraftTestRequest {
 export interface ModelLimits {
   declared: number | null;
   chosen: number;
-  system_limit: number;
+  system_limit: number | null;
+  reserve_floor?: number;
   reserve: number;
   effective_context: number;
   effective_prompt: number;
-  limited_by: 'policy' | 'model';
+  limited_by: 'policy' | 'model' | 'declared';
   max_output: {
     model: number | null;
     provider: number;

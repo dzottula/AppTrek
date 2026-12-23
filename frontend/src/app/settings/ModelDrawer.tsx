@@ -156,7 +156,7 @@ export function ModelDrawer({
   const [displayName, setDisplayName] = useState(config?.display_name ?? '');
   const [modelId, setModelId] = useState(config?.model_id ?? '');
   const [providerId, setProviderId] = useState(
-    config?.provider_id ?? presetProviderId ?? '',
+    config?.provider_id ?? presetProviderId ?? providers.find(p => p.is_enabled && p.kind !== 'chatgpt_plan')?.id ?? '',
   );
   const [contextWindow, setContextWindow] = useState(
     String(config?.context_window ?? 8192),
@@ -298,8 +298,7 @@ export function ModelDrawer({
       maxOutput: maxOutput.trim() === '' || !maxOutputValid ? null : Number(maxOutput),
       providerMaxOutput: provider?.max_output_tokens ?? base?.max_output.provider ?? 1024,
       colleagueMaxTokens: revisionMaxTokens,
-      systemLimit: base?.system_limit,
-      reserve: base?.reserve,
+      reserve: base?.reserve_floor,
     });
   }, [
     serverConfig,
@@ -579,13 +578,8 @@ export function ModelDrawer({
       }
       subtitle={
         <>
-          <span className="pm-endpoint">
-            {serverConfig ? serverConfig.model_id : t('models.modelIdMissing')}
-          </span>
-          <span>
-            {providerName}
-            {serverConfig ? '' : ` · ${t('models.modelNewSubtitle')}`}
-          </span>
+          {serverConfig && <span className="pm-endpoint">{serverConfig.model_id}</span>}
+          <span>{providerName}</span>
         </>
       }
       statusPill={
@@ -603,7 +597,7 @@ export function ModelDrawer({
           >
             {testing ? t('models.testingModel') : t('models.runTest')}
           </Button>
-          {serverConfig ? (
+          {serverConfig && !subscriptionModel ? (
             <Button
               variant="danger"
               onClick={() => setConfirmDelete(true)}
@@ -623,7 +617,7 @@ export function ModelDrawer({
       <div className="pm-master-switch">
         <div>
           <b>{t('models.masterModel')}</b>
-          <small>{t('models.masterModelHelp')}</small>
+
         </div>
         <ActivitySwitch
           checked={enabled}
@@ -662,9 +656,12 @@ export function ModelDrawer({
       <fieldset className="pm-settings-fields" disabled={blocked}>
         {section === 'settings' ? (
           <div className="stack">
+            <div className="pm-form-grid">
             <div className="pm-field">
               <label htmlFor="pm-model-name">{t('models.displayName')}</label>
               <input
+                placeholder="Qwen 4"
+                readOnly={subscriptionModel}
                 id="pm-model-name"
                 type="text"
                 value={displayName}
@@ -673,8 +670,7 @@ export function ModelDrawer({
               />
             </div>
 
-            <div className="pm-form-grid">
-              <div className="pm-field">
+              {!presetProviderId && <div className="pm-field">
                 <label htmlFor="pm-model-provider">{t('models.provider')}</label>
                 {serverConfig ? (
                   <>
@@ -685,7 +681,7 @@ export function ModelDrawer({
                       value={providerName}
                       data-testid="pm-model-provider-readonly"
                     />
-                    <small>{t('models.providerReadOnly')}</small>
+
                   </>
                 ) : (
                   <select
@@ -702,10 +698,11 @@ export function ModelDrawer({
                       ))}
                   </select>
                 )}
-              </div>
+              </div>}
               <div className="pm-field">
                 <label htmlFor="pm-model-id">{t('models.modelId')}</label>
                 <input
+                  placeholder="qwen4-35b-a3b"
                   id="pm-model-id"
                   type="text"
                   value={modelId}
@@ -714,15 +711,13 @@ export function ModelDrawer({
                   onChange={(event) => setModelId(event.target.value)}
                   data-testid="pm-model-id"
                 />
-                {serverConfig ? (
-                  <small>{t('models.modelIdReadOnly')}</small>
-                ) : null}
               </div>
             </div>
 
             <div className="pm-field pm-check-row">
               <label htmlFor="pm-model-default">
                 <input
+                  disabled={subscriptionModel}
                   id="pm-model-default"
                   type="checkbox"
                   checked={isDefault}
@@ -735,6 +730,7 @@ export function ModelDrawer({
               {t('models.isDefaultHelp')}
             </p>
 
+            <div className="pm-form-grid">
             <div className="pm-field">
               <label htmlFor="pm-model-declared">
                 {t('models.declaredContext')}
@@ -751,14 +747,24 @@ export function ModelDrawer({
                 data-testid="pm-model-declared"
                 aria-invalid={!declaredValid}
               />
-              <small data-testid="pm-model-declared-note">
-                {declaredValue === null
-                  ? t('models.declaredUnknownNote')
-                  : t('models.declaredSetNote').replace(
-                      '{n}',
-                      formatNumber(declaredValue, lang),
-                    )}
-              </small>
+            </div>
+            <div className="pm-field">
+              <label htmlFor="pm-model-max-output">{t('models.maxOutput')}</label>
+              <input
+                id="pm-model-max-output"
+                type="number"
+                min={MAX_OUTPUT_MIN}
+                max={MAX_OUTPUT_MAX}
+                step={1}
+                value={maxOutput}
+                placeholder={t('models.maxOutputPlaceholder')}
+                onChange={(event) => setMaxOutput(event.target.value)}
+                data-testid="pm-model-max-output"
+                aria-invalid={!maxOutputValid}
+              />
+
+            </div>
+
             </div>
             {!declaredValid ? (
               <p className="notice pm-inline-error" role="alert">
@@ -818,34 +824,14 @@ export function ModelDrawer({
                 )}
               </p>
             ) : null}
-            {declaredValid && declaredValue !== null && chosenValue > limits.system_limit ? (
-              <p className="hint" role="note" data-testid="pm-model-context-policy">
-                {t('models.contextPolicyNote').replace(
-                  '{system}',
-                  formatNumber(limits.system_limit, lang),
-                )}
-              </p>
-            ) : null}
-
-            <div className="pm-field">
-              <label htmlFor="pm-model-max-output">{t('models.maxOutput')}</label>
-              <input
-                id="pm-model-max-output"
-                type="number"
-                min={MAX_OUTPUT_MIN}
-                max={MAX_OUTPUT_MAX}
-                step={1}
-                value={maxOutput}
-                placeholder={t('models.maxOutputPlaceholder')}
-                onChange={(event) => setMaxOutput(event.target.value)}
-                data-testid="pm-model-max-output"
-                aria-invalid={!maxOutputValid}
-              />
-              <small>{t('models.maxOutputHelp')}</small>
-            </div>
-
             <div className="pm-limits" data-testid="pm-model-limits">
-              <h3>{t('models.limitsTitle')}</h3>
+              <dl className="pm-limits-grid">
+                <dt>{t('models.limitEffectiveContext')}</dt>
+                <dd>{formatNumber(limits.effective_context, lang)}</dd>
+                <dt>{t('models.limitMaxOutputEffective')}</dt>
+                <dd>{formatNumber(limits.max_output.effective, lang)}</dd>
+              </dl>
+              <details><summary>{lang === 'ru' ? 'Подробная информация' : 'Details'}</summary>
               <dl className="pm-limits-grid">
                 <dt>{t('models.limitDeclared')}</dt>
                 <dd data-testid="limit-declared">
@@ -855,10 +841,6 @@ export function ModelDrawer({
                 </dd>
                 <dt>{t('models.limitChosen')}</dt>
                 <dd data-testid="limit-chosen">{formatNumber(limits.chosen, lang)}</dd>
-                <dt>{t('models.limitSystem')}</dt>
-                <dd data-testid="limit-system">
-                  {formatNumber(limits.system_limit, lang)}
-                </dd>
                 <dt>{t('models.limitReserve')}</dt>
                 <dd data-testid="limit-reserve">{formatNumber(limits.reserve, lang)}</dd>
                 <dt>{t('models.limitEffectiveContext')}</dt>
@@ -898,22 +880,7 @@ export function ModelDrawer({
                   {formatNumber(limits.max_output.effective, lang)}
                 </dd>
               </dl>
-              <p className="hint" data-testid="pm-model-limits-note">
-                {limits.limited_by === 'policy'
-                  ? t('models.limitsPolicyNote').replace(
-                      '{system}',
-                      formatNumber(limits.system_limit, lang),
-                    )
-                  : limits.declared === null
-                    ? t('models.limitsManualNote')
-                    : t('models.limitsModelNote')}
-              </p>
-              <p className="hint">
-                {t('models.limitsSafetyNote').replace(
-                  '{system}',
-                  formatNumber(limits.system_limit, lang),
-                )}
-              </p>
+              </details>
             </div>
 
             <details
@@ -1016,9 +983,9 @@ export function ModelDrawer({
                         </>
                       ) : null}
                     </dl>
-                    <p className="hint" data-testid="pm-model-test-version">
+                    {dirty && <p className="hint" data-testid="pm-model-test-version">
                       {t('models.testSavedVersion')}
-                    </p>
+                    </p>}
                   </div>
                 ) : null}
               </div>
@@ -1083,9 +1050,9 @@ export function ModelDrawer({
                     <span>{t('models.freeModel')}</span>
                   </label>
                 </div>
-                <p className="hint" data-testid="pm-model-free-hint">
+                {!freeModel && <p className="hint" data-testid="pm-model-free-hint">
                   {t('models.freeModelHelp')}
-                </p>
+                </p>}
 
                 {!freeModel ? (
                   <>
@@ -1174,10 +1141,7 @@ export function ModelDrawer({
                     ) : null}
                   </>
                 ) : null}
-                <p className="hint" role="status" data-testid="pm-model-cost-note">
-                  {t('models.costNote')}
-                </p>
-                {serverConfig ? (
+                {!freeModel && dirty && serverConfig ? (
                   <p className="hint" data-testid="pm-model-price-saved">
                     {t('models.priceSaved')
                       .replace('{in}', priceText(savedCostIn, serverConfig.currency, lang))

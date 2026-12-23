@@ -1,7 +1,5 @@
 import type { ModelLimits } from '../../api/types';
 
-/** Константы безопасности системы (§8): их не поднимаем из карточки модели. */
-export const DEFAULT_SYSTEM_CONTEXT_LIMIT = 24000;
 export const DEFAULT_CONTEXT_RESERVE = 512;
 
 /** Деления бегунка «Размер контекста»; К = 1024. */
@@ -47,12 +45,7 @@ export function stopLabel(value: number): string {
   return `${value / 1024}K`;
 }
 
-/**
- * Действующие ограничения для предпросмотра в карточке, когда сервер ещё не
- * прислал `limits` (новая модель или сохранение ещё не нажато). Повторяет
- * серверную формулу из `gateway.limits_dict`: эффективный контекст — минимум
- * выбранного и системного лимита, бюджет промпта — за вычетом резерва.
- */
+/** Mirror the per-model context and answer reservation in the gateway. */
 export function previewLimits(input: {
   declared: number | null;
   chosen: number;
@@ -62,9 +55,7 @@ export function previewLimits(input: {
   systemLimit?: number;
   reserve?: number;
 }): ModelLimits {
-  const system = input.systemLimit ?? DEFAULT_SYSTEM_CONTEXT_LIMIT;
-  const reserve = input.reserve ?? DEFAULT_CONTEXT_RESERVE;
-  const context = Math.min(input.chosen, system);
+  const context = Math.min(input.chosen, input.declared ?? input.chosen);
   const colleague = input.colleagueMaxTokens;
   const ceilings = [input.providerMaxOutput, context];
   if (input.maxOutput) {
@@ -73,19 +64,21 @@ export function previewLimits(input: {
   if (colleague) {
     ceilings.push(colleague);
   }
+  const output = Math.max(1, Math.min(...ceilings));
+  const reserve = Math.max(input.reserve ?? DEFAULT_CONTEXT_RESERVE, output);
   return {
     declared: input.declared,
     chosen: input.chosen,
-    system_limit: system,
+    system_limit: null,
     reserve,
     effective_context: context,
     effective_prompt: Math.max(0, context - reserve),
-    limited_by: input.chosen <= system ? 'model' : 'policy',
+    limited_by: input.chosen === context ? 'model' : 'declared',
     max_output: {
       model: input.maxOutput,
       provider: input.providerMaxOutput,
       colleague,
-      effective: Math.max(1, Math.min(...ceilings)),
+      effective: output,
     },
   };
 }

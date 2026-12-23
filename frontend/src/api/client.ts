@@ -1266,6 +1266,7 @@ export type ChatPlanLoginState =
   | 'failed';
 
 export interface ChatPlanStatus {
+  needs_login?: boolean;
   enabled: boolean;
   connected: boolean;
   provider_id: string | null;
@@ -1330,6 +1331,14 @@ export function chatPlanRequest<T>(
     method: 'POST',
     body,
   });
+}
+
+export function accountRequest<T>(
+  accountId: string,
+  action: 'status' | 'start' | 'poll' | 'cancel' | 'finish' | 'disconnect',
+  body?: unknown,
+) {
+  return request<T>(`/api/v1/model-accounts/${accountId}/${action}`, { method: 'POST', body });
 }
 
 export interface LogItem {

@@ -1,18 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
 import {
   ApiError,
-  chatPlanRequest,
+  accountRequest,
   type ChatPlanActionResult,
   type ChatPlanLoginState,
-  type ChatPlanModelsResponse,
   type ChatPlanPollResponse,
   type ChatPlanStartResponse,
   type ChatPlanStatus,
 } from '../../api/client';
-import type { ModelConfigCheckResult } from '../../api/types';
-import { useAuth } from '../../auth/AuthProvider';
-import { useProjects } from '../ProjectsProvider';
 import { useI18n } from '../../i18n';
 import { explain } from '../../pages/logReasons';
 import { Button, ConfirmDialog } from '../../shared/ui';
@@ -20,25 +15,25 @@ import { Button, ConfirmDialog } from '../../shared/ui';
 /** Default page when the server response is not yet known. */
 export const CHATGPT_DEVICE_PAGE = 'https://auth.openai.com/codex/device';
 
-/** Key of the unfinished device login kept for a project (session-scoped). */
-export function operationStorageKey(projectId: string): string {
-  return `chatgpt_op:${projectId}`;
+/** Key of the unfinished device login kept for an account (session-scoped). */
+export function operationStorageKey(accountId: string): string {
+  return `provider_op:${accountId}`;
 }
 
-function readOperation(projectId: string): string | null {
+function readOperation(accountId: string): string | null {
   try {
-    return sessionStorage.getItem(operationStorageKey(projectId));
+    return sessionStorage.getItem(operationStorageKey(accountId));
   } catch {
     return null;
   }
 }
 
-function writeOperation(projectId: string, operationId: string | null): void {
+function writeOperation(accountId: string, operationId: string | null): void {
   try {
     if (operationId) {
-      sessionStorage.setItem(operationStorageKey(projectId), operationId);
+      sessionStorage.setItem(operationStorageKey(accountId), operationId);
     } else {
-      sessionStorage.removeItem(operationStorageKey(projectId));
+      sessionStorage.removeItem(operationStorageKey(accountId));
     }
   } catch {
     // sessionStorage may be unavailable; the flow still runs in this mount.
@@ -60,19 +55,13 @@ export function pollDelay(interval: number): number {
 }
 
 export interface ChatPlanFieldsProps {
-  /** Fixed project (existing provider card): the project picker is hidden. */
-  projectId?: string;
-  /** Provider name handed to `select`; the server keeps or renames it. */
+  accountId?: string;
+  enabled: boolean;
   name: string;
-  /** True while a login attempt or saved binding owns the form (blocks edits). */
+  timeout: number;
   lock: (value: boolean) => void;
   onSaved: () => Promise<void>;
-  /** Provider master switch for the chatgpt_plan provider (pause keeps auth). */
-  providerEnabled?: boolean;
-  onProviderEnabledChange?: (next: boolean) => void;
-  providerTogglePending?: boolean;
-  /** Last saved model check on the page, if any (availability of the model). */
-  modelCheck?: Pick<ModelConfigCheckResult, 'ok' | 'error_code'> | null;
+  onConnected: (id: string, catalogOk: boolean) => Promise<void>;
 }
 
 interface Attempt {
@@ -87,71 +76,16 @@ type Step =
   | { kind: 'idle' }
   | { kind: 'waiting'; attempt: Attempt; state: 'pending' | 'authorized' }
   | {
-      kind: 'models';
-      attempt: Attempt;
-      models: string[];
-      names: Record<string, string>;
-      model: string;
-    }
-  | {
       kind: 'ended';
       state: Exclude<ChatPlanLoginState, 'pending' | 'authorized' | 'cancelled'>;
       error?: string | null;
     };
 
-export function ChatPlanFields(props: ChatPlanFieldsProps) {
-  const { lang } = useI18n();
-  const { session } = useAuth();
-  const { projects } = useProjects();
-  const [id, setId] = useState('');
-  const owned = projects.filter(
-    (p) => p.owner_participant_id === session?.participant.id && !p.archived,
-  );
-  const project = props.projectId
-    ? owned.find((p) => p.id === props.projectId)
-    : owned.find((p) => p.id === id) ?? owned[0];
-  return (
-    <div className="pm-field pm-chatplan">
-      {project && !props.projectId && (
-        <select
-          aria-label={lang === 'ru' ? 'Проект ChatGPT' : 'ChatGPT project'}
-          value={project.id}
-          onChange={(e) => setId(e.target.value)}
-        >
-          {owned.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
-      )}
-      {project ? (
-        <Connection {...props} key={project.id} project={project.id} />
-      ) : (
-        <p className="muted">
-          {lang === 'ru'
-            ? 'Нужен собственный проект с участником @codex.'
-            : 'Requires a project you own with @codex.'}
-        </p>
-      )}
-    </div>
-  );
-}
-
-function Connection({
-  project,
-  projectId,
-  lock,
-  name,
-  onSaved,
-  providerEnabled,
-  onProviderEnabledChange,
-  providerTogglePending,
-  modelCheck,
-}: ChatPlanFieldsProps & { project: string }) {
+export function ChatPlanFields({ accountId, enabled, name, timeout, lock, onSaved, onConnected }: ChatPlanFieldsProps) {
   const { t, lang } = useI18n();
   const ru = lang === 'ru';
-  const { projects } = useProjects();
+  const account = accountId ?? '00000000-0000-0000-0000-000000000000';
+  const [confirmLogin, setConfirmLogin] = useState(false);
   const [status, setStatus] = useState<ChatPlanStatus>();
   const [step, setStep] = useState<Step>({ kind: 'idle' });
   const [consent, setConsent] = useState(false);
@@ -160,33 +94,24 @@ function Connection({
   const [notice, setNotice] = useState<'' | 'revocation_pending'>('');
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [shownHere, setShownHere] = useState(false);
-
-  const operationRef = useRef<string | null>(readOperation(project));
+  const operationRef = useRef<string | null>(readOperation(account));
   const aliveRef = useRef(true);
   const pollTimer = useRef<number | null>(null);
   const tickTimer = useRef<number | null>(null);
 
   useEffect(() => {
-    lock(
-      Boolean(
-        (projectId && status?.connected) ||
-          shownHere ||
-          step.kind === 'waiting' ||
-          step.kind === 'models',
-      ),
-    );
+    lock(busy || step.kind === 'waiting');
     return () => lock(false);
-  }, [projectId, shownHere, step.kind, status?.connected, lock]);
+  }, [busy, step.kind, lock]);
 
   const fail = useCallback((e: unknown) => {
     setError(e instanceof ApiError ? e.reason_code : 'network_error');
   }, []);
 
   const refresh = useCallback(async () => {
-    const next = await chatPlanRequest<ChatPlanStatus>(project, 'status');
+    const next = await accountRequest<ChatPlanStatus>(account, 'status');
     if (aliveRef.current) setStatus(next);
-  }, [project]);
+  }, [account]);
 
   const stopTimers = useCallback(() => {
     if (pollTimer.current !== null) {
@@ -201,8 +126,8 @@ function Connection({
 
   const clearOperation = useCallback(() => {
     operationRef.current = null;
-    writeOperation(project, null);
-  }, [project]);
+    writeOperation(account, null);
+  }, [account]);
 
   useEffect(() => {
     aliveRef.current = true;
@@ -213,51 +138,26 @@ function Connection({
     };
   }, [refresh, fail, stopTimers]);
 
-  const loadModels = useCallback(
-    async (operationId: string, remaining = 0) => {
-      setBusy(true);
-      setError('');
-      try {
-        const catalog = await chatPlanRequest<ChatPlanModelsResponse>(
-          project,
-          'models',
-          undefined,
-          operationId,
-        );
-        if (!aliveRef.current) return;
-        setStep({
-          kind: 'models',
-          attempt: {
-            operation_id: operationId,
-            user_code: '',
-            verification_url: CHATGPT_DEVICE_PAGE,
-            interval: 2,
-            remaining,
-          },
-          models: catalog.models,
-          names: catalog.names ?? {},
-          model: catalog.models[0] ?? '',
-        });
-      } catch (e) {
-        clearOperation();
-        setStep({
-          kind: 'ended',
-          state: 'failed',
-          error: e instanceof ApiError ? e.reason_code : 'network_error',
-        });
-      } finally {
-        setBusy(false);
-      }
-    },
-    [clearOperation, project],
-  );
+  const finish = useCallback(async (operationId: string) => {
+    if (operationRef.current !== operationId) return;
+    const result = await accountRequest<{provider_id: string; catalog_ok: boolean}>(
+      account, 'finish', {operation_id: operationId, name, timeout_seconds: timeout},
+    );
+    if (!aliveRef.current) return;
+    clearOperation();
+    setStep({kind: 'idle'});
+    setConsent(false);
+    setConfirmLogin(false);
+    await onConnected(result.provider_id, result.catalog_ok);
+    if (accountId && aliveRef.current) await refresh();
+  }, [accountId, account, clearOperation, name, timeout, refresh, onConnected]);
 
   const runPoll = useCallback(
     (operationId: string) => {
       stopTimers();
       const pollOnce = async () => {
         try {
-          const reply = await chatPlanRequest<ChatPlanPollResponse>(project, 'poll', {
+          const reply = await accountRequest<ChatPlanPollResponse>(account, 'poll', {
             operation_id: operationId,
           });
           if (!aliveRef.current || operationRef.current !== operationId) return;
@@ -293,7 +193,7 @@ function Connection({
                 : s,
             );
             stopTimers();
-            await loadModels(operationId, reply.remaining_s);
+            await finish(operationId);
             return;
           }
           stopTimers();
@@ -333,18 +233,18 @@ function Connection({
         );
       }, 1000);
     },
-    [clearOperation, loadModels, project, stopTimers],
+    [clearOperation, finish, account, stopTimers],
   );
 
   // Resume an unfinished attempt after a reload: the operation id lives in
-  // sessionStorage under the project key and the server answers its state.
+  // sessionStorage under the account key and the server answers its state.
   useEffect(() => {
     const saved = operationRef.current;
     if (!saved) return;
     let cancelled = false;
     void (async () => {
       try {
-        const reply = await chatPlanRequest<ChatPlanPollResponse>(project, 'poll', {
+        const reply = await accountRequest<ChatPlanPollResponse>(account, 'poll', {
           operation_id: saved,
         });
         if (cancelled || !aliveRef.current) return;
@@ -373,7 +273,7 @@ function Connection({
               remaining: reply.remaining_s,
             },
           });
-          await loadModels(saved, reply.remaining_s);
+          await finish(saved);
         } else {
           clearOperation();
           setStep(
@@ -392,7 +292,7 @@ function Connection({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project]);
+  }, [account]);
 
   async function perform(task: () => Promise<void>) {
     setBusy(true);
@@ -413,12 +313,12 @@ function Connection({
     setBusy(true);
     void (async () => {
       try {
-        const started = await chatPlanRequest<ChatPlanStartResponse>(project, 'start', {
+        const started = await accountRequest<ChatPlanStartResponse>(account, 'start', {
           consent: true,
         });
         if (!aliveRef.current) return;
         operationRef.current = started.operation_id;
-        writeOperation(project, started.operation_id);
+        writeOperation(account, started.operation_id);
         setStep({
           kind: 'waiting',
           state: 'pending',
@@ -444,7 +344,7 @@ function Connection({
       stopTimers();
       clearOperation();
       try {
-        const result = await chatPlanRequest<ChatPlanActionResult>(project, 'cancel', {
+        const result = await accountRequest<ChatPlanActionResult>(account, 'cancel', {
           operation_id: operationId,
         });
         if (result.revocation_pending) setNotice('revocation_pending');
@@ -454,37 +354,18 @@ function Connection({
       setStep({ kind: 'idle' });
       setCopied(false);
     },
-    [clearOperation, project, stopTimers],
+    [clearOperation, account, stopTimers],
   );
-
-  async function assign(operationId: string, model: string) {
-    await perform(async () => {
-      await chatPlanRequest(project, 'select', {
-        operation_id: operationId,
-        model_id: model,
-        name,
-        revision: status?.revision ?? null,
-        participant_id: status?.participant_id ?? null,
-        consent: true,
-      });
-      clearOperation();
-      setStep({ kind: 'idle' });
-      setConsent(false);
-      setShownHere(true);
-      await refresh();
-      await onSaved();
-    });
-  }
 
   async function disconnect() {
     setConfirmDisconnect(false);
     await perform(async () => {
-      const result = await chatPlanRequest<ChatPlanActionResult>(project, 'disconnect');
+      const result = await accountRequest<ChatPlanActionResult>(account, 'disconnect');
       stopTimers();
       clearOperation();
       setStep({ kind: 'idle' });
       setConsent(false);
-      setShownHere(false);
+      setConfirmLogin(false);
       setNotice(result.revocation_pending ? 'revocation_pending' : '');
       await refresh();
       await onSaved();
@@ -499,101 +380,14 @@ function Connection({
     );
   }
 
-  if (status?.provider_id && !projectId && !shownHere && step.kind === 'idle' && !status.connected) {
-    return (
-      <p className="muted">
-        {ru
-          ? 'Для этого проекта откройте существующее подключение ChatGPT.'
-          : 'Open the existing ChatGPT connection for this project.'}
-      </p>
-    );
-  }
-
-  const blockedReason =
-    error ||
-    status?.reason ||
-    (status && status.enabled && !status.participant_id ? 'codex_missing' : '');
-
+  const blockedReason = error || status?.reason;
   const isConnected = Boolean(status?.connected);
-  const active = providerEnabled ?? true;
-  const availabilityCheck = modelCheck ?? null;
-  const availabilityText = availabilityCheck
-    ? availabilityCheck.ok
-      ? t('chatplan.availabilityChecked')
-      : `${t('chatplan.availabilityFailed')}: ${explain(
-          availabilityCheck.error_code ?? 'provider_error',
-          ru,
-        )}`
-    : isConnected && status?.model
-      ? t('chatplan.availabilityNotChecked')
-      : t('chatplan.availabilityNone');
-  const projectName = projects.find((p) => p.id === project)?.name ?? project;
-
   return (
-    <div className="pm-chatplan-fields">
-      {status ? (
-        <div className="pm-chatplan-status">
-          <p className="pm-chatplan-line">
-            <b>{t('chatplan.authorization')}:</b>{' '}
-            <span
-              className={`pm-status-pill ${isConnected ? 'good' : ''}`}
-              data-testid="chatplan-auth-state"
-            >
-              <i aria-hidden="true" />
-              {isConnected ? t('chatplan.authDone') : t('chatplan.authNone')}
-            </span>
-          </p>
-          {isConnected && (
-            <>
-              <dl className="pm-chatplan-details" data-testid="chatplan-details">
-                <dt>{t('chatplan.account')}</dt>
-                <dd>
-                  {status.account_email ?? '—'}
-                  {status.plan_type ? <span className="chip">{status.plan_type}</span> : null}
-                </dd>
-                <dt>{t('chatplan.project')}</dt>
-                <dd>{projectName}</dd>
-                <dt>{t('chatplan.colleague')}</dt>
-                <dd>@codex</dd>
-                <dt>{t('chatplan.model')}</dt>
-                <dd>{status.model ?? '—'}</dd>
-              </dl>
-              <p className="pm-chatplan-line">
-                <b>{t('chatplan.providerActive')}:</b>{' '}
-                <span
-                  className={`pm-status-pill ${active ? 'good' : ''}`}
-                  data-testid="chatplan-provider-state"
-                >
-                  <i aria-hidden="true" />
-                  {active ? t('chatplan.providerOn') : t('chatplan.providerOff')}
-                </span>
-              </p>
-              <p className="pm-chatplan-line">
-                <b>{t('chatplan.availability')}:</b>{' '}
-                <span
-                  className={`pm-status-pill ${
-                    availabilityCheck ? (availabilityCheck.ok ? 'good' : 'bad') : 'wait'
-                  }`}
-                  data-testid="chatplan-model-state"
-                >
-                  <i aria-hidden="true" />
-                  {availabilityText}
-                </span>
-              </p>
-            </>
-          )}
-        </div>
-      ) : null}
-
+    <div className="pm-field" data-testid="chatplan-card">
       {blockedReason && (
         <p role="alert" className="log-error">
           {explain(blockedReason, ru)} · {blockedReason}
         </p>
-      )}
-      {blockedReason === 'codex_missing' && (
-        <Link className="link" to={'/projects/' + project + '/team'}>
-          {t('chatplan.projectTeam')}
-        </Link>
       )}
       {blockedReason && !status && (
         <Button disabled={busy} onClick={() => void perform(refresh)}>
@@ -606,29 +400,29 @@ function Connection({
         </p>
       )}
 
-      {/* Consent is asked at connection time; status is visible without it. */}
-      {status?.enabled && status.participant_id && !isConnected && step.kind === 'idle' && (
+      {step.kind === 'idle' && isConnected && (
+        <details>
+          <summary>{t('chatplan.account')} · {status?.needs_login
+            ? (ru ? 'Требуется новый вход' : 'Sign in again')
+            : (ru ? 'Доступ сохранён' : 'Access saved')}</summary>
+          <p>{status?.account_email || (ru ? 'Адрес аккаунта недоступен' : 'Account email unavailable')}</p>
+          <Button variant="danger" disabled={busy} onClick={() => setConfirmDisconnect(true)}
+            data-testid="chatplan-disconnect">{t('chatplan.disconnect')}</Button>
+        </details>
+      )}
+      {step.kind === 'idle' && status?.enabled && !isConnected && !confirmLogin && (
+        <Button onClick={() => setConfirmLogin(true)} disabled={!enabled || !name || busy || !Number.isInteger(timeout) || timeout < 1 || timeout > 600}
+          data-testid="chatplan-authorize">{t('chatplan.authorize')}</Button>
+      )}
+      {((step.kind === 'idle' && confirmLogin && !isConnected) || step.kind === 'ended') && (
         <>
           <label className="pm-chatplan-consent">
-            <input
-              type="checkbox"
-              checked={consent}
-              disabled={busy}
-              onChange={(e) => setConsent(e.target.checked)}
-            />
+            <input type="checkbox" checked={consent} disabled={busy} onChange={(e) => setConsent(e.target.checked)} />
             <span>{t('chatplan.consent')}</span>
           </label>
-          <div className="log-tools">
-            <Button
-              variant="primary"
-              disabled={!consent || busy}
-              onClick={start}
-              data-testid="chatplan-start"
-            >
-              {t('chatplan.authorize')}
-            </Button>
-            {busy && <span role="status">{t('chatplan.waiting')}</span>}
-          </div>
+          {step.kind === 'idle' && <Button data-testid="chatplan-start" disabled={!enabled || !consent || busy} onClick={start}>
+            {ru ? 'Получить код' : 'Get code'}
+          </Button>}
         </>
       )}
 
@@ -669,7 +463,7 @@ function Connection({
           )}
           <div className="log-tools">
             <Button
-              disabled={busy}
+              disabled={busy || step.state === 'authorized'}
               onClick={() => void cancelLogin(step.attempt.operation_id)}
               data-testid="chatplan-cancel"
             >
@@ -677,52 +471,6 @@ function Connection({
             </Button>
             {busy && <span role="status">{t('chatplan.waiting')}</span>}
           </div>
-        </div>
-      )}
-
-      {step.kind === 'models' && (
-        <div className="pm-chatplan-models" data-testid="chatplan-models">
-          <p className="muted">{t('chatplan.pickModel')}</p>
-          {step.models.length === 0 ? (
-            <p role="alert" className="log-error">
-              {explain('chatgpt_no_models', ru)}
-            </p>
-          ) : (
-            <>
-              <label htmlFor="chatplan-model-select">{t('chatplan.model')}</label>
-              <select
-                id="chatplan-model-select"
-                value={step.model}
-                onChange={(e) =>
-                  setStep((s) =>
-                    s.kind === 'models' ? { ...s, model: e.target.value } : s,
-                  )
-                }
-              >
-                {step.models.map((m) => (
-                  <option key={m} value={m}>
-                    {step.names[m] ?? m}
-                  </option>
-                ))}
-              </select>
-              <div className="log-tools">
-                <Button
-                  variant="primary"
-                  disabled={!step.model || busy}
-                  onClick={() => void assign(step.attempt.operation_id, step.model)}
-                  data-testid="chatplan-assign"
-                >
-                  {t('chatplan.assign')}
-                </Button>
-                <Button
-                  disabled={busy}
-                  onClick={() => void cancelLogin(step.attempt.operation_id)}
-                >
-                  {t('chatplan.cancel')}
-                </Button>
-              </div>
-            </>
-          )}
         </div>
       )}
 
@@ -739,7 +487,7 @@ function Connection({
           <div className="log-tools">
             <Button
               variant="primary"
-              disabled={!consent || busy}
+              disabled={!enabled || !consent || busy}
               onClick={start}
               data-testid="chatplan-retry"
             >
@@ -748,72 +496,6 @@ function Connection({
           </div>
         </div>
       )}
-
-      {isConnected && step.kind === 'idle' && (
-        <>
-          <label className="pm-chatplan-consent">
-            <input
-              type="checkbox"
-              checked={consent}
-              disabled={busy}
-              onChange={(e) => setConsent(e.target.checked)}
-            />
-            <span>{t('chatplan.consent')}</span>
-          </label>
-          <div className="log-tools">
-            <Button
-              disabled={busy || !status?.enabled || !consent}
-              onClick={start}
-              title={consent ? undefined : t('chatplan.consentRequired')}
-              data-testid="chatplan-relogin"
-            >
-              {t('chatplan.retry')}
-            </Button>
-            <Button
-              variant="danger"
-              disabled={busy}
-              onClick={() => setConfirmDisconnect(true)}
-              data-testid="chatplan-disconnect"
-            >
-              {t('chatplan.disconnect')}
-            </Button>
-            <Link className="link" to={'/projects/' + project + '/discussions'}>
-              {t('chatplan.toDiscussions')}
-            </Link>
-          </div>
-        </>
-      )}
-
-      {isConnected && onProviderEnabledChange && (
-        <div className="pm-master-switch">
-          <div>
-            <b>{t('chatplan.providerActive')}</b>
-            <small>{t('chatplan.providerPauseHelp')}</small>
-          </div>
-          <label className="pm-activity-switch">
-            <input
-              type="checkbox"
-              role="switch"
-              aria-label={t('chatplan.providerActiveAria')}
-              data-testid="chatplan-provider-switch"
-              checked={providerEnabled ?? true}
-              disabled={providerTogglePending}
-              onChange={(e) => onProviderEnabledChange(e.target.checked)}
-            />
-            <span className="pm-switch-track" aria-hidden="true" />
-          </label>
-        </div>
-      )}
-
-      {isConnected && step.kind === 'idle' && (
-        <p className="muted">{t('chatplan.usageHint')}</p>
-      )}
-
-      <div className="log-tools">
-        <Link className="link" to={'/logs?tab=auth&project=' + project}>
-          {t('chatplan.diagnostics')}
-        </Link>
-      </div>
 
       <ConfirmDialog
         open={confirmDisconnect}
