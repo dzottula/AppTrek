@@ -16,6 +16,7 @@ from urllib.parse import parse_qs
 import httpx
 import jwt
 import pytest
+from app.models.gateway import ModelConfig
 from alembic import command
 from alembic.config import Config
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -984,3 +985,48 @@ def test_plan_provider_lists_account_auth_and_counts_its_models(client, csrf_and
     assert (toggled.json()["provider"]["models_total"], toggled.json()["provider"]["models_enabled"]) == (1, 1)
     assert toggled.json()["provider"]["project_id"] == str(plan.project_id)
     assert client.post(path + "status", headers=headers).json()["connected"] is True
+
+
+@pytest.mark.parametrize("catalog_failure", [False, True])
+def test_provider_login_without_project(client, csrf_and_owner, session_factory, settings, codex, routed,
+                                        catalog_failure):
+    csrf, _ = csrf_and_owner
+    headers = {"X-CSRF-Token": csrf}
+    path = f"/api/v1/model-accounts/{uuid.UUID(int=0)}/"
+    assert client.post(path + "start", json={"consent": False}, headers=headers).status_code == 422
+    started = client.post(path + "start", json={"consent": True}, headers=headers)
+    assert started.status_code == 200, started.text
+    assert started.headers["cache-control"] == "no-store"
+    op = started.json()["operation_id"]
+    assert _poll(client, path, headers, op).json()["state"] == "authorized"
+    if catalog_failure:
+        codex.models = None
+    body = {"operation_id": op, "name": "Synthetic", "timeout_seconds": 25}
+    complete = client.post(path + "finish", json=body, headers=headers)
+    assert complete.status_code == 200, complete.text
+    assert complete.json()["catalog_ok"] is not catalog_failure
+    assert client.post(path + "finish", json=body, headers=headers).status_code >= 400
+    plan = _plan(session_factory)
+    assert plan.project_id is None and plan.colleague_id is None
+    account = f"/api/v1/model-accounts/{plan.provider_id}/"
+    status = client.post(account + "status", headers=headers)
+    assert status.json()["connected"] is True
+    assert "access_token" not in status.text
+    assert "@" not in (status.json()["account_email"] or "") or "***@" in status.json()["account_email"]
+    assert client.post(account + "disconnect").status_code == 403
+    assert client.post(account + "status", headers=headers).json()["connected"]
+    with session_factory.begin() as db:
+        current = db.get(ChatPlan, plan.provider_id)
+        saved = oauth.unseal(settings, current.credentials)
+        current.credentials = oauth.seal(settings, {**saved, "expires": 0})
+    codex.models = [{"slug": "one-more", "visibility": "list"}]
+    check = client.post(f"/api/v1/model-providers/{plan.provider_id}/test", headers=headers)
+    assert check.status_code == 200 and check.json()["ok"], check.text
+    assert check.json()["models_discovered"] == 1
+    assert codex.grants[-1]["grant_type"] == ["refresh_token"]
+    with session_factory() as db:
+        models = db.scalars(select(ModelConfig).where(ModelConfig.provider_id == plan.provider_id)).all()
+        assert len(models) == (0 if catalog_failure else 2)
+        assert not any(m.is_enabled for m in models)
+    assert client.post(account + "disconnect", headers=headers).json()["connected"] is False
+    assert not client.post(account + "status", headers=headers).json()["connected"]

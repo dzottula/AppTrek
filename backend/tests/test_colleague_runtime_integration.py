@@ -815,7 +815,7 @@ def test_manifest_truncates_low_priority_sources(
     gateway: ScriptedGateway,
 ):
     csrf, _ = csrf_and_owner
-    _agent(client, csrf)
+    _, config, _ = _agent(client, csrf)
     project = _create_project(client, csrf)
     discussion = _create_discussion(client, csrf, project["id"])
 
@@ -824,7 +824,7 @@ def test_manifest_truncates_low_priority_sources(
         json={
             "key": "notes/design.md",
             "title": "Design",
-            "content": "A long design document body " * 50,
+            "content": "A long design document body " * 500,
         },
         headers={"X-CSRF-Token": csrf},
     )
@@ -832,7 +832,8 @@ def test_manifest_truncates_low_priority_sources(
 
     for index in range(4):
         _post_message(client, csrf, discussion["id"], f"message {index}")
-    settings.colleague_context_token_limit = 30
+    assert client.patch(f"/api/v1/model-configs/{config['id']}", json={"context_window": 1800},
+                        headers={"X-CSRF-Token": csrf}).status_code == 200
     gateway.queue = [{"content": "ok"}]
 
     _post_message(
@@ -843,7 +844,7 @@ def test_manifest_truncates_low_priority_sources(
     run = _only_run(client, discussion["id"])
     assert run["status"] == "completed"
     manifest = client.get(f"/api/v1/runs/{run['id']}").json()["manifest"]
-    assert manifest["token_limit"] == 30
+    assert manifest["token_limit"] == 1800
     assert manifest["truncated"] is True
     assert manifest["dropped_items"]
 
@@ -998,14 +999,15 @@ def test_context_overflow_on_a_later_step_blocks_before_provider(
     gateway: ScriptedGateway,
 ):
     csrf, _ = csrf_and_owner
-    _agent(client, csrf)
+    _, config, _ = _agent(client, csrf)
     project = _create_project(client, csrf)
     discussion = _create_discussion(client, csrf, project["id"])
     gateway.queue = [
-        {"tool_calls": [_tool("list_tasks", {})]},
+        {"content": "synthetic history " * 400, "tool_calls": [_tool("list_tasks", {})]},
         {"content": "never reached"},
     ]
-    settings.colleague_context_token_limit = 30
+    assert client.patch(f"/api/v1/model-configs/{config['id']}", json={"context_window": 1450},
+                        headers={"X-CSRF-Token": csrf}).status_code == 200
 
     _post_message(client, csrf, discussion["id"], "@alice посмотри")
     _run_worker(session_factory, settings, gateway)
@@ -1015,7 +1017,7 @@ def test_context_overflow_on_a_later_step_blocks_before_provider(
     assert run["error_code"] == "context_overflow"
     assert len(gateway.calls) == 1
     detail = client.get(f"/api/v1/runs/{run['id']}").json()
-    assert detail["manifest"]["token_limit"] == 30
+    assert detail["manifest"]["token_limit"] == 1450
 
 
 @pytest.mark.parametrize(
@@ -1023,11 +1025,11 @@ def test_context_overflow_on_a_later_step_blocks_before_provider(
     [
         (4096, 4096, "model"),
         (8192, 8192, "model"),
-        (131072, 24000, "policy"),
-        (272000, 24000, "policy"),
+        (131072, 131072, "model"),
+        (272000, 272000, "model"),
     ],
 )
-def test_context_limit_follows_the_chosen_window_and_the_system_policy(
+def test_context_limit_follows_the_chosen_window_for_each_model(
     client: TestClient,
     csrf_and_owner,
     session_factory,
@@ -1050,7 +1052,7 @@ def test_context_limit_follows_the_chosen_window_and_the_system_policy(
     assert (limits["chosen"], limits["effective_context"], limits["limited_by"]) == (
         context_window, token_limit, limited_by,
     )
-    assert (limits["system_limit"], limits["reserve"]) == (24000, 512)
+    assert (limits["system_limit"], limits["reserve"]) == (None, 512)
     assert limits["effective_prompt"] == token_limit - 512
 
     project = _create_project(client, csrf)
@@ -1065,7 +1067,7 @@ def test_context_limit_follows_the_chosen_window_and_the_system_policy(
     manifest = client.get(f"/api/v1/runs/{run['id']}").json()["manifest"]
     assert (manifest["token_limit"], manifest["breakdown"]["reserve"]) == (token_limit, 512)
     assert manifest["token_estimate"] == (
-        manifest["breakdown"]["system"] + manifest["breakdown"]["history"]
+        sum(manifest["breakdown"].values())
     )
     assert limits["max_output"]["colleague"] == limits["max_output"]["effective"] == 128
     assert gateway.calls[0]["max_tokens"] == 128
@@ -1102,10 +1104,10 @@ def test_window_at_or_below_the_reserve_leaves_no_prompt_budget(
     run = _only_run(client, discussion["id"])
     assert run["status"] == "blocked"
     assert run["error_code"] == "context_overflow"
-    assert len(gateway.calls) == 1
+    assert not gateway.calls
     manifest = client.get(f"/api/v1/runs/{run['id']}").json()["manifest"]
     assert (manifest["token_limit"], manifest["breakdown"]["reserve"]) == (512, 512)
-    assert gateway.calls[0]["max_tokens"] == 128
+    assert manifest["token_estimate"] > manifest["token_limit"]
 
 
 def test_propose_task_rejects_invalid_source_ref(

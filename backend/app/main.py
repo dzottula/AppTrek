@@ -185,7 +185,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def safe_validation(request, exc):
         from fastapi.exception_handlers import request_validation_exception_handler
         if any(part in request.url.path for part in (
-            "/model-providers", "/chatgpt/", "/auth/", "/invitations/"
+            "/model-providers", "/model-accounts/", "/chatgpt/", "/auth/", "/invitations/"
         )):
             return JSONResponse({"detail": "invalid_request"}, status_code=422)
         return await request_validation_exception_handler(request, exc)

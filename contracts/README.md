@@ -22,3 +22,25 @@ POST /api/v1/auth/password takes current_password and new_password. On success
 other sessions and pending login challenges are invalidated. TOTP remains enabled
 if configured. Both mutations require the current session and CSRF header.
 Never log request bodies or authentication material.
+
+
+## Provider account sign-in
+
+Session administrators manage their own account via POST under
+`/api/v1/model-accounts/{account_id}/`. Use the saved provider UUID or the
+nil UUID to start a new connection. The owner and session come from the
+server. Send the session CSRF header on each request.
+
+- `status` returns the stored connection state and masked account label. It does
+  not test model availability.
+- `start` requires explicit consent. Display the returned device code locally.
+  Send the operation ID to `poll` at the requested interval, or to `cancel`.
+- After approval, send `operation_id`, `name` and `timeout_seconds` to `finish`.
+  Check `catalog_ok` separately. Discovered models start disabled. No project,
+  colleague, model assignment or generation is created by signing in.
+- `disconnect` clears access locally and reports pending remote revocation.
+  Disabling the provider only pauses requests.
+
+The model limits response now returns a null `system_limit`. The chosen size
+is bounded by the reported model maximum. `reserve` includes the full effective
+answer allowance and is at least `reserve_floor`. Prompt sizes are estimates.

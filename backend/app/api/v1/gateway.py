@@ -329,7 +329,7 @@ def list_model_providers(
             plan = db.get(ChatPlan, provider.id)
             if not plan or plan.owner_id != principal.participant_id:
                 continue
-            item["project_id"] = str(plan.project_id)
+            item["project_id"] = str(plan.project_id) if plan.project_id else None
         providers.append(item)
     return {"providers": providers}
 
@@ -387,9 +387,9 @@ def create_model_provider(
 
 
 # A plan provider (chatgpt_plan) carries no credentials of its own: the account
-# binding holds them. Only the display name and the pause switch may change
+# binding holds them. Only the display name, timeout and pause switch may change
 # here; every technical field stays closed (``chatgpt_access``).
-PLAN_PROVIDER_FIELDS = frozenset({"name", "is_enabled"})
+PLAN_PROVIDER_FIELDS = frozenset({"name", "is_enabled", "timeout_seconds"})
 PLAN_CONFIG_FIELDS = frozenset(
     {"is_enabled", "context_window", "context_window_declared", "max_output_tokens"}
 )
@@ -411,6 +411,8 @@ def patch_model_provider(
         plan = _plan_owner(db, principal, provider)
         if not set(body.model_fields_set) <= PLAN_PROVIDER_FIELDS:
             chat_oauth.deny("chatgpt_access", 403)
+        if body.timeout_seconds is not None:
+            provider.timeout_seconds = body.timeout_seconds
         if body.name is not None:
             provider.name = body.name
         if body.is_enabled is not None:
@@ -427,7 +429,7 @@ def patch_model_provider(
         _commit(db)
         counts = _model_counts(db, [provider.id]).get(provider.id, (0, 0))
         item = model_provider_dict(provider, settings, counts)
-        item["project_id"] = str(plan.project_id)
+        item["project_id"] = str(plan.project_id) if plan.project_id else None
         return {"provider": item}
     _ordinary(provider)
 
@@ -553,7 +555,8 @@ def test_model_provider(
     _require_admin(db, principal)
     settings: Settings = get_settings(request)
     provider = _provider_or_404(db, provider_id)
-    _require_testable(provider)
+    plan = _plan_owner(db, principal, provider) if provider.kind == plan_chat.KIND else None
+    _require_enabled_provider(provider)
 
     request.state.diagnostic = ("models", "provider_test", principal.participant_id, None)
     request.state.provider = request.path_params.get("provider_id") or getattr(body, "provider_id", None)
@@ -566,12 +569,17 @@ def test_model_provider(
         )
 
     egress = gateway.resolve_egress(provider.base_url, settings)
-    result = gateway.test_connection(
-        db,
-        settings=settings,
-        provider=provider,
-        transport=getattr(request.app.state, "gateway_transport", None),
-    )
+    if plan:
+        result = gateway.refresh_plan_models(db, settings=settings, provider=provider,
+                                             plan=plan, save=False)
+        result.update(method="models_list", checked_at=utcnow().isoformat())
+    else:
+        result = gateway.test_connection(
+            db,
+            settings=settings,
+            provider=provider,
+            transport=getattr(request.app.state, "gateway_transport", None),
+        )
     request.state.failure = result["error_code"]
     _audit(
         db,
@@ -1760,7 +1768,7 @@ def _ordinary(provider):
 
 def _plan_owner(db: Session, principal: Principal, provider: ModelProvider) -> ChatPlan:
     """A plan provider belongs to its owner only; another admin gets the same refusal."""
-    plan = db.get(ChatPlan, provider.id)
+    plan = db.get(ChatPlan, provider.id, with_for_update=True)
     if plan is None or plan.owner_id != principal.participant_id:
         chat_oauth.deny("chatgpt_access", 403)
     return plan
@@ -1770,6 +1778,9 @@ def _binding(db, request, project_id, principal, *, disconnect=False):
     settings = get_settings(request)
     if principal.auth_kind != "session" or not principal.session:
         chat_oauth.deny("chatgpt_access", 403)
+    if getattr(request.state, "account_scope", False):
+        # Account routes establish the owner and provider before reusing the device flow.
+        return settings, request.state.account_plan
     stage = request.url.path.rsplit("/", 1)[-1]
     if stage != "status":
         request.state.diagnostic = ("auth", stage, principal.participant_id, project_id)
@@ -1784,6 +1795,11 @@ def _binding(db, request, project_id, principal, *, disconnect=False):
 
 
 def _save_plan(db, request, plan, action, result="allow", reason=None):
+    if getattr(request.state, "account_scope", False):
+        _audit(db, request, action="chatgpt." + action, result=result, actor=plan.owner_id,
+               target_type="model_provider", target_id=str(request.state.account_id), reason=reason)
+        _commit(db)
+        return
     _audit(db, request, action="chatgpt." + action, result=result, actor=plan.owner_id,
            target_type="project", target_id=str(plan.project_id), project_id=plan.project_id,
            reason=reason)
@@ -2143,3 +2159,141 @@ def select_plan(project_id: uuid.UUID, body: PlanSelection, request: Request,
     plan.consent_at = utcnow()
     _save_plan(db, request, plan, "select")
     return {"connected": True, "model": body.model_id}
+
+
+# Account credentials belong to the owner. Signing in grants no project access.
+# Use a namespaced staging key, independent of any project or colleague.
+def _account_scope(db, request, principal, account_id, *, outbound=False):
+    enforce_scope(principal, "models:write")
+    _require_admin(db, principal)
+    if principal.auth_kind != "session" or not principal.session:
+        chat_oauth.deny("chatgpt_access", 403)
+    settings = get_settings(request)
+    owner = principal.participant_id
+    plan = None
+    if account_id.int:
+        plan = db.get(ChatPlan, account_id, with_for_update=True)
+        if not plan or plan.owner_id != owner:
+            chat_oauth.deny("chatgpt_access", 403)
+        if outbound:
+            _require_enabled_provider(_provider_or_404(db, account_id))
+        if plan.project_id and outbound:
+            plan_chat.check_member(db, plan.project_id, owner, owner=True)
+    if outbound:
+        plan_chat.proxy(settings)
+    stage = request.url.path.rsplit("/", 1)[-1]
+    if stage != "status":
+        request.state.diagnostic = ("auth", stage, owner, None)
+    request.state.account_scope = True
+    request.state.account_plan = plan
+    request.state.account_id = account_id
+    return uuid.uuid5(owner, "provider-login/" + str(account_id))
+
+
+@router.post("/model-accounts/{account_id}/status")
+def account_status(account_id: uuid.UUID, request: Request, response: Response,
+                   principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
+    _account_scope(db, request, principal, account_id)
+    response.headers["Cache-Control"] = "no-store"
+    plan = request.state.account_plan
+    settings = get_settings(request)
+    saved = {}
+    if plan and plan.credentials and plan.consent_at:
+        try:
+            saved = chat_oauth.unseal(settings, plan.credentials)
+        except DomainError:
+            pass
+    email = _label(saved.get("email"))
+    masked = None
+    if email and "@" in email:
+        masked = email[:1] + "***@" + email.rsplit("@", 1)[1]
+    enabled = chat_oauth.enabled(settings)
+    stored = bool(saved.get("access_token"))
+    return {"enabled": enabled, "connected": stored,
+            "needs_login": stored and not saved.get("refresh_token") and (saved.get("expires") or 0) <= time.time(),
+            "account_email": masked, "reason": None if enabled else "chatgpt_disabled"}
+
+
+@router.post("/model-accounts/{account_id}/start")
+def account_start(account_id: uuid.UUID, body: PlanConsent, request: Request,
+                  principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
+    key = _account_scope(db, request, principal, account_id, outbound=True)
+    return start_login(key, body, request, principal, db)
+
+
+@router.post("/model-accounts/{account_id}/poll")
+def account_poll(account_id: uuid.UUID, body: PlanPoll, request: Request,
+                 principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
+    key = _account_scope(db, request, principal, account_id, outbound=True)
+    return poll_login(key, body, request, principal, db)
+
+
+@router.post("/model-accounts/{account_id}/cancel")
+def account_cancel(account_id: uuid.UUID, body: PlanPoll, request: Request,
+                   principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
+    key = _account_scope(db, request, principal, account_id)
+    return cancel_login(key, body, request, principal, db)
+
+
+@router.post("/model-accounts/{account_id}/disconnect")
+def account_disconnect(account_id: uuid.UUID, request: Request,
+                       principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
+    key = _account_scope(db, request, principal, account_id)
+    plan = request.state.account_plan
+    if not plan:
+        chat_oauth.deny("chatgpt_state")
+    if plan.project_id:
+        # Invalidate outstanding project logins as well as account logins.
+        pending = db.get(PlanLogin, plan.project_id, with_for_update=True)
+        if pending and pending.owner_id == principal.participant_id:
+            pending.credentials = pending.pending = pending.session_id = pending.expires = None
+    return disconnect_plan(key, request, principal, db)
+
+
+class AccountFinish(PlanPoll):
+    name: str
+    timeout_seconds: int = 30
+
+
+@router.post("/model-accounts/{account_id}/finish")
+def account_finish(account_id: uuid.UUID, body: AccountFinish, request: Request,
+                   principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
+    key = _account_scope(db, request, principal, account_id, outbound=True)
+    settings = get_settings(request)
+    if not chat_oauth.enabled(settings):
+        chat_oauth.deny("chatgpt_disabled", 403)
+    login = _login(db, key, principal)
+    attempt = _attempt(settings, login, body.operation_id)
+    if (attempt["state"] != "authorized" or not login.credentials
+            or login.host_id != db.scalar(text("SELECT host_id FROM siwc_instance"))
+            or not 1 <= body.timeout_seconds <= 600 or not 1 <= len(body.name.strip()) <= 200):
+        chat_oauth.deny("chatgpt_state")
+    plan = request.state.account_plan
+    if not plan:
+        provider = ModelProvider(id=uuid.uuid4(), name=body.name.strip(),
+                                 base_url=chat_oauth.RESOURCE, kind=plan_chat.KIND,
+                                 timeout_seconds=body.timeout_seconds, created_by=login.owner_id,
+                                 allow_unknown_cost=True, unknown_cost_reserve=1)
+        db.add(provider)
+        db.flush()
+        plan = ChatPlan(provider_id=provider.id, owner_id=login.owner_id, host_id=login.host_id)
+        db.add(plan)
+    else:
+        provider = _provider_or_404(db, account_id)
+        saved = chat_oauth.unseal(settings, login.credentials)
+        if _bound_sub(settings, plan) not in (None, saved["sub"]):
+            chat_oauth.deny("chatgpt_account_changed")
+    request.state.account_id = provider.id
+    request.state.operation = login.operation_id
+    plan.credentials, plan.host_id, plan.consent_at = login.credentials, login.host_id, utcnow()
+    login.credentials = login.pending = login.session_id = login.expires = None
+    db.flush()
+    # A catalog error must not turn a successful login into a failed login.
+    result = gateway.refresh_plan_models(db, settings=settings, provider=provider, plan=plan)
+    _audit(db, request, action="model.provider.refresh_models",
+           result="allow" if result["ok"] else "deny", actor=principal.participant_id,
+           target_type="model_provider", target_id=str(provider.id),
+           details={"created": result["created"], "error_code": result["error_code"]})
+    _save_plan(db, request, plan, "connect")
+    return {"connected": True, "provider_id": provider.id, "catalog_ok": result["ok"],
+            "catalog_error": result.get("error_code")}

@@ -295,7 +295,7 @@ def _connected_plan(client, csrf, session_factory, codex, monkeypatch, routed):
 # --- 1. Pause switch on the plan provider ----------------------------------
 
 
-def test_plan_provider_pause_keeps_the_binding_and_only_allows_name_and_enabled(
+def test_plan_provider_pause_keeps_the_binding_and_allows_name_timeout_and_enabled(
     client, codex, settings, routed, session_factory, monkeypatch
 ):
     csrf, _ = _bootstrap(client)
@@ -305,12 +305,13 @@ def test_plan_provider_pause_keeps_the_binding_and_only_allows_name_and_enabled(
         consent_at = db.get(ChatPlan, plan.provider_id).consent_at
     url = f"/api/v1/model-providers/{plan.provider_id}"
 
-    # Any technical field is refused for the account-bound provider.
+    changed = client.patch(url, json={"timeout_seconds": 5}, headers=headers)
+    assert changed.json()["provider"]["timeout_seconds"] == 5
+    # Account secrets and endpoint remain pinned.
     for body in (
         {"base_url": "http://127.0.0.1:9999/v1"},
         {"kind": "openai_compatible"},
         {"api_key": "secret"},
-        {"timeout_seconds": 5},
         {"max_output_tokens": 2048},
         {"allow_unknown_cost": True},
         {"unknown_cost_reserve": 1.0},
@@ -552,6 +553,12 @@ def test_plan_refresh_models_refuses_a_non_owner_admin(
                           role="admin", now=utcnow())
         db.commit()
     calls = len(codex.requests)
+    for action, payload in (("status", {}), ("start", {"consent": True}), ("disconnect", {})):
+        refused = other.post(f"/api/v1/model-accounts/{plan.provider_id}/{action}",
+                             json=payload, headers=other_headers)
+        assert refused.status_code == 403
+    assert other.post(f"/api/v1/model-providers/{plan.provider_id}/test",
+                      headers=other_headers).status_code == 403
     denied = other.post(
         f"/api/v1/model-providers/{plan.provider_id}/refresh-models", headers=other_headers
     )

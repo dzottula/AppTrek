@@ -358,8 +358,8 @@ class ChatPlan(Base):
 
     __tablename__ = "chat_plan"
     provider_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("model_provider.id"), primary_key=True)
-    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("project.id"), unique=True)
-    colleague_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleague.id"), unique=True)
+    project_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("project.id"), unique=True)
+    colleague_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("colleague.id"), unique=True)
     owner_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("participant.id"))
     host_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     pending: Mapped[str | None] = mapped_column(Text)

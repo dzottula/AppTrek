@@ -1433,15 +1433,16 @@ def test_model_limits_are_returned_with_their_sources(client: TestClient):
     config = response.json()["config"]
     assert (config["context_window"], config["context_window_declared"]) == (131072, 200000)
     assert config["max_output_tokens"] == 4096
-    # The system policy binds the chosen window; the provider ceiling binds the answer.
+    # The model sets the window and the full answer ceiling is reserved.
     assert config["limits"] == {
         "declared": 200000,
         "chosen": 131072,
-        "system_limit": 24000,
-        "reserve": 512,
-        "effective_context": 24000,
-        "effective_prompt": 24000 - 512,
-        "limited_by": "policy",
+        "system_limit": None,
+        "reserve_floor": 512,
+        "reserve": 1024,
+        "effective_context": 131072,
+        "effective_prompt": 131072 - 1024,
+        "limited_by": "model",
         "max_output": {"model": 4096, "provider": 1024, "colleague": None, "effective": 1024},
     }
 
@@ -1456,7 +1457,7 @@ def test_model_limits_are_returned_with_their_sources(client: TestClient):
     narrow = _patch_config(client, csrf, config["id"], context_window=4096)
     assert narrow["context_window_declared"] == 200000
     assert (narrow["limits"]["effective_context"], narrow["limits"]["effective_prompt"]) == (
-        4096, 4096 - 512,
+        4096, 4096 - 1024,
     )
     assert narrow["limits"]["limited_by"] == "model"
 
@@ -1470,9 +1471,9 @@ def test_model_limits_are_returned_with_their_sources(client: TestClient):
     )
     assert unknown["limits"]["declared"] is None
     assert (unknown["limits"]["chosen"], unknown["limits"]["effective_context"]) == (
-        272000, 24000,
+        272000, 272000,
     )
-    assert unknown["limits"]["limited_by"] == "policy"
+    assert unknown["limits"]["limited_by"] == "model"
 
     cleared = _patch_config(
         client, csrf, config["id"], context_window_declared=None, max_output_tokens=None
@@ -1545,7 +1546,7 @@ def test_model_limits_reject_invalid_values(client: TestClient):
     moved = _patch_config(
         client, csrf, config["id"], context_window=1048576, context_window_declared=1048576
     )
-    assert moved["limits"]["chosen"] == 1048576 and moved["limits"]["limited_by"] == "policy"
+    assert moved["limits"]["chosen"] == 1048576 and moved["limits"]["limited_by"] == "model"
 
 
 def test_model_limits_follow_the_bound_colleague_without_per_row_queries(
@@ -1627,7 +1628,7 @@ def test_request_carries_the_effective_answer_limit(client: TestClient):
     assert _wire_limit(client, config, colleague) == 512
     # a bigger chosen window is bound by the system policy, not by the number entered
     chosen(272000)
-    assert _listed_limits(client, config["id"])["limited_by"] == "policy"
+    assert _listed_limits(client, config["id"])["limited_by"] == "model"
     assert _wire_limit(client, config) == 8192
     limits = _listed_limits(client, config["id"])["max_output"]
     assert limits == {"model": None, "provider": 8192, "colleague": 512, "effective": 512}

@@ -980,6 +980,7 @@ def _run_loop(
     revision: ColleagueRevision,
     snapshot: dict,
     token_limit: int,
+    answer_reserve: int,
     trigger: Message,
     lease: _JobLease | None = None,
 ) -> None:
@@ -1026,6 +1027,7 @@ def _run_loop(
                 settings=settings,
                 now=now,
                 token_limit=token_limit,
+                answer_reserve=answer_reserve,
             )
         if overflow:
             _finalize_blocked(
@@ -1318,7 +1320,7 @@ def execute_run(
         )
         return run
 
-    _, provider, snapshot, snapshot_error = _take_snapshot(
+    config, provider, snapshot, snapshot_error = _take_snapshot(
         db, run=run, revision=revision, now=moment
     )
     if snapshot_error:
@@ -1344,11 +1346,11 @@ def execute_run(
     run.updated_at = moment
     db.flush()
 
-    token_limit = min(
-        settings.colleague_context_token_limit,
-        int(snapshot.get("params", {}).get("context_window") or 0)
-        or settings.colleague_context_token_limit,
-    )
+    assert config is not None and provider is not None
+    params = snapshot.get("params", {})
+    token_limit = min(int(params.get("context_window") or config.context_window),
+                      config.context_window, config.context_window_declared or config.context_window)
+    answer_reserve = gateway.effective_max_output(config, provider, settings, params.get("max_tokens"))
     manifest, messages = context_service.build_context(
         db,
         run=run,
@@ -1360,9 +1362,15 @@ def execute_run(
         now=moment,
         step=1,
         token_limit=token_limit,
+        answer_reserve=answer_reserve,
+        tools=None if provider.kind == plan_chat.KIND else TOOL_SPECS,
         persist=True,
         personal_chat=provider.kind == plan_chat.KIND,
     )
+    if manifest and manifest.token_estimate > token_limit:
+        _finalize_blocked(db, run=run, colleague=colleague, participant=None,
+                          code="context_overflow", now=moment)
+        return run
     # The context manifest is written in the handler's transaction. It becomes
     # durable together with the run outcome that the worker commits; a crash
     # rolls it back and the run is retried from scratch.
@@ -1384,6 +1392,7 @@ def execute_run(
             revision=revision,
             snapshot=snapshot,
             token_limit=token_limit,
+            answer_reserve=answer_reserve,
             trigger=trigger,
             lease=lease,
         )

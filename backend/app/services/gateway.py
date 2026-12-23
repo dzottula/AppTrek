@@ -978,6 +978,7 @@ def refresh_plan_models(
     settings: Settings,
     provider: ModelProvider,
     plan,
+    save: bool = True,
 ) -> dict:
     """Refresh a plan provider's catalog from the owner's ChatGPT account.
 
@@ -993,7 +994,7 @@ def refresh_plan_models(
         saved = chat_oauth.unseal(settings, plan.credentials) if plan.credentials else {}
     except DomainError:
         saved = {}
-    if not saved.get("access_token"):
+    if not plan.consent_at or not saved.get("access_token"):
         return {
             "ok": False,
             "latency_ms": round((time.perf_counter() - started) * 1000, 2),
@@ -1003,8 +1004,18 @@ def refresh_plan_models(
             "created": 0,
         }
     try:
+        # Caller holds the account row lock. Renew only on an explicit catalog request.
+        if "expires" in saved and (saved.get("expires") or 0) < time.time() + 60:
+            if not saved.get("refresh_token"):
+                chat_oauth.deny("chatgpt_not_connected")
+            with plan_chat.auth_client(settings) as client:
+                saved = chat_oauth.refresh(client, saved)
+            plan.credentials = chat_oauth.seal(settings, saved)
         catalog, meta = plan_chat.discover(settings, saved["access_token"], with_meta=True)
     except DomainError as exc:
+        if exc.reason_code == "chatgpt_revoked":
+            plan.consent_at = None
+            plan.credentials = None
         return {
             "ok": False,
             "latency_ms": round((time.perf_counter() - started) * 1000, 2),
@@ -1032,6 +1043,10 @@ def refresh_plan_models(
             "created": 0,
         }
 
+    if not save:
+        return {"ok": True, "models_discovered": len(catalog), "created": 0,
+                "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+                "error_code": None, "error_detail": None}
     existing = {
         config.model_id: config
         for config in db.scalars(
@@ -1091,7 +1106,7 @@ def effective_max_output(
     the caller's limit (a colleague revision, when given) and the effective
     context: an answer never gets more room than the model's context allows.
     """
-    context = min(config.context_window, settings.colleague_context_token_limit)
+    context = min(config.context_window, config.context_window_declared or config.context_window)
     caps = [provider.max_output_tokens, context]
     caps += [cap for cap in (config.max_output_tokens, max_tokens) if cap]
     return max(1, min(caps))
@@ -1107,28 +1122,30 @@ def limits_dict(
 
     ``declared`` is the maximum the provider or the owner stated and stays
     ``None`` when nobody did (it is never replaced by a default); ``chosen`` is
-    the configured window. The system policy caps the window and
+    the configured window. The reported model maximum caps the window and
     ``limited_by`` names which of the two binds; the reserve is kept for the
     answer. ``max_output`` lists every ceiling with the one that applies. No
     prompt or answer text takes part.
     """
-    chosen, system = config.context_window, settings.colleague_context_token_limit
-    reserve = settings.colleague_context_reserve_tokens
-    context = min(chosen, system)
+    chosen = config.context_window
+    context = min(chosen, config.context_window_declared or chosen)
     colleague = revision.max_tokens if revision is not None else None
+    output = effective_max_output(config, provider, settings, colleague)
+    reserve = max(settings.colleague_context_reserve_tokens, output)
     return {
         "declared": config.context_window_declared,
         "chosen": chosen,
-        "system_limit": system,
+        "system_limit": None,
+        "reserve_floor": settings.colleague_context_reserve_tokens,
         "reserve": reserve,
         "effective_context": context,
         "effective_prompt": max(0, context - reserve),
-        "limited_by": "model" if chosen <= system else "policy",
+        "limited_by": "model" if chosen == context else "declared",
         "max_output": {
             "model": config.max_output_tokens,
             "provider": provider.max_output_tokens,
             "colleague": colleague,
-            "effective": effective_max_output(config, provider, settings, colleague),
+            "effective": output,
         },
     }
 
