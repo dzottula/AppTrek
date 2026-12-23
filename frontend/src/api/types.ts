@@ -461,11 +461,20 @@ export type ColleagueRole = 'system_secretary' | 'developer' | 'reviewer';
 export type ModelRunStatus = 'ok' | 'error' | 'timeout' | 'blocked';
 export type RunPurpose = 'chat' | 'proposal' | 'summary' | 'review';
 
+export type ModelAuthMethod = 'none' | 'api_key' | 'account';
+
 export interface ModelProvider {
   id: string;
   name: string;
   kind: ModelProviderKind;
+  /** Kept for old payloads; the UI reads the supported methods from auth_methods. */
   auth_method?: 'api_key' | 'none' | 'siwc';
+  /** Methods this provider supports: ["none","api_key"], ["api_key"] or ["account"]. */
+  auth_methods: ModelAuthMethod[];
+  /** Total models of the provider (enabled + disabled). */
+  models_total: number;
+  /** Models that are switched on (active when the provider is on too). */
+  models_enabled: number;
   project_id?: string;
   base_url: string;
   has_api_key: boolean;
@@ -487,13 +496,16 @@ export interface ModelProviderCreateRequest {
 }
 
 export interface ModelProviderTestResult {
-  models?: string[];
   ok: boolean;
+  /** How the connection was checked, e.g. "models_list" (no generation). */
+  method?: string | null;
   latency_ms: number;
   error_code: string | null;
   error_detail?: string | null;
+  /** Number of models the provider catalog returned; null when unknown. */
+  models_discovered?: number | null;
+  checked_at?: string | null;
   operation_id?: string;
-  models_discovered?: number;
 }
 
 export interface ModelProviderRefreshResult {
@@ -503,16 +515,47 @@ export interface ModelProviderRefreshResult {
   error_detail?: string | null;
   models_discovered?: number | null;
   created?: number;
+  checked_at?: string | null;
 }
 
+/** Connection check of unsaved form values; no model is picked or generated. */
 export interface ModelProviderDraftTestRequest {
-  discover_only?: boolean;
   kind?: Exclude<ModelProviderKind, 'chatgpt_plan'>;
   base_url: string;
   api_key?: string | null;
   timeout_seconds?: number;
   provider_id?: string | null;
-  model_id?: string | null;
+}
+
+/** Limits that applied to a saved model check (§8). */
+export interface ModelLimits {
+  declared: number | null;
+  chosen: number;
+  system_limit: number;
+  reserve: number;
+  effective_context: number;
+  effective_prompt: number;
+  limited_by: 'policy' | 'model';
+  max_output: {
+    model: number | null;
+    provider: number;
+    colleague: number | null;
+    effective: number;
+  };
+}
+
+/** Result of a saved model check: one short generation, its outcome and limits. */
+export interface ModelConfigCheckResult {
+  ok: boolean;
+  model_id?: string;
+  provider_id?: string;
+  config_id?: string;
+  checked_at?: string;
+  duration_ms?: number;
+  error_code: string | null;
+  error_detail?: string | null;
+  limits?: ModelLimits;
+  operation_id?: string;
 }
 
 export interface ModelConfig {
@@ -522,6 +565,11 @@ export interface ModelConfig {
   display_name: string;
   capabilities: Record<string, unknown>;
   context_window: number;
+  /** Declared maximum context from the provider; null = unknown. */
+  context_window_declared?: number | null;
+  /** Answer limit of the model; null = the provider limit applies. */
+  max_output_tokens?: number | null;
+  limits?: ModelLimits;
   is_default: boolean;
   is_enabled: boolean;
   /** Decimal string from the API; null = cost unknown. */

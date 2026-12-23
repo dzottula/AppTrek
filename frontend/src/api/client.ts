@@ -45,6 +45,7 @@ import type {
   MessageRevision,
   ModelBudget,
   ModelConfig,
+  ModelConfigCheckResult,
   ModelConfigCreateRequest,
   ModelProvider,
   ModelProviderCreateRequest,
@@ -262,10 +263,8 @@ export interface AppTrekApiClient extends SystemApiClient {
     body: Partial<ModelProviderCreateRequest> & { is_enabled?: boolean },
   ) => Promise<ModelProvider>;
   deleteModelProvider: (providerId: string) => Promise<void>;
-  testModelProvider: (
-    providerId: string,
-    modelId?: string,
-  ) => Promise<ModelProviderTestResult>;
+  /** Saved provider check: connection and authorization only, nothing is generated. */
+  testModelProvider: (providerId: string) => Promise<ModelProviderTestResult>;
   testModelProviderDraft: (
     body: ModelProviderDraftTestRequest,
   ) => Promise<ModelProviderTestResult>;
@@ -282,6 +281,8 @@ export interface AppTrekApiClient extends SystemApiClient {
     body: Partial<ModelConfigCreateRequest> & { is_enabled?: boolean },
   ) => Promise<ModelConfig>;
   deleteModelConfig: (configId: string) => Promise<void>;
+  /** Saved model check: one short generation against the stored configuration. */
+  checkModelConfig: (configId: string) => Promise<ModelConfigCheckResult>;
 
   listJobs: (limit?: number) => Promise<Job[]>;
 
@@ -974,13 +975,10 @@ export const apiClient: AppTrekApiClient = {
       method: 'DELETE',
     }),
 
-  testModelProvider: (providerId, modelId) =>
+  testModelProvider: (providerId) =>
     request<ModelProviderTestResult>(
       `/api/v1/model-providers/${providerId}/test`,
-      {
-        method: 'POST',
-        body: { model_id: modelId ?? null },
-      },
+      { method: 'POST' },
     ),
 
   testModelProviderDraft: (body) =>
@@ -1022,6 +1020,12 @@ export const apiClient: AppTrekApiClient = {
   deleteModelConfig: async (configId) => {
     await request(`/api/v1/model-configs/${configId}`, { method: 'DELETE' });
   },
+
+  checkModelConfig: (configId) =>
+    request<ModelConfigCheckResult>(
+      `/api/v1/model-configs/${configId}/check`,
+      { method: 'POST' },
+    ),
 
   listJobs: async (limit = 20) =>
     unwrap(await request<{ jobs: Job[] }>(`/api/v1/jobs?limit=${limit}`), 'jobs'),
@@ -1251,21 +1255,80 @@ export const apiClient: AppTrekApiClient = {
 };
 
 
+/** State of a device-code sign-in attempt (RFC 8628) as the server reports it. */
+export type ChatPlanLoginState =
+  | 'pending'
+  | 'authorized'
+  | 'denied'
+  | 'expired'
+  | 'cancelled'
+  | 'failed';
+
 export interface ChatPlanStatus {
-  helper?: boolean;
-  provider_id?: string;
+  enabled: boolean;
+  connected: boolean;
+  provider_id: string | null;
   participant_id: string | null;
   revision: string | null;
   reason: string | null;
-  enabled: boolean;
-  connected: boolean;
   model: string | null;
+  /** Account address shown only for a live binding (never cached). */
+  account_email: string | null;
+  plan_type: string | null;
 }
 
-export function chatPlanRequest<T>(projectId: string,
-  action: 'authorize' | 'callback' | 'disconnect' | 'status' | 'start' | 'finish' | 'models' | 'select' | 'cancel',
-  body?: unknown, operation?: string) {
-  return request<T>(`/api/v1/projects/${projectId}/chatgpt/${action}${operation ? "?operation_id=" + encodeURIComponent(operation) : ""}`, { method: 'POST', body });
+export interface ChatPlanStartResponse {
+  operation_id: string;
+  user_code: string;
+  verification_url: string;
+  interval: number;
+  expires_in: number;
+}
+
+export interface ChatPlanPollResponse {
+  state: ChatPlanLoginState;
+  user_code?: string;
+  remaining_s: number;
+  interval: number;
+  error?: string | null;
+}
+
+export interface ChatPlanModelsResponse {
+  models: string[];
+  names: Record<string, string>;
+}
+
+export interface ChatPlanActionResult {
+  connected?: boolean;
+  revocation_pending?: boolean;
+  model?: string;
+}
+
+export type ChatPlanAction =
+  | 'status'
+  | 'start'
+  | 'poll'
+  | 'cancel'
+  | 'models'
+  | 'select'
+  | 'disconnect';
+
+/**
+ * Device-code sign-in requests: the server shows a one-time code, the owner
+ * approves it in any browser, the server polls the provider for the result.
+ * `models` takes the operation in the query; `poll`/`cancel` take `{operation_id}`.
+ */
+export function chatPlanRequest<T>(
+  projectId: string,
+  action: ChatPlanAction,
+  body?: unknown,
+  operation?: string,
+) {
+  const query = operation ? '?operation_id=' + encodeURIComponent(operation) : '';
+  return request<T>(`/api/v1/projects/${projectId}/chatgpt/${action}${query}`, {
+    method: 'POST',
+    body,
+  });
 }
 
 export interface LogItem {

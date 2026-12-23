@@ -10,6 +10,7 @@ import { describeApiError } from '../../api/errors';
 import type {
   Colleague,
   ModelConfig,
+  ModelConfigCheckResult,
   ModelProvider,
   ModelProviderTestResult,
 } from '../../api/types';
@@ -20,12 +21,12 @@ import { Button, EmptyState, ErrorState, LoadingState } from '../../shared/ui';
 type RecordedCheck = ModelProviderTestResult & { checkedAt: string };
 
 function recorded(result: ModelProviderTestResult): RecordedCheck {
-  return { ...result, checkedAt: new Date().toISOString() };
+  return { ...result, checkedAt: result.checked_at ?? new Date().toISOString() };
 }
 
-function LastCheck({ result }: { result?: RecordedCheck }) {
+function LastCheck({ result }: { result?: { checkedAt?: string } }) {
   const { t, lang } = useI18n();
-  if (!result) return null;
+  if (!result?.checkedAt) return null;
   return (
     <small className="muted">
       <br />{t('models.lastCheck')}{' '}
@@ -48,19 +49,17 @@ type DrawerState =
   | { kind: 'model'; configId: string | null; presetProviderId: string | null }
   | null;
 
-/**
- * «Провайдеры и модели» (prototype preview_v3): tabs of model
- * providers and model configurations with session-scoped connection tests.
- * Everything shown comes from the real API; unavailability blocks or delays
- * work — no fallback (ADR). API keys are write-only. Providers and configs
- * with personal authorization use their project-scoped controls.
- */
+/** Search and the status filter appear only when there are more than ten items. */
+export const SEARCH_THRESHOLD = 10;
+
 export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
   const { t } = useI18n();
   const client: AppTrekApiClient = useApiClient();
 
   const [providers, setProviders] = useState<ModelProvider[] | null>(null);
   const [configs, setConfigs] = useState<ModelConfig[] | null>(null);
+  // All configs including chatgpt_plan ones, for the plan provider card.
+  const [allConfigs, setAllConfigs] = useState<ModelConfig[]>([]);
   const [colleagues, setColleagues] = useState<Colleague[] | null>(null);
   const [colleaguesError, setColleaguesError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -73,12 +72,8 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
   const [modelFilter, setModelFilter] = useState<ModelFilter>('active');
   const [modelProviderFilter, setModelProviderFilter] = useState('all');
 
-  const [providerTests, setProviderTests] = useState<
-    Record<string, RecordedCheck>
-  >({});
-  const [modelTests, setModelTests] = useState<
-    Record<string, RecordedCheck>
-  >({});
+  const [providerTests, setProviderTests] = useState<Record<string, RecordedCheck>>({});
+  const [modelTests, setModelTests] = useState<Record<string, ModelConfigCheckResult>>({});
   const [pendingConfigId, setPendingConfigId] = useState<string | null>(null);
   const [pendingTestId, setPendingTestId] = useState<string | null>(null);
 
@@ -95,6 +90,7 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
         providerList.filter((p) => p.kind === 'chatgpt_plan').map((p) => p.id),
       );
       setProviders(providerList);
+      setAllConfigs(configList);
       setConfigs(configList.filter((c) => !plans.has(c.provider_id)));
     } catch (err) {
       setProviders([]);
@@ -130,12 +126,8 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
     setPendingConfigId(config.id);
     setToggleError(null);
     try {
-      const updated = await client.patchModelConfig(config.id, {
-        is_enabled: next,
-      });
-      setConfigs((list) =>
-        (list ?? []).map((c) => (c.id === updated.id ? updated : c)),
-      );
+      const updated = await client.patchModelConfig(config.id, { is_enabled: next });
+      setConfigs((list) => (list ?? []).map((c) => (c.id === updated.id ? updated : c)));
     } catch (err) {
       setToggleError(describeApiError(err, t).message);
     } finally {
@@ -143,23 +135,20 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
     }
   }
 
+  /** Model check is a real generation against the saved config: one call, no retries. */
   async function runModelTest(config: ModelConfig) {
     setPendingTestId(config.id);
     try {
-      const result = await client.testModelProvider(
-        config.provider_id,
-        config.model_id,
-      );
-      setModelTests((currentTests) => ({ ...currentTests, [config.id]: recorded(result) }));
+      const result = await client.checkModelConfig(config.id);
+      setModelTests((current) => ({ ...current, [config.id]: result }));
     } catch (err) {
-      setModelTests((currentTests) => ({
-        ...currentTests,
+      setModelTests((current) => ({
+        ...current,
         [config.id]: {
-          checkedAt: new Date().toISOString(),
           ok: false,
-          latency_ms: 0,
-          operation_id: err instanceof ApiError ? err.operation_id : undefined,
+          checked_at: new Date().toISOString(),
           error_code: describeApiError(err, t).code,
+          operation_id: err instanceof ApiError ? err.operation_id : undefined,
         },
       }));
     } finally {
@@ -175,14 +164,19 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
     setDrawer({ kind: 'model', configId, presetProviderId });
   }
 
-  const enabledProviders = (providers ?? []).filter((p) => p.is_enabled && p.kind !== 'chatgpt_plan');
+  const enabledProviders = (providers ?? []).filter(
+    (p) => p.is_enabled && p.kind !== 'chatgpt_plan',
+  );
+
+  // Counts before filtering: the total includes chatgpt_plan providers.
+  const totalProviders = providers?.length ?? 0;
+  const totalConfigs = configs?.length ?? 0;
+  const showProviderSearch = totalProviders > SEARCH_THRESHOLD;
+  const showModelSearch = totalConfigs > SEARCH_THRESHOLD;
 
   const filteredProviders = (providers ?? []).filter((provider) => {
     const query = providerQuery.trim().toLowerCase();
-    if (
-      query &&
-      !`${provider.name} ${provider.base_url}`.toLowerCase().includes(query)
-    ) {
+    if (query && !`${provider.name} ${provider.base_url}`.toLowerCase().includes(query)) {
       return false;
     }
     switch (providerFilter) {
@@ -205,16 +199,10 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
 
   const filteredConfigs = (configs ?? []).filter((config) => {
     const query = modelQuery.trim().toLowerCase();
-    if (
-      query &&
-      !`${config.display_name} ${config.model_id}`.toLowerCase().includes(query)
-    ) {
+    if (query && !`${config.display_name} ${config.model_id}`.toLowerCase().includes(query)) {
       return false;
     }
-    if (
-      modelProviderFilter !== 'all' &&
-      config.provider_id !== modelProviderFilter
-    ) {
+    if (modelProviderFilter !== 'all' && config.provider_id !== modelProviderFilter) {
       return false;
     }
     const active = isModelActive(config, providerById(config.provider_id)?.is_enabled ?? false);
@@ -237,6 +225,14 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
   const activeModelCount = (configs ?? []).filter((config) =>
     isModelActive(config, providerById(config.provider_id)?.is_enabled ?? false),
   ).length;
+
+  /** Last saved model check of the chatgpt_plan model (availability on the card). */
+  function planModelCheckFor(provider: ModelProvider | null) {
+    if (!provider || provider.kind !== 'chatgpt_plan') return null;
+    const config = allConfigs.find((c) => c.provider_id === provider.id);
+    const result = config ? modelTests[config.id] : undefined;
+    return result ? { ok: result.ok, error_code: result.error_code } : null;
+  }
 
   const drawerProvider =
     drawer?.kind === 'provider' && drawer.providerId
@@ -266,9 +262,7 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
           <Button
             variant="primary"
             disabled={enabledProviders.length === 0}
-            title={
-              enabledProviders.length === 0 ? t('models.addModelHint') : undefined
-            }
+            title={enabledProviders.length === 0 ? t('models.addModelHint') : undefined}
             onClick={() => openModel(null, enabledProviders[0]?.id ?? null)}
             data-testid="pm-add-model"
           >
@@ -287,7 +281,7 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
           data-testid="pm-tab-providers"
         >
           {t('models.providers')}
-          <span className="pm-count">{providers?.length ?? 0}</span>
+          <span className="pm-count">{totalProviders}</span>
         </button>
         <button
           type="button"
@@ -302,19 +296,38 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
         </button>
       </div>
 
-      <div className="pm-toolbar">
-        <input
-          type="search"
-          aria-label={t('models.search')}
-          placeholder={tab === 'providers' ? t('models.searchProviders') : t('models.searchModels')}
-          value={tab === 'providers' ? providerQuery : modelQuery}
-          onChange={(event) =>
-            tab === 'providers'
-              ? setProviderQuery(event.target.value)
-              : setModelQuery(event.target.value)
-          }
-        />
-        {tab === 'models' ? (
+      {tab === 'providers' ? (
+        showProviderSearch ? (
+          <div className="pm-toolbar">
+            <input
+              type="search"
+              aria-label={t('models.search')}
+              placeholder={t('models.searchProviders')}
+              value={providerQuery}
+              onChange={(event) => setProviderQuery(event.target.value)}
+            />
+            <select
+              aria-label={t('models.filterStatus')}
+              value={providerFilter}
+              onChange={(event) => setProviderFilter(event.target.value as ProviderFilter)}
+            >
+              <option value="all">{t('models.filterAll')}</option>
+              <option value="off">{t('models.filterOff')}</option>
+              <option value="ok">{t('models.filterOk')}</option>
+              <option value="none">{t('models.filterNone')}</option>
+              <option value="error">{t('models.filterError')}</option>
+            </select>
+          </div>
+        ) : null
+      ) : showModelSearch ? (
+        <div className="pm-toolbar">
+          <input
+            type="search"
+            aria-label={t('models.search')}
+            placeholder={t('models.searchModels')}
+            value={modelQuery}
+            onChange={(event) => setModelQuery(event.target.value)}
+          />
           <select
             aria-label={t('models.filterProvider')}
             value={modelProviderFilter}
@@ -327,43 +340,20 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
               </option>
             ))}
           </select>
-        ) : null}
-        <select
-          aria-label={t('models.filterStatus')}
-          value={tab === 'providers' ? providerFilter : modelFilter}
-          onChange={(event) =>
-            tab === 'providers'
-              ? setProviderFilter(event.target.value as ProviderFilter)
-              : setModelFilter(event.target.value as ModelFilter)
-          }
-        >
-          {tab === 'providers' ? (
-            <>
-              <option value="all">{t('models.filterAll')}</option>
-              <option value="off">{t('models.filterOff')}</option>
-            </>
-          ) : (
-            <>
-              <option value="active">{t('models.filterActive')}</option>
-              <option value="off">{t('models.filterInactive')}</option>
-              <option value="all">{t('models.filterAllModels')}</option>
-            </>
-          )}
-          <option value="ok">
-            {tab === 'providers' ? t('models.filterOk') : t('models.filterChecked')}
-          </option>
-          <option value="none">{t('models.filterNone')}</option>
-          <option value="error">{t('models.filterError')}</option>
-        </select>
-        {tab === 'models' ? (
-          <span className="pm-discover">
-            <Button disabled title={t('models.discoverNote')} data-testid="pm-discover">
-              {t('models.discover')}
-            </Button>
-            <small>{t('models.discoverNote')}</small>
-          </span>
-        ) : null}
-      </div>
+          <select
+            aria-label={t('models.filterStatus')}
+            value={modelFilter}
+            onChange={(event) => setModelFilter(event.target.value as ModelFilter)}
+          >
+            <option value="active">{t('models.filterActive')}</option>
+            <option value="off">{t('models.filterInactive')}</option>
+            <option value="all">{t('models.filterAllModels')}</option>
+            <option value="ok">{t('models.filterChecked')}</option>
+            <option value="none">{t('models.filterNone')}</option>
+            <option value="error">{t('models.filterError')}</option>
+          </select>
+        </div>
+      ) : null}
 
       {tab === 'providers' ? (
         <>
@@ -372,49 +362,56 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
           ) : filteredProviders.length === 0 ? (
             <div className="panel">
               <EmptyState
-                description={providers.length === 0 ? t('models.emptyProviders') : t('models.notFound')}
+                description={
+                  providers.length === 0 ? t('models.emptyProviders') : t('models.notFound')
+                }
               />
             </div>
           ) : (
             <div className="panel pm-provider-list" data-testid="pm-provider-list">
-            <div className="pm-provider-list-head">
-              <span>{t('models.provider')}</span>
-              <span>{t('models.listHeadModels')}</span>
-              <span>{t('models.listHeadAvailability')}</span>
-            </div>
-            {filteredProviders.map((provider) => {
-              const providerConfigs = (configs ?? []).filter(
-                (c) => c.provider_id === provider.id,
-              );
-              const connected = providerConfigs.filter((c) =>
-                isModelActive(c, provider.is_enabled),
-              ).length;
-              const pill = providerStatus(provider, providerTests);
-              return (
-                <button
-                  type="button"
-                  key={provider.id}
-                  className="pm-provider-list-row"
-                  onClick={() => openProvider(provider.id)}
-                  data-testid={`provider-row-${provider.id}`}
-                >
-                  <span className="pm-provider-name">{provider.name}</span>
-                  <span
-                    className="pm-provider-count"
-                    title={`${providerConfigs.length} / ${connected}`}
+              <div className="pm-provider-list-head">
+                <span>{t('models.provider')}</span>
+                <span>{t('models.listHeadModels')}</span>
+                <span>{t('models.listHeadAvailability')}</span>
+              </div>
+              {filteredProviders.map((provider) => {
+                const providerConfigs = (configs ?? []).filter(
+                  (c) => c.provider_id === provider.id,
+                );
+                const total = provider.models_total ?? providerConfigs.length;
+                const active = provider.models_enabled ??
+                  providerConfigs.filter((c) => c.is_enabled).length;
+                const pill = providerStatus(provider, providerTests);
+                return (
+                  <button
+                    type="button"
+                    key={provider.id}
+                    className="pm-provider-list-row"
+                    onClick={() => openProvider(provider.id)}
+                    data-testid={`provider-row-${provider.id}`}
                   >
-                    {providerConfigs.length} / <b>{connected}</b>
-                  </span>
-                  <span
-                    className="pm-provider-list-status"
-                    data-testid={`provider-state-${provider.id}`}
-                  >
-                    <StatusPill tone={pill[0]} label={t(pill[1])} />
-                    <LastCheck result={providerTests[provider.id]} />
-                  </span>
-                </button>
-              );
-            })}
+                    <span className="pm-provider-name">{provider.name}</span>
+                    <span
+                      className="pm-provider-count"
+                      data-testid={`provider-count-${provider.id}`}
+                      title={t('models.countTitle')
+                        .replace('{enabled}', String(active))
+                        .replace('{total}', String(total))}
+                    >
+                      {t('models.countOf')
+                        .replace('{enabled}', String(active))
+                        .replace('{total}', String(total))}
+                    </span>
+                    <span
+                      className="pm-provider-list-status"
+                      data-testid={`provider-state-${provider.id}`}
+                    >
+                      <StatusPill tone={pill[0]} label={t(pill[1])} />
+                      <LastCheck result={providerTests[provider.id]} />
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           )}
         </>
@@ -423,7 +420,9 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
       ) : filteredConfigs.length === 0 ? (
         <div className="panel">
           <EmptyState
-            description={configs.length === 0 ? t('models.emptyConfigs') : t('models.notFound')}
+            description={
+              configs.length === 0 ? t('models.emptyConfigs') : t('models.notFound')
+            }
           />
         </div>
       ) : (
@@ -444,17 +443,30 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
                 {filteredConfigs.map((config) => {
                   const provider = providerById(config.provider_id);
                   const providerEnabled = provider?.is_enabled ?? false;
-                  const pill = modelStatus(config, providerEnabled, modelTests);
-                  const code = modelTests[config.id]?.error_code;
-                  const category = code === 'http_401' || code === 'http_403' ? 'models.checkAuth'
-                    : code === 'http_404' ? 'models.checkMissing'
-                    : code === 'http_429' ? 'models.checkLimit'
-                    : code?.includes('timeout') ? 'models.checkTimeout'
-                    : 'models.testNotPassed';
+                  const testResult = modelTests[config.id];
+                  const modelCheck: Record<string, ModelProviderTestResult> = testResult
+                    ? {
+                        [config.id]: {
+                          ok: testResult.ok,
+                          latency_ms: testResult.duration_ms ?? 0,
+                          error_code: testResult.error_code,
+                        },
+                      }
+                    : {};
+                  const pill = modelStatus(config, providerEnabled, modelCheck);
+                  const code = testResult?.error_code;
+                  const category =
+                    code === 'http_401' || code === 'http_403' || code === 'access_denied'
+                      ? 'models.checkAuth'
+                      : code === 'http_404'
+                        ? 'models.checkMissing'
+                        : code === 'http_429' || code === 'rate_limited'
+                          ? 'models.checkLimit'
+                          : code?.includes('timeout')
+                            ? 'models.checkTimeout'
+                            : 'models.testNotPassed';
                   const users = colleagues
-                    ? colleagues.filter(
-                        (c) => c.revision?.model_config_id === config.id,
-                      )
+                    ? colleagues.filter((c) => c.revision?.model_config_id === config.id)
                     : null;
                   return (
                     <tr key={config.id} data-testid={`model-row-${config.id}`}>
@@ -468,9 +480,7 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
                           {config.display_name}
                         </button>
                         {config.is_default ? (
-                          <span className="chip accent-chip">
-                            {t('models.default')}
-                          </span>
+                          <span className="chip accent-chip">{t('models.default')}</span>
                         ) : null}
                       </td>
                       <td>{provider?.name ?? '—'}</td>
@@ -479,14 +489,29 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
                           ? config.context_window.toLocaleString('ru-RU')
                           : '—'}
                       </td>
-                      <td title={users === null ? t('models.colleaguesUnavailable') : undefined}>
+                      <td
+                        title={
+                          users === null ? t('models.colleaguesUnavailable') : undefined
+                        }
+                      >
                         {users === null || users.length === 0 ? '—' : users.length}
                       </td>
                       <td data-testid={`config-state-${config.id}`}>
-                        {code && pill[0] === 'bad' && <p>{t(category)} · {code}</p>}
-                        {modelTests[config.id]?.operation_id && <Link className="link" to={'/logs?operation='+modelTests[config.id].operation_id}>{t('models.testErrorJournal')}</Link>}
+                        {code && pill[0] === 'bad' && (
+                          <p>
+                            {t(category)} · {code}
+                          </p>
+                        )}
+                        {testResult?.operation_id && (
+                          <Link
+                            className="link"
+                            to={'/logs?operation=' + testResult.operation_id}
+                          >
+                            {t('models.testErrorJournal')}
+                          </Link>
+                        )}
                         <StatusPill tone={pill[0]} label={t(pill[1])} />
-                        <LastCheck result={modelTests[config.id]} />
+                        <LastCheck result={testResult?.checked_at ? { checkedAt: testResult.checked_at } : undefined} />
                       </td>
                       <td>
                         <div className="pm-model-actions">
@@ -523,38 +548,39 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
         </div>
       )}
 
-      <p className="hint" role="status">
-        {t('models.detectNote')}
-      </p>
-
       {drawer?.kind === 'provider' ? (
         <ProviderDrawer
           key={drawer.providerId ?? 'new-provider'}
           provider={drawerProvider}
-          configs={configs ?? []}
+          configs={allConfigs}
           tests={providerTests}
+          planModelCheck={planModelCheckFor(drawerProvider)}
           onClose={() => setDrawer(null)}
           onSaved={async () => {
             if (drawer.providerId) {
-              const affected = new Set((configs ?? []).filter(c =>
-                c.provider_id === drawer.providerId).map(c => c.id));
-              setModelTests(previous => Object.fromEntries(
-                Object.entries(previous).filter(([id]) => !affected.has(id))));
-              setProviderTests(previous => Object.fromEntries(
-                Object.entries(previous).filter(([id]) => id !== drawer.providerId)));
+              const affected = new Set(
+                (configs ?? [])
+                  .filter((c) => c.provider_id === drawer.providerId)
+                  .map((c) => c.id),
+              );
+              setModelTests((previous) =>
+                Object.fromEntries(
+                  Object.entries(previous).filter(([id]) => !affected.has(id)),
+                ),
+              );
+              setProviderTests((previous) =>
+                Object.fromEntries(
+                  Object.entries(previous).filter(([id]) => id !== drawer.providerId),
+                ),
+              );
             }
             await load();
           }}
           onProviderPatched={(updated) =>
-            setProviders(
-              (list) =>
-                (list ?? []).map((p) => (p.id === updated.id ? updated : p)),
-            )
+            setProviders((list) => (list ?? []).map((p) => (p.id === updated.id ? updated : p)))
           }
           onConfigPatched={(updated) =>
-            setConfigs(
-              (list) => (list ?? []).map((c) => (c.id === updated.id ? updated : c)),
-            )
+            setConfigs((list) => (list ?? []).map((c) => (c.id === updated.id ? updated : c)))
           }
           onTestRecorded={(providerId, result) =>
             setProviderTests((currentTests) => ({
@@ -572,28 +598,31 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
           key={drawer.configId ?? `new-model-${drawer.presetProviderId ?? 'any'}`}
           config={drawerConfig}
           presetProviderId={drawer.presetProviderId}
-          providers={(providers ?? []).filter(p => p.kind !== 'chatgpt_plan')}
+          providers={(providers ?? []).filter((p) => p.kind !== 'chatgpt_plan')}
           testResult={
             drawerConfig ? modelTests[drawerConfig.id] ?? null : null
           }
-          tests={modelTests}
           colleagues={colleagues}
           colleaguesError={colleaguesError}
           onClose={() => setDrawer(null)}
           onSaved={async () => {
             if (drawer.configId) {
-              setModelTests(previous => Object.fromEntries(
-                Object.entries(previous).filter(([id]) => id !== drawer.configId)));
+              setModelTests((previous) =>
+                Object.fromEntries(
+                  Object.entries(previous).filter(([id]) => id !== drawer.configId),
+                ),
+              );
             }
             await Promise.all([load(), loadColleagues()]);
           }}
           onConfigPatched={(updated) =>
-            setConfigs(
-              (list) => (list ?? []).map((c) => (c.id === updated.id ? updated : c)),
-            )
+            setConfigs((list) => (list ?? []).map((c) => (c.id === updated.id ? updated : c)))
           }
           onTestRecorded={(configId, result) =>
-            setModelTests((currentTests) => ({ ...currentTests, [configId]: recorded(result) }))
+            setModelTests((currentTests) => ({
+              ...currentTests,
+              [configId]: result,
+            }))
           }
         />
       ) : null}

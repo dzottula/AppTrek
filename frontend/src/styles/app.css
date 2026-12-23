@@ -3359,3 +3359,117 @@ summary {
   }
 }
 
+
+/* Программа входа через аккаунт и подпись одного способа авторизации. */
+.pm-auth-single {
+  margin: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  font-size: 13px;
+}
+
+.pm-inline-error {
+  color: var(--danger);
+}
+
+.pm-toolbar .pm-check-row,
+.pm-check-row.pm-only-active {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.pm-check-row.pm-only-active input[type='checkbox'] {
+  width: auto;
+  margin: 0;
+}
+
+.pm-chatplan-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.pm-chatplan-status {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg);
+}
+
+.pm-chatplan-line {
+  margin: 0;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pm-chatplan-details {
+  margin: 0;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 10px;
+  font-size: 13px;
+}
+
+.pm-chatplan-details dt {
+  color: var(--muted);
+}
+
+.pm-chatplan-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.pm-chatplan-details dd .chip {
+  margin-left: 6px;
+}
+
+.pm-chatplan-consent {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 13px;
+}
+
+.pm-chatplan-consent input[type='checkbox'] {
+  width: auto;
+  margin: 2px 0 0;
+  flex: none;
+}
+
+.pm-chatplan-waiting,
+.pm-chatplan-models,
+.pm-chatplan-ended {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg);
+}
+
+.pm-chatplan-code {
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  user-select: all;
+}
+
+.pm-chatplan-models label {
+  font-size: 12px;
+  color: var(--muted);
+}

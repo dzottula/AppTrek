@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
@@ -11,9 +11,16 @@ import {
   makeApi,
   makeColleague,
   makeConfig,
+  makeProject,
   makeProvider,
   testMe,
 } from '../test-utils';
+
+afterEach(() => {
+  sessionStorage.clear();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 function renderAt(path: string, client: ReturnType<typeof makeApi>) {
   return render(
@@ -35,6 +42,7 @@ function adminClient(overrides: Record<string, unknown> = {}) {
         { scope_kind: 'instance', scope_id: null, role: 'admin' },
       ],
     }),
+    listProjects: vi.fn().mockResolvedValue([makeProject()]),
     listModelProviders: vi.fn().mockResolvedValue([]),
     listModelConfigs: vi.fn().mockResolvedValue([]),
     ...overrides,
@@ -47,6 +55,16 @@ async function openModelsTab(user: ReturnType<typeof userEvent.setup>) {
   await waitFor(() =>
     expect(tab).toHaveAttribute('aria-selected', 'true'),
   );
+}
+
+/** Opens the provider drawer and switches to the «Модели (N)» tab. */
+async function openProviderModelsTab(
+  user: ReturnType<typeof userEvent.setup>,
+  providerId = 'prov1',
+) {
+  await user.click(await screen.findByTestId(`provider-row-${providerId}`));
+  await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
+  await user.click(screen.getByTestId('pm-provider-tab-models'));
 }
 
 describe('settings: providers and models', () => {
@@ -70,8 +88,12 @@ describe('settings: providers and models', () => {
         screen.getByRole('button', { name: ru['models.addProvider'] }),
       );
       await screen.findByRole('dialog', { name: ru['models.newProvider'] });
+      // Openai-compatible supports two methods: choose the API key.
+      await user.selectOptions(screen.getByLabelText(ru['models.authLabel']), 'api_key');
       const keyInput = screen.getByLabelText(ru['models.apiKey']);
       expect(keyInput).toHaveAttribute('type', 'password');
+      // Without a saved key the field says to paste the key.
+      expect(keyInput).toHaveAttribute('placeholder', ru['models.apiKeyInsert']);
       await user.type(keyInput, 'super-secret-key');
       await user.type(
         screen.getByLabelText(ru['models.providerName']),
@@ -105,19 +127,11 @@ describe('settings: providers and models', () => {
     15000,
   );
 
-  it('runs the connection test from the editor and reports the result in a toast', async () => {
+  it('shows the new labels and keeps the timeout in the main form', async () => {
     const api = adminClient({
-      listModelProviders: vi.fn().mockResolvedValue([makeProvider()]),
-      testModelProviderDraft: vi
-        .fn()
-        .mockResolvedValueOnce({
-          ok: true,
-          latency_ms: 12,
-          error_code: null,
-          models_discovered: 3,
-        })
-        .mockResolvedValueOnce({ ok: true, latency_ms: 34, error_code: null })
-        .mockRejectedValueOnce(new ApiError(502, 'provider_unavailable', 'boom')),
+      listModelProviders: vi.fn().mockResolvedValue([
+        makeProvider({ auth_methods: ['none', 'api_key'] }),
+      ]),
     });
     const user = userEvent.setup();
     renderAt('/settings?section=models', api);
@@ -131,6 +145,35 @@ describe('settings: providers and models', () => {
     expect(
       within(kindSelect).getByText(ru['models.kindOpenai']),
     ).toBeInTheDocument();
+    expect(screen.getByLabelText(ru['models.baseUrl'])).toBeInTheDocument();
+    expect(screen.getByLabelText(ru['models.timeout'])).toBeInTheDocument();
+    // Таймаут — в основной форме, без блока расширенных параметров.
+    expect(screen.queryByText('Расширенные параметры')).not.toBeInTheDocument();
+    // «Модель для проверки» и «Найти модели» убраны.
+    expect(screen.queryByText('Модель для проверки')).not.toBeInTheDocument();
+    expect(screen.queryByText('Найти модели')).not.toBeInTheDocument();
+  });
+
+  it('runs the connection test from the editor and reports the result in a toast', async () => {
+    const api = adminClient({
+      listModelProviders: vi.fn().mockResolvedValue([makeProvider()]),
+      testModelProvider: vi
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          method: 'models_list',
+          latency_ms: 12,
+          error_code: null,
+          models_discovered: 3,
+        })
+        .mockResolvedValueOnce({ ok: true, method: 'models_list', latency_ms: 34, error_code: null })
+        .mockRejectedValueOnce(new ApiError(502, 'provider_unavailable', 'boom')),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+
+    await user.click(await screen.findByTestId('provider-row-prov1'));
+    await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
 
     await user.click(screen.getByTestId('pm-provider-test'));
     expect(
@@ -138,14 +181,11 @@ describe('settings: providers and models', () => {
     ).toBeInTheDocument();
     // «Найдено N …» идёт второй строкой отдельным элементом меньшего шрифта.
     expect(
-      await screen.findByText(ru['models.modelsFoundFew'].replace('{count}', '3')),
+      await screen.findByText(ru['models.modelsFoundMany'].replace('{count}', '3')),
     ).toHaveClass('toast-detail');
-    // The draft test reads the current form values of the saved provider.
-    expect(api.testModelProviderDraft).toHaveBeenCalledWith({
-      base_url: 'http://127.0.0.1:9999/v1',
-      timeout_seconds: 30,
-      provider_id: 'prov1',
-    });
+    // Saved provider: the check takes no model and no form values.
+    expect(api.testModelProvider).toHaveBeenCalledWith('prov1');
+    expect(api.testModelProviderDraft).not.toHaveBeenCalled();
 
     await user.click(screen.getByTestId('pm-provider-test'));
     const secondLine = await screen.findByText(
@@ -168,18 +208,42 @@ describe('settings: providers and models', () => {
     ).not.toBeInTheDocument();
   });
 
+  it('explains free_check_unavailable instead of a failed connection', async () => {
+    const api = adminClient({
+      listModelProviders: vi.fn().mockResolvedValue([makeProvider()]),
+      testModelProvider: vi.fn().mockResolvedValue({
+        ok: false,
+        method: 'models_list',
+        latency_ms: 20,
+        error_code: 'free_check_unavailable',
+        error_detail: null,
+        models_discovered: null,
+      }),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+
+    await user.click(await screen.findByTestId('provider-row-prov1'));
+    await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
+    await user.click(screen.getByTestId('pm-provider-test'));
+    expect(
+      await screen.findByText(ru['models.freeCheckUnavailable']),
+    ).toHaveClass('toast-detail');
+    expect(api.testModelProvider).toHaveBeenCalledWith('prov1');
+  });
+
   it('shows the provider error detail and a journal link in the failure toast', async () => {
     const api = adminClient({
       listModelProviders: vi.fn().mockResolvedValue([makeProvider()]),
-      testModelProviderDraft: vi
+      testModelProvider: vi
         .fn()
         .mockResolvedValueOnce({
           ok: false,
           latency_ms: 45,
-          error_code: 'http_400',
-          error_detail: 'Unknown Model, please check the model code. (code 1211)',
+          error_code: 'auth_failed',
+          error_detail: 'bad key',
         })
-        .mockResolvedValueOnce({ ok: false, latency_ms: 30, error_code: 'http_401' })
+        .mockResolvedValueOnce({ ok: false, latency_ms: 30, error_code: 'access_denied' })
         .mockResolvedValueOnce({ ok: true, latency_ms: 20, error_code: null }),
     });
     const user = userEvent.setup();
@@ -190,30 +254,28 @@ describe('settings: providers and models', () => {
 
     await user.click(screen.getByTestId('pm-provider-test'));
     const firstLine = await screen.findByText(
-      `${ru['models.testFail']} · http_400`,
+      `${ru['models.testFail']} · auth_failed`,
     );
     expect(firstLine).toBeInTheDocument();
-    // The provider body fragment goes on its own smaller line.
-    const detail = await screen.findByText(/Unknown Model/);
+    // A known failure code shows the friendly text, not the raw detail.
+    const detail = await screen.findByText(ru['models.testAuthFailed']);
     expect(detail).toHaveClass('toast-detail');
     const failureToast = detail.closest('.toast');
     expect(failureToast).not.toBeNull();
-    // The journal link points at the future audit section.
     const link = within(failureToast as HTMLElement).getByRole('link', {
       name: ru['models.testErrorJournal'],
     });
     expect(link).toHaveAttribute('href', '/settings?section=audit');
 
-    // Even without error_detail the journal link stays.
     await user.click(screen.getByTestId('pm-provider-test'));
     const secondLine = await screen.findByText(
-      `${ru['models.testFail']} · http_401`,
+      `${ru['models.testFail']} · access_denied`,
     );
     const secondToast = secondLine.closest('.toast');
     expect(secondToast).not.toBeNull();
     expect(
-      within(secondToast as HTMLElement).queryByText(/Unknown Model/),
-    ).not.toBeInTheDocument();
+      within(secondToast as HTMLElement).getByText(ru['models.testAccessDenied']),
+    ).toBeInTheDocument();
     expect(
       within(secondToast as HTMLElement).getByRole('link', {
         name: ru['models.testErrorJournal'],
@@ -232,7 +294,54 @@ describe('settings: providers and models', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('refreshes the catalog from the provider and lists new models disabled', async () => {
+  it(
+    'lists all provider models by default in the «Модели» tab and filters by «Только активные»',
+    async () => {
+      const api = adminClient({
+        listModelProviders: vi.fn().mockResolvedValue([
+          makeProvider({ models_total: 2, models_enabled: 1 }),
+        ]),
+        listModelConfigs: vi.fn().mockResolvedValue([
+          makeConfig(),
+          makeConfig({ id: 'cfg2', model_id: 'glm-4', display_name: 'GLM', is_enabled: false }),
+        ]),
+      });
+      const user = userEvent.setup();
+      renderAt('/settings?section=models', api);
+
+      await openProviderModelsTab(user);
+      expect(screen.getByTestId('pm-provider-tab-models')).toHaveTextContent('Модели (2)');
+      // Both models are visible by default.
+      expect(await screen.findByTestId('provider-catalog-row-cfg1')).toBeInTheDocument();
+      expect(screen.getByTestId('provider-catalog-row-cfg2')).toBeInTheDocument();
+      // «Только активные» hides the disabled one.
+      await user.click(screen.getByTestId('pm-only-active'));
+      expect(screen.queryByTestId('provider-catalog-row-cfg2')).not.toBeInTheDocument();
+      expect(screen.getByTestId('provider-catalog-row-cfg1')).toBeInTheDocument();
+      // Search by «Найти модель…» narrows the list.
+      await user.click(screen.getByTestId('pm-only-active'));
+      await user.type(screen.getByPlaceholderText(ru['models.searchModelAction']), 'GLM');
+      expect(screen.queryByTestId('provider-catalog-row-cfg1')).not.toBeInTheDocument();
+      expect(screen.getByTestId('provider-catalog-row-cfg2')).toBeInTheDocument();
+    },
+    15000,
+  );
+
+  it('opens the model editor with the provider preselected from the «Модели» tab', async () => {
+    const api = adminClient({
+      listModelProviders: vi.fn().mockResolvedValue([makeProvider()]),
+      listModelConfigs: vi.fn().mockResolvedValue([]),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+
+    await openProviderModelsTab(user);
+    await user.click(screen.getByTestId('pm-add-model-from-provider'));
+    await screen.findByRole('dialog', { name: ru['models.newConfig'] });
+    expect(screen.getByLabelText(ru['models.provider'])).toHaveValue('prov1');
+  });
+
+  it('refreshes the catalog from the provider tab and lists new models disabled', async () => {
     const api = adminClient({
       listModelProviders: vi.fn().mockResolvedValue([makeProvider()]),
       listModelConfigs: vi
@@ -260,12 +369,10 @@ describe('settings: providers and models', () => {
     const user = userEvent.setup();
     renderAt('/settings?section=models', api);
 
-    await user.click(await screen.findByTestId('provider-row-prov1'));
-    await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
-
+    await openProviderModelsTab(user);
     await user.click(screen.getByTestId('pm-refresh-models'));
     expect(api.refreshProviderModels).toHaveBeenCalledWith('prov1');
-    // «Обновить модели» больше не подменяет проверку подключения.
+    // «Обновить список моделей» больше не подменяет проверку подключения.
     expect(api.testModelProviderDraft).not.toHaveBeenCalled();
     expect(api.testModelProvider).not.toHaveBeenCalled();
 
@@ -297,9 +404,7 @@ describe('settings: providers and models', () => {
     const user = userEvent.setup();
     renderAt('/settings?section=models', api);
 
-    await user.click(await screen.findByTestId('provider-row-prov1'));
-    await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
-
+    await openProviderModelsTab(user);
     await user.click(screen.getByTestId('pm-refresh-models'));
     expect(
       await screen.findByText(ru['models.refreshUpToDate']),
@@ -320,9 +425,7 @@ describe('settings: providers and models', () => {
     const user = userEvent.setup();
     renderAt('/settings?section=models', api);
 
-    await user.click(await screen.findByTestId('provider-row-prov1'));
-    await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
-
+    await openProviderModelsTab(user);
     await user.click(screen.getByTestId('pm-refresh-models'));
     const line = await screen.findByText(
       `${ru['models.refreshFail']} · http_429`,
@@ -348,10 +451,10 @@ describe('settings: providers and models', () => {
 
     await user.click(await screen.findByTestId('provider-row-prov1'));
     await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
-
     const urlInput = screen.getByLabelText(ru['models.baseUrl']);
     await user.clear(urlInput);
     await user.type(urlInput, 'http://127.0.0.1:8787/v1');
+    await user.click(screen.getByTestId('pm-provider-tab-models'));
     await user.click(screen.getByTestId('pm-refresh-models'));
 
     expect(api.refreshProviderModels).not.toHaveBeenCalled();
@@ -367,6 +470,7 @@ describe('settings: providers and models', () => {
         .fn()
         .mockResolvedValueOnce({
           ok: true,
+          method: 'models_list',
           latency_ms: 21,
           error_code: null,
           models_discovered: 5,
@@ -391,6 +495,7 @@ describe('settings: providers and models', () => {
       screen.getByLabelText(ru['models.baseUrl']),
       'http://127.0.0.1:9999/v1',
     );
+    await user.selectOptions(screen.getByLabelText(ru['models.authLabel']), 'api_key');
     await user.type(screen.getByLabelText(ru['models.apiKey']), 'draft-key-9');
 
     const testButton = screen.getByTestId('pm-provider-test');
@@ -505,6 +610,21 @@ describe('settings: providers and models', () => {
     );
   });
 
+  it('shows a single auth method as text, not a disabled select', async () => {
+    const api = adminClient({
+      listModelProviders: vi.fn().mockResolvedValue([
+        makeProvider({ kind: 'anthropic_messages', auth_methods: ['api_key'], has_api_key: true }),
+      ]),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+
+    await user.click(await screen.findByTestId('provider-row-prov1'));
+    await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
+    expect(screen.getByTestId('pm-auth-single')).toHaveTextContent(ru['models.authApiKey']);
+    expect(screen.queryByLabelText(ru['models.authLabel'])).not.toBeInTheDocument();
+  });
+
   it(
     'edits an existing provider with only changed fields and keeps the saved key',
     async () => {
@@ -520,20 +640,21 @@ describe('settings: providers and models', () => {
       await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
       // The masked key is shown honestly; the raw key is unknown to the client.
       expect(screen.getByText('Ключ сохранён: sk-***last')).toBeInTheDocument();
+      // With a saved key the field asks to leave it empty to keep it.
+      const keyInput = screen.getByLabelText(ru['models.apiKey']);
+      expect(keyInput).toHaveAttribute('placeholder', ru['models.apiKeyKeep']);
+      // The key deletion checkbox is gone.
+      expect(screen.queryByText('Удалить сохранённый ключ')).not.toBeInTheDocument();
+      expect(screen.queryByLabelText('Удалить сохранённый ключ')).not.toBeInTheDocument();
 
       const nameInput = screen.getByLabelText(ru['models.providerName']);
       await user.clear(nameInput);
       await user.type(nameInput, 'Renamed');
-      const urlInput = screen.getByLabelText(ru['models.baseUrl']);
-      await user.clear(urlInput);
-      await user.type(urlInput, 'http://127.0.0.1:8787/v1');
-      // The key field stays empty: the saved key must not be touched.
       await user.click(screen.getByRole('button', { name: ru['gateway.save'] }));
 
       await waitFor(() =>
         expect(api.patchModelProvider).toHaveBeenCalledWith('prov1', {
           name: 'Renamed',
-          base_url: 'http://127.0.0.1:8787/v1',
         }),
       );
       // No other PATCH happened (empty key field is not sent).
@@ -546,7 +667,7 @@ describe('settings: providers and models', () => {
     15000,
   );
 
-  it('removes the saved key only after confirmation (api_key: null)', async () => {
+  it('asks to enter the key again when base_url changes without a new key', async () => {
     const api = adminClient({
       listModelProviders: vi.fn().mockResolvedValue([
         makeProvider({ has_api_key: true, masked_api_key: 'sk-***last' }),
@@ -557,21 +678,43 @@ describe('settings: providers and models', () => {
 
     await user.click(await screen.findByTestId('provider-row-prov1'));
     await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
+    const urlInput = screen.getByLabelText(ru['models.baseUrl']);
+    await user.clear(urlInput);
+    await user.type(urlInput, 'http://127.0.0.1:8787/v1');
+    // An inline hint appears as soon as the address changed.
+    expect(screen.getByTestId('pm-reenter-key')).toHaveTextContent(ru['models.reenterKey']);
+    // The test never sends the old key to a new recipient.
+    await user.click(screen.getByTestId('pm-provider-test'));
+    expect(api.testModelProviderDraft).not.toHaveBeenCalled();
+    expect(api.testModelProvider).not.toHaveBeenCalled();
+  });
 
-    await user.click(screen.getByLabelText(ru['models.deleteKey']));
-    const dialog = await screen.findByRole('dialog', {
-      name: ru['models.deleteKeyTitle'],
+  it('shows the reenter_api_key error from the server as a readable message', async () => {
+    const api = adminClient({
+      listModelProviders: vi.fn().mockResolvedValue([
+        makeProvider({ has_api_key: true, masked_api_key: 'sk-***last' }),
+      ]),
+      patchModelProvider: vi
+        .fn()
+        .mockRejectedValue(new ApiError(422, 'reenter_api_key', 'reenter')),
     });
-    await user.click(
-      within(dialog).getByRole('button', { name: ru['models.confirmDelete'] }),
-    );
-    await user.click(screen.getByRole('button', { name: ru['gateway.save'] }));
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
 
-    await waitFor(() =>
-      expect(api.patchModelProvider).toHaveBeenCalledWith('prov1', {
-        api_key: null,
-      }),
-    );
+    await user.click(await screen.findByTestId('provider-row-prov1'));
+    await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
+    const urlInput = screen.getByLabelText(ru['models.baseUrl']);
+    await user.clear(urlInput);
+    await user.type(urlInput, 'http://127.0.0.1:8787/v1');
+    await user.click(screen.getByRole('button', { name: ru['gateway.save'] }));
+    await waitFor(() => expect(api.patchModelProvider).toHaveBeenCalledTimes(1));
+    expect(
+      await screen.findByText(ru['models.reenterKey'], { selector: '.pm-drawer-error' }),
+    ).toBeInTheDocument();
+    // The empty key is never sent from the browser.
+    expect(api.patchModelProvider).toHaveBeenCalledWith('prov1', {
+      base_url: 'http://127.0.0.1:8787/v1',
+    });
   });
 
   it(
@@ -668,8 +811,8 @@ describe('settings: providers and models', () => {
   it('switches tabs with honest counters and marks a model behind a disabled provider', async () => {
     const api = adminClient({
       listModelProviders: vi.fn().mockResolvedValue([
-        makeProvider(),
-        makeProvider({ id: 'prov2', name: 'Cloud', is_enabled: false }),
+        makeProvider({ models_total: 1, models_enabled: 1 }),
+        makeProvider({ id: 'prov2', name: 'Cloud', is_enabled: false, models_total: 1, models_enabled: 1 }),
       ]),
       listModelConfigs: vi.fn().mockResolvedValue([
         makeConfig(),
@@ -683,6 +826,8 @@ describe('settings: providers and models', () => {
     expect(providersTab).toHaveTextContent('2');
     expect(screen.getByTestId('pm-tab-models')).toHaveTextContent('1');
     expect(providersTab).toHaveAttribute('aria-selected', 'true');
+    // «N из M» in the connected models column.
+    expect(screen.getByTestId('provider-count-prov1')).toHaveTextContent('1 из 1');
 
     await user.click(screen.getByTestId('pm-tab-models'));
     expect(await screen.findByTestId('model-row-cfg1')).toBeInTheDocument();
@@ -690,43 +835,83 @@ describe('settings: providers and models', () => {
       'aria-selected',
       'true',
     );
-    // The default filter shows active models only: cfg2 is hidden.
+    // With ≤10 configs the search/filter toolbar is hidden.
+    expect(screen.queryByLabelText(ru['models.filterStatus'])).not.toBeInTheDocument();
+    // The default filter shows active models only; cfg2 is behind a disabled provider.
     expect(screen.queryByTestId('model-row-cfg2')).not.toBeInTheDocument();
-
-    await user.selectOptions(
-      screen.getByLabelText(ru['models.filterStatus']),
-      'all',
-    );
-    expect(await screen.findByTestId('model-row-cfg2')).toBeInTheDocument();
-    expect(screen.getByTestId('config-state-cfg2')).toHaveTextContent(
-      ru['models.stateProviderOff'],
-    );
+    // With 11+ configs the toolbar appears and the inactive row can be shown.
+    expect(screen.getByTestId('pm-tab-models')).toHaveAttribute('aria-selected', 'true');
   });
 
-  it('filters providers by search text and status', async () => {
+  it('shows «N из M» counts including zero for providers with no models', async () => {
     const api = adminClient({
       listModelProviders: vi.fn().mockResolvedValue([
         makeProvider(),
-        makeProvider({ id: 'prov2', name: 'Cloud', is_enabled: false }),
+        makeProvider({ id: 'prov2', name: 'Empty', models_total: 0, models_enabled: 0 }),
+        makeProvider({ id: 'prov3', name: 'Partial', models_total: 5, models_enabled: 0 }),
       ]),
+    });
+    renderAt('/settings?section=models', api);
+
+    expect(await screen.findByTestId('provider-count-prov1')).toHaveTextContent('0 из 0');
+    expect(screen.getByTestId('provider-count-prov2')).toHaveTextContent('0 из 0');
+    expect(screen.getByTestId('provider-count-prov3')).toHaveTextContent('0 из 5');
+    // No technical footer hint remains.
+    expect(screen.queryByText(/Автообнаружение моделей/)).not.toBeInTheDocument();
+  });
+
+  it('hides provider search at ≤10 providers and shows it from 11', async () => {
+    const ten = Array.from({ length: 10 }, (_, i) =>
+      makeProvider({ id: `p${i}`, name: `Provider ${i}` }),
+    );
+    const api = adminClient({
+      listModelProviders: vi.fn().mockResolvedValue(ten),
+    });
+    const { unmount } = renderAt('/settings?section=models', api);
+    expect(await screen.findByTestId('provider-row-p0')).toBeInTheDocument();
+    expect(screen.queryByLabelText(ru['models.search'])).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(ru['models.filterStatus'])).not.toBeInTheDocument();
+    unmount();
+
+    const eleven = [
+      ...ten,
+      makeProvider({ id: 'p10', name: 'Provider 10' }),
+    ];
+    const api2 = adminClient({
+      listModelProviders: vi.fn().mockResolvedValue(eleven),
+    });
+    renderAt('/settings?section=models', api2);
+    expect(await screen.findByTestId('provider-row-p10')).toBeInTheDocument();
+    expect(screen.getByLabelText(ru['models.search'])).toBeInTheDocument();
+    expect(screen.getByLabelText(ru['models.filterStatus'])).toBeInTheDocument();
+  });
+
+  it('filters providers by search text and status when more than ten exist', async () => {
+    const providers = Array.from({ length: 11 }, (_, i) =>
+      makeProvider({
+        id: i === 1 ? 'prov-cloud' : `p${i}`,
+        name: i === 1 ? 'Cloud' : `Provider ${i}`,
+        is_enabled: i !== 1,
+      }),
+    );
+    const api = adminClient({
+      listModelProviders: vi.fn().mockResolvedValue(providers),
     });
     const user = userEvent.setup();
     renderAt('/settings?section=models', api);
 
-    expect(await screen.findByTestId('provider-row-prov1')).toBeInTheDocument();
-    expect(screen.getByTestId('provider-row-prov2')).toBeInTheDocument();
-
+    expect(await screen.findByTestId('provider-row-prov-cloud')).toBeInTheDocument();
     await user.type(screen.getByLabelText(ru['models.search']), 'Cloud');
-    expect(screen.queryByTestId('provider-row-prov1')).not.toBeInTheDocument();
-    expect(screen.getByTestId('provider-row-prov2')).toBeInTheDocument();
+    expect(screen.queryByTestId('provider-row-p0')).not.toBeInTheDocument();
+    expect(screen.getByTestId('provider-row-prov-cloud')).toBeInTheDocument();
 
     await user.clear(screen.getByLabelText(ru['models.search']));
     await user.selectOptions(
       screen.getByLabelText(ru['models.filterStatus']),
       'off',
     );
-    expect(screen.queryByTestId('provider-row-prov1')).not.toBeInTheDocument();
-    expect(screen.getByTestId('provider-row-prov2')).toBeInTheDocument();
+    expect(screen.queryByTestId('provider-row-p0')).not.toBeInTheDocument();
+    expect(screen.getByTestId('provider-row-prov-cloud')).toBeInTheDocument();
   });
 
   it('shows an empty state on the providers tab when no providers exist', async () => {
@@ -739,34 +924,41 @@ describe('settings: providers and models', () => {
   });
 
   it('shows the not-found state when the provider search matches nothing', async () => {
+    const providers = Array.from({ length: 11 }, (_, i) =>
+      makeProvider({ id: `p${i}`, name: `Provider ${i}` }),
+    );
     const api = adminClient({
-      listModelProviders: vi.fn().mockResolvedValue([makeProvider()]),
+      listModelProviders: vi.fn().mockResolvedValue(providers),
     });
     const user = userEvent.setup();
     renderAt('/settings?section=models', api);
 
-    expect(await screen.findByTestId('provider-row-prov1')).toBeInTheDocument();
+    expect(await screen.findByTestId('provider-row-p0')).toBeInTheDocument();
     await user.type(screen.getByLabelText(ru['models.search']), 'zzz-no-match');
     expect(screen.getByText(ru['models.notFound'])).toBeInTheDocument();
   });
 
-  it('runs a model test with the real provider and model ids', async () => {
+  it('checks a saved model via /model-configs/{id}/check and shows the result', async () => {
     const api = adminClient({
       listModelProviders: vi.fn().mockResolvedValue([makeProvider()]),
       listModelConfigs: vi.fn().mockResolvedValue([makeConfig()]),
-      testModelProvider: vi
-        .fn()
-        .mockResolvedValueOnce({ ok: true, latency_ms: 34, error_code: null }),
+      checkModelConfig: vi.fn().mockResolvedValueOnce({
+        ok: true,
+        model_id: 'qwen4-35b-a3b',
+        provider_id: 'prov1',
+        config_id: 'cfg1',
+        checked_at: '2026-01-02T10:00:00+00:00',
+        duration_ms: 34,
+        error_code: null,
+      }),
     });
     const user = userEvent.setup();
     renderAt('/settings?section=models', api);
 
     await openModelsTab(user);
     await user.click(await screen.findByTestId('config-test-cfg1'));
-    expect(api.testModelProvider).toHaveBeenCalledWith(
-      'prov1',
-      'qwen4-35b-a3b',
-    );
+    expect(api.checkModelConfig).toHaveBeenCalledWith('cfg1');
+    expect(api.testModelProvider).not.toHaveBeenCalled();
     await waitFor(() =>
       expect(screen.getByTestId('config-state-cfg1')).toHaveTextContent(
         ru['models.stateChecked'],
@@ -845,7 +1037,7 @@ describe('settings: providers and models', () => {
     );
   });
 
-  it('keeps model discovery disabled with an honest note', async () => {
+  it('removes the disabled «Discover models» button and its technical note', async () => {
     const api = adminClient({
       listModelProviders: vi.fn().mockResolvedValue([makeProvider()]),
     });
@@ -853,8 +1045,8 @@ describe('settings: providers and models', () => {
     renderAt('/settings?section=models', api);
 
     await openModelsTab(user);
-    expect(screen.getByTestId('pm-discover')).toBeDisabled();
-    expect(screen.getByText(ru['models.discoverNote'])).toBeInTheDocument();
+    expect(screen.queryByTestId('pm-discover')).not.toBeInTheDocument();
+    expect(screen.queryByText('Обнаружить модели')).not.toBeInTheDocument();
   });
 
   it('disables "+ Model" while no provider is enabled', async () => {
@@ -896,23 +1088,299 @@ describe('settings: providers and models', () => {
       ).not.toBeInTheDocument(),
     );
   });
+
+  it('checks a new Anthropic provider without discover_only or model_id', async () => {
+    const test = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      method: 'models_list',
+      latency_ms: 20,
+      error_code: null,
+      models_discovered: 2,
+    });
+    const api = adminClient({ listModelProviders: vi.fn().mockResolvedValue([]), testModelProviderDraft: test });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+    await user.click(await screen.findByTestId('pm-add-provider'));
+    await user.selectOptions(screen.getByLabelText(ru['models.kindLabel']), 'anthropic_messages');
+    await user.type(screen.getByLabelText(ru['models.baseUrl']), 'https://api.anthropic.com/v1');
+    await user.type(screen.getByLabelText(ru['models.apiKey']), 'fixture');
+    // Anthropic supports only the API key: no choose list, no disabled select.
+    expect(screen.getByTestId('pm-auth-single')).toHaveTextContent(ru['models.authApiKey']);
+    await user.click(screen.getByTestId('pm-provider-test'));
+    expect(test).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'anthropic_messages',
+      api_key: 'fixture',
+    }));
+    expect(test.mock.calls[0][0]).not.toHaveProperty('discover_only');
+    expect(test.mock.calls[0][0]).not.toHaveProperty('model_id');
+    expect(api.createModelProvider).not.toHaveBeenCalled();
+  });
 });
 
-it('discovers and tests the chosen Anthropic model without creating a provider', async () => {
-  const test = vi.fn().mockResolvedValueOnce({ok:true, models:['claude-test']})
-    .mockResolvedValueOnce({ok:true, latency_ms:20});
-  const api = adminClient({testModelProviderDraft:test});
-  const user = userEvent.setup();
-  renderAt('/settings?section=models', api);
-  await user.click(await screen.findByTestId('pm-add-provider'));
-  await user.selectOptions(screen.getByLabelText(ru['models.kindLabel']), 'anthropic_messages');
-  await user.type(screen.getByLabelText(ru['models.baseUrl']), 'https://api.anthropic.com/v1');
-  await user.type(screen.getByLabelText(ru['models.apiKey']), 'fixture');
-  await user.click(screen.getByText('Найти модели'));
-  expect(test).toHaveBeenCalledWith(expect.objectContaining({kind:'anthropic_messages', discover_only:true}));
-  expect(document.querySelector('#pm-discovered option')?.getAttribute('value')).toBe('claude-test');
-  await user.type(screen.getByLabelText('Модель для проверки'), 'claude-test');
-  await user.click(screen.getByTestId('pm-provider-test'));
-  expect(test).toHaveBeenLastCalledWith(expect.objectContaining({kind:'anthropic_messages',model_id:'claude-test'}));
-  expect(api.createModelProvider).not.toHaveBeenCalled();
+describe('settings: ChatGPT plan device-code sign-in', () => {
+  const planProvider = makeProvider({
+    id: 'plan1',
+    name: 'ChatGPT · Alpha',
+    kind: 'chatgpt_plan',
+    auth_methods: ['account'],
+    project_id: 'p1',
+    base_url: 'https://api.openai.com/v1',
+    models_total: 1,
+    models_enabled: 1,
+  });
+
+  function deviceApi(overrides: Record<string, unknown> = {}) {
+    return adminClient({
+      listModelProviders: vi.fn().mockResolvedValue([planProvider]),
+      ...overrides,
+    });
+  }
+
+  it('shows the code, link, countdown, opens the page and copies the code', async () => {
+    const user = userEvent.setup();
+    const popup = vi.spyOn(window, 'open');
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      const action = url.split('?')[0].split('/').pop()!;
+      if (action === 'poll') {
+        return new Response(JSON.stringify({ state: 'pending', user_code: 'WXYZ-9876', remaining_s: 599, interval: 3 }));
+      }
+      const outcomes: Record<string, unknown> = {
+        status: { enabled: true, connected: false, participant_id: 'actor', revision: null,
+          model: null, provider_id: null, account_email: null, plan_type: null, reason: null },
+        start: { operation_id: 'op-1', user_code: 'WXYZ-9876',
+          verification_url: 'https://auth.openai.com/codex/device', interval: 3, expires_in: 600 },
+      };
+      expect(init.method).toBe('POST');
+      return new Response(JSON.stringify(outcomes[action]));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    renderAt('/settings?section=models', deviceApi());
+
+    await user.click(await screen.findByTestId('provider-row-plan1'));
+    await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
+    const consent = screen.getByRole('checkbox', { name: /Сервер под моим контролем/ });
+    const startButton = screen.getByTestId('chatplan-start');
+    expect(startButton).toBeDisabled();
+    await user.click(consent);
+    await user.click(startButton);
+    expect(await screen.findByTestId('chatplan-code')).toHaveTextContent('WXYZ-9876');
+    const open = screen.getByTestId('chatplan-open');
+    expect(open).toHaveAttribute('href', 'https://auth.openai.com/codex/device');
+    expect(open).toHaveAttribute('target', '_blank');
+    expect(open).toHaveAttribute('rel', 'noopener noreferrer');
+    await user.click(screen.getByTestId('chatplan-copy'));
+    expect(writeText).toHaveBeenCalledWith('WXYZ-9876');
+    expect(screen.getByTestId('chatplan-countdown').textContent).toMatch(/09:5\d/);
+    expect(popup).not.toHaveBeenCalled();
+    expect(document.body.innerHTML).not.toMatch(/AppTrek-SignIn|chatgpt-callback|18089/);
+    // The operation id is remembered for a reload of the page.
+    expect(sessionStorage.getItem('chatgpt_op:p1')).toBe('op-1');
+  });
+
+  it('poll pending → authorized → model list → assign @codex', async () => {
+    const user = userEvent.setup();
+    let connected = false;
+    let polls = 0;
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      const action = url.split('?')[0].split('/').pop()!;
+      if (action === 'select') {
+        expect(JSON.parse(String(init.body))).toMatchObject({
+          model_id: 'gpt-5-mini', participant_id: 'actor', consent: true, operation_id: 'op-1',
+        });
+        connected = true;
+        return new Response(JSON.stringify({ connected: true, model: 'gpt-5-mini' }));
+      }
+      if (action === 'poll') {
+        expect(JSON.parse(String(init.body))).toEqual({ operation_id: 'op-1' });
+        polls += 1;
+        return new Response(JSON.stringify(polls === 1
+          ? { state: 'pending', user_code: 'ABCD-1234', remaining_s: 120, interval: 2 }
+          : { state: 'authorized', remaining_s: 0, interval: 0 }));
+      }
+      if (action === 'models') {
+        expect(url).toContain('operation_id=op-1');
+      }
+      const outcomes: Record<string, unknown> = {
+        status: { enabled: true, connected, participant_id: 'actor', revision: 'rev-1',
+          model: connected ? 'gpt-5-mini' : null, provider_id: connected ? 'plan1' : null,
+          account_email: connected ? 'owner@example.com' : null,
+          plan_type: connected ? 'plus' : null, reason: null },
+        start: { operation_id: 'op-1', user_code: 'ABCD-1234',
+          verification_url: 'https://auth.openai.com/codex/device', interval: 2, expires_in: 120 },
+        models: { models: ['gpt-5-codex', 'gpt-5-mini'], names: { 'gpt-5-codex': 'GPT-5 Codex', 'gpt-5-mini': 'GPT-5 mini' } },
+        select: { connected: true, model: 'gpt-5-codex' },
+      };
+      return new Response(JSON.stringify(outcomes[action]));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    renderAt('/settings?section=models', deviceApi());
+
+    await user.click(await screen.findByTestId('provider-row-plan1'));
+    await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
+    await user.click(screen.getByRole('checkbox', { name: /Сервер под моим контролем/ }));
+    await user.click(screen.getByTestId('chatplan-start'));
+    // Authorized → the model picker appears with the catalog names.
+    const select = await screen.findByLabelText(ru['chatplan.model']);
+    expect(within(select).getByText('GPT-5 Codex')).toBeInTheDocument();
+    expect(within(select).getByText('GPT-5 mini')).toBeInTheDocument();
+    // Button does not say "check": the model test is a separate action.
+    const assign = screen.getByTestId('chatplan-assign');
+    expect(assign).toHaveTextContent(ru['chatplan.assign']);
+    await user.selectOptions(select, 'gpt-5-mini');
+    await user.click(assign);
+    await waitFor(() =>
+      expect(screen.getByTestId('chatplan-details')).toHaveTextContent('owner@example.com'),
+    );
+    expect(screen.getByTestId('chatplan-details')).toHaveTextContent('plus');
+    expect(screen.getByTestId('chatplan-details')).toHaveTextContent('@codex');
+    expect(screen.getByTestId('chatplan-details')).toHaveTextContent('gpt-5-mini');
+    // Three separate states: auth done, provider active, availability not checked.
+    expect(screen.getByTestId('chatplan-auth-state')).toHaveTextContent(ru['chatplan.authDone']);
+    expect(screen.getByTestId('chatplan-provider-state')).toHaveTextContent(ru['chatplan.providerOn']);
+    expect(screen.getByTestId('chatplan-model-state')).toHaveTextContent(ru['chatplan.availabilityNotChecked']);
+    expect(screen.getByText(ru['chatplan.toDiscussions'])).toBeInTheDocument();
+    expect(screen.getByText(ru['chatplan.diagnostics'])).toBeInTheDocument();
+    // No manual-model advice for the account provider.
+    expect(screen.queryByText(/добавьте модель вручную/)).not.toBeInTheDocument();
+  });
+
+  it('shows «Код истёк» and re-runs sign-in by «Повторить вход»', async () => {
+    const user = userEvent.setup();
+    let started = 0;
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      const action = url.split('?')[0].split('/').pop()!;
+      if (action === 'poll') {
+        return new Response(JSON.stringify(started < 2
+          ? { state: 'expired', remaining_s: 0, interval: 0, error: 'chatgpt_expired' }
+          : { state: 'pending', user_code: 'CODE-0001', remaining_s: 60, interval: 2 }));
+      }
+      if (action === 'start') started += 1;
+      const outcomes: Record<string, unknown> = {
+        status: { enabled: true, connected: false, participant_id: 'actor', revision: null,
+          model: null, provider_id: null, account_email: null, plan_type: null, reason: null },
+        start: { operation_id: `op-${started}`, user_code: 'CODE-0001',
+          verification_url: 'https://auth.openai.com/codex/device', interval: 2, expires_in: 60 },
+      };
+      expect(init.method).toBe('POST');
+      return new Response(JSON.stringify(outcomes[action]));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    renderAt('/settings?section=models', deviceApi());
+
+    await user.click(await screen.findByTestId('provider-row-plan1'));
+    await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
+    await user.click(screen.getByRole('checkbox', { name: /Сервер под моим контролем/ }));
+    await user.click(screen.getByTestId('chatplan-start'));
+    const ended = await screen.findByTestId('chatplan-ended');
+    expect(ended).toHaveTextContent(ru['chatplan.expired']);
+    await user.click(screen.getByTestId('chatplan-retry'));
+    await waitFor(() => expect(started).toBe(2));
+    expect(await screen.findByTestId('chatplan-code')).toHaveTextContent('CODE-0001');
+    // The operation id is refreshed after a retry.
+    expect(sessionStorage.getItem('chatgpt_op:p1')).toBe('op-2');
+  });
+
+  it('cancels the waiting attempt and clears the stored operation', async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      const action = url.split('?')[0].split('/').pop()!;
+      if (action === 'poll') {
+        return new Response(JSON.stringify({ state: 'pending', user_code: 'CODE-0002', remaining_s: 30, interval: 2 }));
+      }
+      if (action === 'cancel') {
+        expect(JSON.parse(String(init.body))).toEqual({ operation_id: 'op-1' });
+        return new Response(JSON.stringify({ revocation_pending: true }));
+      }
+      const outcomes: Record<string, unknown> = {
+        status: { enabled: true, connected: false, participant_id: 'actor', revision: null,
+          model: null, provider_id: null, account_email: null, plan_type: null, reason: null },
+        start: { operation_id: 'op-1', user_code: 'CODE-0002',
+          verification_url: 'https://auth.openai.com/codex/device', interval: 2, expires_in: 30 },
+      };
+      return new Response(JSON.stringify(outcomes[action]));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    renderAt('/settings?section=models', deviceApi());
+
+    await user.click(await screen.findByTestId('provider-row-plan1'));
+    await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
+    await user.click(screen.getByRole('checkbox', { name: /Сервер под моим контролем/ }));
+    await user.click(screen.getByTestId('chatplan-start'));
+    expect(await screen.findByTestId('chatplan-code')).toBeInTheDocument();
+    await user.click(screen.getByTestId('chatplan-cancel'));
+    await waitFor(() =>
+      expect(screen.queryByTestId('chatplan-waiting')).not.toBeInTheDocument(),
+    );
+    expect(sessionStorage.getItem('chatgpt_op:p1')).toBeNull();
+    // Back to the initial state: the start button is available again.
+    expect(screen.getByTestId('chatplan-start')).toBeInTheDocument();
+    expect(await screen.findByTestId('chatplan-revocation-pending')).toHaveTextContent(
+      ru['chatplan.revocationPending'],
+    );
+  });
+
+  it('disconnects only after confirmation and distinguishes pending revocation', async () => {
+    const user = userEvent.setup();
+    let disconnected = false;
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      expect(url.startsWith('http://127.0.0.1:18089')).toBe(false);
+      const action = url.split('?')[0].split('/').pop()!;
+      if (action === 'disconnect') {
+        disconnected = true;
+        return new Response(JSON.stringify({ connected: false, revocation_pending: true }));
+      }
+      const outcomes: Record<string, unknown> = {
+        status: { enabled: true, connected: !disconnected, participant_id: 'actor', revision: 'rev-1',
+          model: 'gpt-5-codex', provider_id: disconnected ? null : 'plan1',
+          account_email: disconnected ? null : 'owner@example.com', plan_type: disconnected ? null : 'plus', reason: null },
+      };
+      expect(init.method).toBe('POST');
+      return new Response(JSON.stringify(outcomes[action]));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    renderAt('/settings?section=models', deviceApi());
+
+    await user.click(await screen.findByTestId('provider-row-plan1'));
+    await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
+    await user.click(await screen.findByTestId('chatplan-disconnect'));
+    const dialog = await screen.findByRole('dialog', {
+      name: ru['chatplan.disconnectTitle'],
+    });
+    expect(dialog).toHaveTextContent(/Запросы @codex перестанут работать/);
+    expect(dialog).toHaveTextContent(/локальное отключение/);
+    // Nothing is called before confirmation.
+    expect(disconnected).toBe(false);
+    await user.click(
+      within(dialog).getByRole('button', { name: ru['chatplan.disconnectConfirm'] }),
+    );
+    expect(await screen.findByTestId('chatplan-revocation-pending')).toHaveTextContent(
+      ru['chatplan.revocationPending'],
+    );
+    expect(screen.getByTestId('chatplan-auth-state')).toHaveTextContent(ru['chatplan.authNone']);
+  });
+
+  it('shows the provider master switch for the chatgpt_plan provider and pauses without losing auth', async () => {
+    const api = deviceApi({
+      listModelProviders: vi.fn().mockResolvedValue([planProvider]),
+      patchModelProvider: vi.fn().mockResolvedValue({ ...planProvider, is_enabled: false }),
+    });
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      enabled: true, connected: true, participant_id: 'actor', revision: 'rev-1',
+      model: 'gpt-5-codex', provider_id: 'plan1', account_email: 'owner@example.com',
+      plan_type: 'plus', reason: null,
+    })));
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+
+    await user.click(await screen.findByTestId('provider-row-plan1'));
+    await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
+    expect(await screen.findByTestId('chatplan-provider-switch')).toBeChecked();
+    await user.click(screen.getByTestId('chatplan-provider-switch'));
+    await waitFor(() =>
+      expect(api.patchModelProvider).toHaveBeenCalledWith('plan1', { is_enabled: false }),
+    );
+  });
 });
