@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.core.errors import DomainError
 from app.services import plan_chat
+from app.services.auth import utcnow
 from app.services.diagnostics import observe
 from app.models.gateway import (
     Colleague,
@@ -644,9 +645,26 @@ def next_revision_number(db: Session, colleague_id: uuid.UUID) -> int:
 
 # --- Test connection -------------------------------------------------------
 
+_ERROR_LABELS = (
+    "Unknown Model",
+    "Invalid API key",
+    "Model not found",
+    "Rate limit exceeded",
+    "Insufficient quota",
+    "Insufficient balance",
+    "Permission denied",
+)
+_ERROR_SLUGS = {label.lower().replace(" ", "_"): label for label in _ERROR_LABELS}
+_ERROR_CODES = {"1211": "Unknown Model", "1113": "Insufficient balance"}
+
 
 def _extract_error_detail(response: httpx.Response) -> str | None:
-    """Return local labels only. Provider bodies may echo authorization or prompts."""
+    """Return local labels only. Provider bodies may echo authorization or prompts.
+
+    A label comes from a white-listed phrase in ``message``, from a ``code``/
+    ``type`` spelled like one (``insufficient_quota``) or from a Z.AI numeric
+    code (``1211``, ``1113``). Nothing else of the body is ever returned.
+    """
     try:
         body = response.json()
     except ValueError:
@@ -656,16 +674,54 @@ def _extract_error_detail(response: httpx.Response) -> str | None:
     error = body.get("error", body)
     if not isinstance(error, dict):
         return None
+    for field in ("code", "type"):
+        value = error.get(field)
+        if isinstance(value, int) and not isinstance(value, bool):
+            value = str(value)
+        if isinstance(value, str):
+            label = _ERROR_CODES.get(value) or _ERROR_SLUGS.get(
+                value.strip().lower().replace("-", "_")
+            )
+            if label:
+                return label
     message = error.get("message")
-    code = str(error.get("code", ""))
-    if code == "1211":
-        return "Unknown Model (code 1211)"
     if isinstance(message, str):
-        for phrase in ("Unknown Model", "Invalid API key", "Model not found",
-                       "Rate limit exceeded", "Insufficient quota", "Permission denied"):
-            if phrase.lower() in message.lower():
+        lowered = message.lower()
+        for phrase in _ERROR_LABELS:
+            if phrase.lower() in lowered:
                 return phrase
     return None
+
+
+def _catalog_items(body) -> list | None:
+    """Entries of a ``/models`` answer: ``data`` (OpenAI-compatible) or ``models`` (codex)."""
+    if not isinstance(body, dict):
+        return None
+    for key in ("data", "models"):
+        if isinstance(body.get(key), list):
+            return body[key]
+    return None
+
+
+def _catalog_id(entry) -> str | None:
+    """The provider's exact model identifier: ``id`` (OpenAI-compatible) or ``slug`` (codex)."""
+    if not isinstance(entry, dict):
+        return None
+    for key in ("id", "slug"):
+        value = entry.get(key)
+        if isinstance(value, str) and 0 < len(value.strip()) <= 255:
+            return value.strip()
+    return None
+
+
+_CATALOG_STATUS_ERRORS = {
+    401: "auth_failed",
+    403: "access_denied",
+    404: "free_check_unavailable",
+    405: "free_check_unavailable",
+    501: "free_check_unavailable",
+    429: "rate_limited",
+}
 
 
 def transport_reason(exc):
@@ -693,133 +749,68 @@ def transport_reason(exc):
 def test_connection(
     db: Session,
     *,
-    discover_only: bool = False,
     settings: Settings,
     provider: ModelProvider,
-    model_id: str | None = None,
     transport: httpx.BaseTransport | None = None,
 ) -> dict:
+    """Check the connection and the authorization without generating anything.
+
+    Exactly one ``GET {base_url}/models`` with the provider's usual headers: no
+    model is picked and no chat request is sent (§6.4), so the check spends no
+    tokens. A provider without the catalog endpoint answers
+    ``free_check_unavailable``: a valid answer that says this free check is not
+    supported there, not a failed connection. Nothing from the provider body
+    leaves this function except a label from the white list. ``db`` is kept
+    for the callers' signature; the check reads nothing from it.
+    """
     if provider.kind == plan_chat.KIND:
         plan_chat.deny("chatgpt_access", 403)
     target = resolve_egress(provider.base_url, settings)
-    base_url = target.base_url
-    proxy_url = parse_egress_proxy(settings.gateway_egress_proxy)
-    if model_id is None and not discover_only:
-        config = db.execute(
-            select(ModelConfig)
-            .where(
-                ModelConfig.provider_id == provider.id,
-                ModelConfig.is_enabled.is_(True),
-            )
-            .order_by(ModelConfig.is_default.desc(), ModelConfig.created_at)
-            .limit(1)
-        ).scalar_one_or_none()
-        if config is not None:
-            model_id = config.model_id
-
     started = time.perf_counter()
+
+    def done(
+        ok: bool, code: str | None = None, detail: str | None = None,
+        discovered: int | None = None,
+    ) -> dict:
+        return {
+            "ok": ok,
+            "method": "models_list",
+            "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+            "error_code": code,
+            "error_detail": detail,
+            "models_discovered": discovered,
+            "checked_at": utcnow().isoformat(),
+        }
+
     try:
         headers = _request_headers(provider, settings)
-        models_discovered = None
-        if discover_only or not model_id:
-            ids = []
-            try:
-                with _http_client(target, timeout=provider.timeout_seconds, transport=transport,
-                                  proxy_url=proxy_url) as client:
-                    catalog = client.get(f"{base_url}/models", headers=headers)
-                if discover_only and not catalog.is_success:
-                    return dict(ok=False, models=[], models_discovered=None,
-                                latency_ms=round((time.perf_counter()-started)*1000, 2),
-                                error_code=f"http_{catalog.status_code}",
-                                error_detail=_extract_error_detail(catalog))
-                if catalog.is_success:
-                    entries = catalog.json()["data"]
-                    if isinstance(entries, list):
-                        ids = list(dict.fromkeys(item["id"].strip() for item in entries
-                            if isinstance(item, dict) and isinstance(item.get("id"), str)
-                            and 0 < len(item["id"].strip()) <= 255))
-                        models_discovered = len(ids)
-            except httpx.HTTPError:
-                if discover_only:
-                    raise
-            except (ValueError, KeyError, TypeError):
-                pass
-            if discover_only or not ids:
-                return dict(ok=bool(ids), models=ids, models_discovered=models_discovered,
-                            latency_ms=round((time.perf_counter()-started)*1000, 2),
-                            error_code=None if ids else "model_id_required")
-            model_id = ids[0]
-
-        payload = {
-            "model": model_id,
-            "messages": [{"role": "user", "content": "ping"}],
-            "max_tokens": 128,
-        }
         with _http_client(
             target,
             timeout=provider.timeout_seconds,
             transport=transport,
-            proxy_url=proxy_url,
+            proxy_url=parse_egress_proxy(settings.gateway_egress_proxy),
         ) as client:
-            path, wire = model_protocol.encode(provider.kind, payload)
-            response = client.post(base_url + path, json=wire, headers=headers)
-        latency_ms = round((time.perf_counter() - started) * 1000, 2)
-        if response.status_code >= 400:
-            return {
-                "ok": False,
-                "latency_ms": latency_ms,
-                "error_code": f"http_{response.status_code}",
-                "error_detail": _extract_error_detail(response),
-            }
-        decoded = model_protocol.decode(provider.kind, response)
-        content = decoded and decoded["choices"][0]["message"].get("content")
-        if not isinstance(content, str) or not content.strip():
-            return {
-                "ok": False,
-                "latency_ms": latency_ms,
-                "error_code": "invalid_response",
-                "error_detail": _extract_error_detail(response),
-            }
-        if models_discovered is None:
-            # Try to discover available models from /models endpoint
+            catalog = client.get(f"{target.base_url}/models", headers=headers)
+        if catalog.status_code < 300:
             try:
-                with _http_client(
-                    target,
-                    timeout=provider.timeout_seconds,
-                    transport=transport,
-                    proxy_url=proxy_url,
-                ) as models_client:
-                    models_response = models_client.get(f"{base_url}/models", headers=headers)
-                    if models_response.status_code < 400:
-                        models_data = models_response.json()
-                        models_discovered = len(models_data.get("data", []))
-                    else:
-                        models_discovered = None
-            except Exception:
-                models_discovered = None
-        return {
-            "ok": True,
-            "latency_ms": latency_ms,
-            "error_code": None,
-            "error_detail": None,
-            "models_discovered": models_discovered,
-        }
+                items = _catalog_items(catalog.json())
+            except ValueError:
+                items = None
+            if items is None:
+                return done(False, "invalid_response", _extract_error_detail(catalog))
+            ids = list(dict.fromkeys(model for model in map(_catalog_id, items) if model))
+            return done(True, discovered=len(ids))
+        return done(
+            False,
+            _CATALOG_STATUS_ERRORS.get(catalog.status_code, f"http_{catalog.status_code}"),
+            _extract_error_detail(catalog),
+        )
     except httpx.TimeoutException as exc:
-        latency_ms = round((time.perf_counter() - started) * 1000, 2)
-        return {
-            "ok": False,
-            "latency_ms": latency_ms,
-            "error_code": transport_reason(exc) if isinstance(exc, (httpx.ConnectTimeout, httpx.ReadTimeout)) else "timeout",
-            "error_detail": None,
-        }
+        return done(
+            False, "connect_timeout" if isinstance(exc, httpx.ConnectTimeout) else "timeout"
+        )
     except (httpx.HTTPError, SecretCipherError) as exc:
-        latency_ms = round((time.perf_counter() - started) * 1000, 2)
-        return {
-            "ok": False,
-            "latency_ms": latency_ms,
-            "error_code": transport_reason(exc),
-            "error_detail": None,
-        }
+        return done(False, transport_reason(exc))
 
 
 def refresh_provider_models(

@@ -9,6 +9,9 @@ a local ``httpx.MockTransport`` so no network is used.
 
 import json
 import pathlib
+import socket
+import ssl
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 import httpx
@@ -45,10 +48,13 @@ class FakeOpenAI:
         *,
         models_status: int = 200,
         models_data: list | None = None,
+        models_body: dict | None = None,
     ) -> None:
         self.calls: list[dict] = []
         self.headers: list[dict] = []
+        self.requests: list[httpx.Request] = []
         self.models_status = models_status
+        self.models_body = models_body
         self.models_data = (
             models_data if models_data is not None else [{"id": MODEL}, {"id": "m2"}]
         )
@@ -57,7 +63,10 @@ class FakeOpenAI:
         self.headers.append(
             {key: value for key, value in request.headers.items()}
         )
+        self.requests.append(request)
         if request.method == "GET":
+            if self.models_body is not None:
+                return httpx.Response(self.models_status, json=self.models_body)
             return httpx.Response(
                 self.models_status, json={"data": self.models_data}
             )
@@ -290,25 +299,183 @@ def test_egress_rejects_unlisted_schemes_and_hosts(client: TestClient, base_url:
     assert response.json()["reason_code"] == "invalid_base_url"
 
 
+CHECK_KEYS = {
+    "ok", "method", "latency_ms", "error_code", "error_detail",
+    "models_discovered", "checked_at",
+}
+
+
+def _check(client: TestClient, provider: dict, csrf: str, **body) -> dict:
+    response = client.post(
+        f"/api/v1/model-providers/{provider['id']}/test",
+        json=body,
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
 def test_connection_test_does_not_write_a_run(client: TestClient, fake: FakeOpenAI):
     csrf, _ = _bootstrap(client)
     provider = _create_provider(client, csrf)
     _create_config(client, csrf, provider["id"])
 
-    response = client.post(
-        f"/api/v1/model-providers/{provider['id']}/test",
-        json={},
-        headers={"X-CSRF-Token": csrf},
+    body = _check(client, provider, csrf)
+    assert set(body) == CHECK_KEYS
+    assert (body["ok"], body["method"], body["error_code"], body["error_detail"]) == (
+        True, "models_list", None, None,
     )
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert body["ok"] is True
-    assert body["error_code"] is None
+    assert body["models_discovered"] == 2
     assert body["latency_ms"] >= 0
-    assert fake.calls[0]["max_tokens"] == 128
+    assert datetime.fromisoformat(body["checked_at"]).utcoffset() == timedelta(0)
+
+    # One catalog request even though an enabled model exists: nothing is generated.
+    assert [(r.method, r.url.path) for r in fake.requests] == [("GET", "/v1/models")]
+    assert fake.requests[0].content == b""
+    assert fake.calls == []
 
     runs = client.get("/api/v1/model-runs").json()
     assert runs["total"] == 0
+
+
+@pytest.mark.parametrize(
+    "status, code",
+    [
+        (400, "http_400"),
+        (401, "auth_failed"),
+        (403, "access_denied"),
+        (404, "free_check_unavailable"),
+        (405, "free_check_unavailable"),
+        (501, "free_check_unavailable"),
+        (429, "rate_limited"),
+        (500, "http_500"),
+        (502, "http_502"),
+        (503, "http_503"),
+    ],
+)
+def test_connection_check_classifies_the_catalog_status(
+    client: TestClient, status: int, code: str
+):
+    custom = FakeOpenAI(models_status=status, models_body={"error": {"message": "x" * 500}})
+    client.app.state.gateway_transport = httpx.MockTransport(custom.handler)
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+
+    body = _check(client, provider, csrf)
+
+    assert (body["ok"], body["error_code"]) == (False, code)
+    assert body["error_detail"] is None and body["models_discovered"] is None
+    assert len(custom.requests) == 1 and custom.calls == []
+
+
+@pytest.mark.parametrize(
+    "failure, code",
+    [
+        (httpx.ReadTimeout, "timeout"),
+        (httpx.ConnectTimeout, "connect_timeout"),
+        (httpx.ConnectError, "connection_failed"),
+        (httpx.ProxyError, "proxy_error"),
+    ],
+)
+def test_connection_check_classifies_transport_failures(
+    client: TestClient, failure, code: str
+):
+    def serve(request: httpx.Request) -> httpx.Response:
+        raise failure("synthetic", request=request)
+
+    client.app.state.gateway_transport = httpx.MockTransport(serve)
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+
+    body = _check(client, provider, csrf)
+
+    assert (body["ok"], body["error_code"], body["error_detail"]) == (False, code, None)
+    assert body["models_discovered"] is None and body["method"] == "models_list"
+
+
+@pytest.mark.parametrize(
+    "cause, code",
+    [(ssl.SSLError("synthetic"), "tls_error"), (socket.gaierror(8, "synthetic"), "dns_error")],
+)
+def test_connection_check_names_tls_and_dns_failures(client: TestClient, cause, code: str):
+    def serve(request: httpx.Request) -> httpx.Response:
+        try:
+            raise cause
+        except Exception as exc:
+            raise httpx.ConnectError("synthetic", request=request) from exc
+
+    client.app.state.gateway_transport = httpx.MockTransport(serve)
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+
+    body = _check(client, provider, csrf)
+
+    assert (body["ok"], body["error_code"]) == (False, code)
+
+
+@pytest.mark.parametrize(
+    "catalog, count",
+    [
+        ({"data": [{"id": "a"}, {"id": " a "}, {"id": "b"}, {"slug": "c"}, "junk", 5]}, 3),
+        ({"data": [{"id": ""}, {"id": "x" * 256}, {"id": None}]}, 0),
+        ({"models": [{"slug": "gpt-a", "visibility": "list"}, {"slug": "gpt-b"}]}, 2),
+        ({"data": None, "models": [{"slug": "z"}]}, 1),
+    ],
+)
+def test_connection_check_counts_unique_ids_in_both_catalog_shapes(
+    client: TestClient, catalog: dict, count: int
+):
+    client.app.state.gateway_transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json=catalog)
+    )
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+
+    body = _check(client, provider, csrf)
+
+    assert (body["ok"], body["models_discovered"], body["error_code"]) == (True, count, None)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [b"not json", b"", b'{"object":"list"}', b'{"data":null}', b"[1, 2]", b'{"data": {"id": "x"}}'],
+)
+def test_connection_check_rejects_an_unreadable_catalog(
+    client: TestClient, payload: bytes
+):
+    client.app.state.gateway_transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, content=payload, headers={"content-type": "application/json"})
+    )
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+
+    body = _check(client, provider, csrf)
+
+    assert (body["ok"], body["error_code"], body["models_discovered"]) == (
+        False, "invalid_response", None,
+    )
+
+
+def test_connection_check_refuses_model_selection_in_the_body(
+    client: TestClient, fake: FakeOpenAI
+):
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+    headers = {"X-CSRF-Token": csrf}
+    for body in ({"model_id": MODEL}, {"discover_only": True}):
+        for endpoint in (f"/api/v1/model-providers/{provider['id']}/test",
+                         "/api/v1/model-providers/test"):
+            rejected = client.post(
+                endpoint, json={**body, "base_url": FAKE_BASE_URL}, headers=headers
+            )
+            assert rejected.status_code == 422, rejected.text
+            assert rejected.json() == {"detail": "invalid_request"}
+    assert fake.requests == []
+
+    # An absent body means the same as an empty one.
+    assert client.post(
+        f"/api/v1/model-providers/{provider['id']}/test", headers=headers
+    ).json()["ok"] is True
 
 
 def test_draft_connection_test_uses_form_values_and_saves_nothing(
@@ -330,10 +497,10 @@ def test_draft_connection_test_uses_form_values_and_saves_nothing(
     assert body["error_code"] is None
     assert body["latency_ms"] >= 0
     assert body["models_discovered"] == 2
-    # The draft key reaches the provider; with no saved model config the
-    # probe pings the first model reported by GET /models.
+    # The draft key reaches the provider's catalog; no model is pinged.
     assert fake.headers[0].get("authorization") == "Bearer draft-key-123"
-    assert fake.calls[0]["model"] == MODEL
+    assert [(r.method, r.url.path) for r in fake.requests] == [("GET", "/v1/models")]
+    assert fake.calls == []
     # The draft key leaks neither through the response nor through the audit.
     assert "draft-key-123" not in json.dumps(body)
     with engine.begin() as connection:
@@ -371,6 +538,7 @@ def test_draft_connection_test_with_provider_reuses_saved_key(
     body = response.json()
     assert body["ok"] is True
     assert fake.headers[0].get("authorization") == "Bearer saved-key-xyz"
+    assert [(r.method, r.url.path) for r in fake.requests] == [("GET", "/v1/models")]
     assert "saved-key-xyz" not in json.dumps(body)
     with engine.begin() as connection:
         rows = connection.execute(
@@ -414,100 +582,83 @@ def test_draft_connection_test_requires_csrf(client: TestClient):
 def test_connection_error_detail_is_returned_and_audited(
     client: TestClient, engine
 ):
+    custom = FakeOpenAI(models_status=401, models_body={"error": {
+        "message": "Incorrect API key provided: secret-key-zai",
+        "type": "invalid_request_error", "code": "invalid_api_key"}})
+    client.app.state.gateway_transport = httpx.MockTransport(custom.handler)
     csrf, _ = _bootstrap(client)
     provider = _create_provider(client, csrf, api_key="secret-key-zai")
     response = client.post(
         f"/api/v1/model-providers/{provider['id']}/test",
-        json={"model_id": "unknown-model"},
+        json={},
         headers={"X-CSRF-Token": csrf},
     )
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["ok"] is False
-    assert body["error_code"] == "http_400"
-    assert "Unknown Model" in body["error_detail"]
-    assert "1211" in body["error_detail"]
+    assert body["error_code"] == "auth_failed"
+    assert body["error_detail"] == "Invalid API key"
     op = response.headers["X-Operation-ID"]
     history = client.get("/api/v1/logs?operation="+op)
     assert history.status_code == 200, history.text
-    assert history.json()["items"][0]["code"] == "http_400"
+    assert history.json()["items"][0]["code"] == "auth_failed"
     filtered = client.get("/api/v1/logs", params={"provider": provider["id"], "stage":"provider_test"})
     assert filtered.status_code == 200 and filtered.json()["items"][0]["operation"] == op
-    assert "secret-key-zai" not in history.text and "Unknown Model" not in history.text
+    assert "secret-key-zai" not in history.text and "Invalid API key" not in history.text
     assert len(body["error_detail"]) <= 300
     # The provider key leaks neither through the response nor through the audit.
     assert "secret-key-zai" not in json.dumps(body)
     with engine.begin() as connection:
         rows = connection.execute(
             text(
-                "select details from audit_event "
+                "select result, details from audit_event "
                 "where action = 'model.provider.test'"
             )
         ).fetchall()
     assert rows
-    for (details,) in rows:
-        assert "Unknown Model" in json.dumps(details)
-        assert "1211" in json.dumps(details)
+    for result, details in rows:
+        assert result == "deny"
+        assert set(details) == {"ok", "method", "error_code", "error_detail", "egress_address"}
+        assert (details["ok"], details["method"], details["error_code"]) == (
+            False, "models_list", "auth_failed")
+        assert details["error_detail"] == "Invalid API key"
         assert "secret-key-zai" not in json.dumps(details)
 
 
-def test_ping_uses_first_model_reported_by_models_endpoint(
+def test_ping_picks_no_model_reported_by_models_endpoint(
     client: TestClient, fake: FakeOpenAI
 ):
     csrf, _ = _bootstrap(client)
     provider = _create_provider(client, csrf)
     # No ModelConfig rows exist for this provider.
-    response = client.post(
-        f"/api/v1/model-providers/{provider['id']}/test",
-        json={},
-        headers={"X-CSRF-Token": csrf},
-    )
-    assert response.status_code == 200, response.text
-    body = response.json()
+    body = _check(client, provider, csrf)
     assert body["ok"] is True
     assert body["error_code"] is None
-    # The chat probe pings the first model from /models, not "default".
-    assert fake.calls[0]["model"] == MODEL
-    # The discovered list is reused: the count matches GET /models.
+    # The catalog is read, never used to choose a model for a hidden ping.
+    assert fake.calls == []
     assert body["models_discovered"] == 2
 
 
-def test_ping_requires_model_id_when_models_list_is_empty(
-    client: TestClient, settings: Settings
-):
+def test_connection_check_accepts_an_empty_catalog(client: TestClient):
     custom = FakeOpenAI(models_data=[])
     client.app.state.gateway_transport = httpx.MockTransport(custom.handler)
     csrf, _ = _bootstrap(client)
     provider = _create_provider(client, csrf)
-    response = client.post(
-        f"/api/v1/model-providers/{provider['id']}/test",
-        json={},
-        headers={"X-CSRF-Token": csrf},
-    )
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert body["ok"] is False
-    assert body["error_code"] == "model_id_required"
+    body = _check(client, provider, csrf)
+    assert body["ok"] is True
+    assert body["error_code"] is None
     assert custom.calls == []
     assert body["models_discovered"] == 0
 
 
-def test_ping_requires_model_id_when_models_endpoint_fails(
-    client: TestClient, settings: Settings
-):
+def test_connection_check_reports_the_status_of_a_failing_catalog(client: TestClient):
     custom = FakeOpenAI(models_status=500)
     client.app.state.gateway_transport = httpx.MockTransport(custom.handler)
     csrf, _ = _bootstrap(client)
     provider = _create_provider(client, csrf)
-    response = client.post(
-        f"/api/v1/model-providers/{provider['id']}/test",
-        json={},
-        headers={"X-CSRF-Token": csrf},
-    )
-    assert response.status_code == 200, response.text
-    body = response.json()
+    body = _check(client, provider, csrf)
     assert body["ok"] is False
-    assert body["error_code"] == "model_id_required"
+    assert body["error_code"] == "http_500"
     assert custom.calls == []
     assert body["models_discovered"] is None
 
@@ -515,12 +666,15 @@ def test_ping_requires_model_id_when_models_endpoint_fails(
 def test_draft_connection_test_returns_error_detail_and_audits_it(
     client: TestClient, engine
 ):
+    custom = FakeOpenAI(models_status=403, models_body={"error": {
+        "message": "Permission denied for key fixture-secret"}})
+    client.app.state.gateway_transport = httpx.MockTransport(custom.handler)
     csrf, _ = _bootstrap(client)
     response = client.post(
         "/api/v1/model-providers/test",
         json={
             "base_url": FAKE_BASE_URL,
-            "model_id": "unknown-model",
+            "api_key": "fixture-secret",
             "timeout_seconds": 30,
         },
         headers={"X-CSRF-Token": csrf},
@@ -528,8 +682,9 @@ def test_draft_connection_test_returns_error_detail_and_audits_it(
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["ok"] is False
-    assert body["error_code"] == "http_400"
-    assert "Unknown Model" in body["error_detail"]
+    assert body["error_code"] == "access_denied"
+    assert body["error_detail"] == "Permission denied"
+    assert custom.calls == []
     with engine.begin() as connection:
         rows = connection.execute(
             text(
@@ -539,7 +694,8 @@ def test_draft_connection_test_returns_error_detail_and_audits_it(
         ).fetchall()
     assert rows
     for (details,) in rows:
-        assert "Unknown Model" in json.dumps(details)
+        assert details["error_detail"] == "Permission denied"
+        assert "fixture-secret" not in json.dumps(details)
 
 
 def test_refresh_models_adds_disabled_configs_and_is_idempotent(
@@ -1098,7 +1254,7 @@ def test_https_private_and_metadata_targets_are_rejected_without_allowlist(
 
 
 @pytest.mark.parametrize("kind", ["openai_compatible", "anthropic_messages", "openai_responses"])
-def test_protocol_draft_without_catalog(client, kind):
+def test_protocol_draft_without_catalog_generates_nothing(client, kind):
     csrf, _ = _bootstrap(client)
     url = "/api/v1/model-providers"
     headers = {"X-CSRF-Token": csrf}
@@ -1106,55 +1262,46 @@ def test_protocol_draft_without_catalog(client, kind):
     if kind != "openai_compatible":
         assert client.post(url+"/test", json=body, headers=headers).status_code == 422
         body["api_key"] = "fixture-secret"
-    calls = []
+    seen = []
 
     def serve(request):
-        if request.method == "GET":
-            return httpx.Response(404)
-        calls.append(request.url.path)
-        wire = json.loads(request.content)
-        assert wire["model"] == "manual"
-        if kind == "openai_compatible":
-            assert "authorization" not in request.headers
-            answer = {"choices":[{"message":{"content":"OK"}}]}
-        elif kind == "anthropic_messages":
-            assert "authorization" not in request.headers
-            assert request.headers["x-api-key"] == "fixture-secret"
-            assert request.headers["anthropic-version"] == "2023-06-01"
-            answer = {"content":[{"type":"text","text":"OK"}]}
-        else:
-            assert request.headers["authorization"] == "Bearer fixture-secret"
-            assert wire["store"] is False
-            answer = {"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}]}
-        return httpx.Response(200, json=answer if len(calls) == 1 else {})
+        seen.append(request)
+        return httpx.Response(404)
 
     client.app.state.gateway_transport = httpx.MockTransport(serve)
-    assert not client.post(url+"/test", json={**body,"discover_only":True}, headers=headers).json()["ok"]
-    assert not calls
-    for ok in (True, False):
-        result = client.post(url+"/test", json={**body,"model_id":"manual"}, headers=headers)
-        assert result.json()["ok"] is ok, result.text
-    path = {"openai_compatible":"/chat/completions","openai_responses":"/responses",
-            "anthropic_messages":"/messages"}[kind]
-    assert all(call.endswith(path) for call in calls)
+    result = client.post(url+"/test", json=body, headers=headers)
+    # Without a catalog endpoint the free check is unavailable there; no chat
+    # request is sent to find out, and the protocol's own headers are used.
+    assert result.status_code == 200, result.text
+    assert {k: result.json()[k] for k in ("ok", "error_code", "error_detail", "models_discovered")} == {
+        "ok": False, "error_code": "free_check_unavailable", "error_detail": None, "models_discovered": None}
+    assert [(r.method, r.url.path, r.content) for r in seen] == [("GET", "/v1/models", b"")]
+    if kind == "openai_compatible":
+        assert "authorization" not in seen[0].headers
+    elif kind == "anthropic_messages":
+        assert "authorization" not in seen[0].headers
+        assert seen[0].headers["x-api-key"] == "fixture-secret"
+        assert seen[0].headers["anthropic-version"] == "2023-06-01"
+    else:
+        assert seen[0].headers["authorization"] == "Bearer fixture-secret"
     created = client.post(url, json={**body,"name":"New"}, headers=headers)
     assert created.status_code == 201 and "fixture-secret" not in created.text
     assert created.json()["provider"]["auth_method"] == ("none" if kind == "openai_compatible" else "api_key")
 
 
 @pytest.mark.parametrize("kind", ["openai_compatible", "anthropic_messages", "openai_responses"])
-def test_discovery_errors_are_safe(client, kind):
+def test_catalog_errors_are_safe(client, kind):
     csrf, _ = _bootstrap(client)
-    body = {"kind": kind, "base_url": FAKE_BASE_URL, "api_key": "fixture-secret",
-            "discover_only": True}
-    for status in (401, 429, 503):
+    body = {"kind": kind, "base_url": FAKE_BASE_URL, "api_key": "fixture-secret"}
+    for status, code in ((401, "auth_failed"), (429, "rate_limited"), (503, "http_503")):
         client.app.state.gateway_transport = httpx.MockTransport(
             lambda request: httpx.Response(status, json={"error": {"message": "fixture-secret"}})
         )
         result = client.post("/api/v1/model-providers/test", json=body,
                              headers={"X-CSRF-Token": csrf})
         assert result.status_code == 200
-        assert result.json()["error_code"] == f"http_{status}"
+        assert result.json()["error_code"] == code
+        assert result.json()["error_detail"] is None
         assert "fixture-secret" not in result.text
 
 
@@ -1171,12 +1318,12 @@ def test_provider_lifecycle_preserves_runs_and_identity(client, fake):
     assert changed.status_code == 200 and "fixture-" not in changed.text
     assert changed.json()["provider"]["name"] == "Renamed"
     assert client.post(url+"/refresh-models", headers=headers).json()["ok"]
-    assert client.post(url+"/test", json={"model_id": MODEL}, headers=headers).json()["ok"]
+    assert client.post(url+"/test", json={}, headers=headers).json()["ok"]
     assert fake.headers[-1]["authorization"] == "Bearer fixture-next"
     assert client.patch(url, json={"is_enabled": False}, headers=headers).status_code == 200
     requests = len(fake.headers)
     for endpoint, payload in (
-        (url + "/test", {"model_id": MODEL}),
+        (url + "/test", {}),
         ("/api/v1/model-providers/test", {"provider_id": provider["id"], "base_url": FAKE_BASE_URL}),
     ):
         rejected = client.post(endpoint, headers=headers, json=payload)

@@ -155,6 +155,8 @@ class _FakeModel:
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.authorization = request.headers.get("authorization")
+        if request.method == "GET":
+            return httpx.Response(200, json={"data": [{"id": "test-model"}]})
         return httpx.Response(
             200,
             json={
@@ -245,7 +247,7 @@ def _test_model(
 
     tested = client.post(
         f"/api/v1/model-providers/{provider_id}/test",
-        json={"model_id": "test-model"},
+        json={},
         headers=_csrf(csrf),
     )
     assert tested.status_code == 200, tested.text

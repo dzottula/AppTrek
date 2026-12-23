@@ -29,27 +29,35 @@ from app.services.gateway import (
 from app.services.gateway import test_connection as gateway_test_connection
 
 PONG_BODY = {"choices": [{"message": {"role": "assistant", "content": "pong"}}]}
+MODELS_BODY = {"data": [{"id": "test-model"}]}
 
 
 class _RecordingHandler(BaseHTTPRequestHandler):
-    """Responds 200 with a minimal chat-completion payload and records the
-    request-line (for a proxy this is the absolute-form target URL)."""
+    """Answers 200 with a minimal payload and records the request-line (for a
+    proxy this is the absolute-form target URL)."""
 
     def do_CONNECT(self) -> None:
         self.server.requests.append(self.path)
         self.send_error(502)
+
+    def _reply(self, body: dict) -> None:  # noqa: N802 - http.server naming
+        payload = json.dumps(body).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_GET(self) -> None:  # noqa: N802 - http.server naming
+        self.server.requests.append(self.path)
+        self._reply(MODELS_BODY)
 
     def do_POST(self) -> None:  # noqa: N802 - http.server naming
         length = int(self.headers.get("Content-Length") or 0)
         if length:
             self.rfile.read(length)
         self.server.requests.append(self.path)
-        body = json.dumps(PONG_BODY).encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        self._reply(PONG_BODY)
 
     def log_message(self, *args: object) -> None:  # keep pytest output clean
         pass
@@ -229,16 +237,15 @@ def test_test_connection_routes_via_proxy(
     )
     provider = _provider(f"http://127.0.0.1:{origin_port}/v1")
 
-    result = gateway_test_connection(
-        None, settings=settings, provider=provider, model_id="test-model"
-    )
+    result = gateway_test_connection(None, settings=settings, provider=provider)
 
     assert result["ok"] is True
     assert result["error_code"] is None
+    assert result["models_discovered"] == 1
     assert stub_origin.requests == []
     assert len(proxy_double.requests) == 1
     assert proxy_double.requests[0] == (
-        f"http://127.0.0.1:{origin_port}/v1/chat/completions"
+        f"http://127.0.0.1:{origin_port}/v1/models"
     )
     assert "127.0.0.1" in no_dns  # proxy endpoint itself was resolved
 
@@ -250,14 +257,12 @@ def test_test_connection_without_proxy_keeps_pinned_transport(
     settings = _settings(gateway_egress_allowlist=f"127.0.0.1:{origin_port}")
     provider = _provider(f"http://127.0.0.1:{origin_port}/v1")
 
-    result = gateway_test_connection(
-        None, settings=settings, provider=provider, model_id="test-model"
-    )
+    result = gateway_test_connection(None, settings=settings, provider=provider)
 
     assert result["ok"] is True
     assert stub_origin.requests == [
-        "/v1/chat/completions"
-    ]  # direct hit, origin-form
+        "/v1/models"
+    ]  # direct hit, origin-form; the catalog is read, nothing is generated
     assert proxy_double.requests == []
 
 
@@ -274,9 +279,7 @@ def test_test_connection_unreachable_proxy_is_soft_failure(
     )
     provider = _provider(f"http://127.0.0.1:{origin_port}/v1")
 
-    result = gateway_test_connection(
-        None, settings=settings, provider=provider, model_id="test-model"
-    )
+    result = gateway_test_connection(None, settings=settings, provider=provider)
 
     assert result["ok"] is False
     assert result["error_code"] == "connection_failed"

@@ -487,11 +487,12 @@ def _require_testable(provider: ModelProvider) -> None:
 @router.post("/model-providers/{provider_id}/test")
 def test_model_provider(
     provider_id: uuid.UUID,
-    body: ModelProviderTestRequest,
     request: Request,
+    body: ModelProviderTestRequest = ModelProviderTestRequest(),
     principal: Principal = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> dict:
+    """Check the saved provider's connection and authorization; nothing is generated."""
     enforce_scope(principal, "models:write")
     _require_admin(db, principal)
     settings: Settings = get_settings(request)
@@ -513,7 +514,6 @@ def test_model_provider(
         db,
         settings=settings,
         provider=provider,
-        model_id=body.model_id,
         transport=getattr(request.app.state, "gateway_transport", None),
     )
     request.state.failure = result["error_code"]
@@ -527,6 +527,7 @@ def test_model_provider(
         target_id=str(provider.id),
         details={
             "ok": result["ok"],
+            "method": result["method"],
             "error_code": result["error_code"],
             "error_detail": result.get("error_detail"),
             "egress_address": egress.address,
@@ -646,8 +647,6 @@ def test_model_provider_draft(
         db,
         settings=settings,
         provider=draft,
-        discover_only=body.discover_only,
-        model_id=body.model_id,
         transport=getattr(request.app.state, "gateway_transport", None),
     )
     request.state.failure = result["error_code"]
@@ -661,6 +660,7 @@ def test_model_provider_draft(
         target_id=str(body.provider_id) if body.provider_id else None,
         details={
             "ok": result["ok"],
+            "method": result["method"],
             "error_code": result["error_code"],
             "error_detail": result.get("error_detail"),
             "egress_address": egress.address,

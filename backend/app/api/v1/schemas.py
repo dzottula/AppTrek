@@ -435,9 +435,9 @@ class ModelProviderPatchRequest(BaseModel):
 
 
 class ModelProviderTestRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    """The connection check takes no input: the saved provider is checked as is."""
 
-    model_id: Annotated[str, Field(min_length=1, max_length=255)] | None = None
+    model_config = ConfigDict(extra="forbid")
 
 
 class ModelProviderDraftTestRequest(BaseModel):
@@ -455,9 +455,7 @@ class ModelProviderDraftTestRequest(BaseModel):
     api_key: Annotated[str | None, Field(default=None, max_length=4096)] = None
     timeout_seconds: int = Field(default=30, ge=1, le=600)
     kind: ProviderKind | None = None
-    discover_only: bool = False
     provider_id: uuid.UUID | None = None
-    model_id: Annotated[str, Field(min_length=1, max_length=255)] | None = None
 
 
 class ModelConfigCreateRequest(BaseModel):

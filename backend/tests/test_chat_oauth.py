@@ -383,6 +383,30 @@ def test_provider_diagnostic_never_echoes_credentials():
         assert _extract_error_detail(response) in (None, "Unknown Model")
 
 
+@pytest.mark.parametrize("body, label", [
+    ({"error": {"code": "1211", "message": "Unknown Model, please check the model code."}}, "Unknown Model"),
+    ({"error": {"code": 1211, "message": "arbitrary provider text"}}, "Unknown Model"),
+    ({"error": {"code": "1113", "message": "synthetic balance message"}}, "Insufficient balance"),
+    ({"code": "1113", "message": "arrears"}, "Insufficient balance"),
+    ({"error": {"type": "insufficient_quota", "code": "insufficient_quota",
+                "message": "You exceeded your current quota"}}, "Insufficient quota"),
+    ({"error": {"message": "Insufficient balance for this account"}}, "Insufficient balance"),
+    ({"error": {"message": "Model not found or Access denied"}}, "Model not found"),
+    ({"error": {"message": "Rate limit exceeded: 10 rps"}}, "Rate limit exceeded"),
+    ({"error": {"message": "Permission denied for model"}}, "Permission denied"),
+    ({"error": {"message": "Invalid API key provided: sk-live-000"}}, "Invalid API key"),
+    ({"error": {"message": "Incorrect API key provided: sk-live-000"}}, None),
+    ({"error": {"message": "Bearer sk-live-000 is revoked"}}, None),
+    ({"error": {"message": "debug payload", "code": "insufficient_quota_secret"}}, None),
+    ({"error": "Invalid API key"}, None),
+    ({"error": {"message": ["Invalid API key"]}}, None),
+    ({"error": {"message": "Insufficient quota", "code": 1113}}, "Insufficient balance"),
+])
+def test_provider_error_detail_is_a_white_list_label(body, label):
+    from app.services.gateway import _extract_error_detail
+    assert _extract_error_detail(httpx.Response(400, json=body)) == label
+
+
 def test_remote_revocation_checks_destination_and_uses_refresh_token(monkeypatch):
     from app.services import plan_chat
     calls = []
