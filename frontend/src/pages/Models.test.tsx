@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { ApiError } from '../api/client';
@@ -757,13 +757,16 @@ describe('settings: providers and models', () => {
       );
       expect(await screen.findByTestId('model-row-cfg1')).toBeInTheDocument();
 
-      // Declared capabilities are shown read-only and honestly.
+      // A model without declared capabilities shows «Нет данных», not false.
       await user.click(screen.getByRole('button', { name: 'Qwen' }));
       await screen.findByRole('dialog', { name: 'Qwen' });
       await user.click(screen.getByTestId('pm-model-tab-caps'));
       expect(
-        await screen.findByText(ru['models.capabilitiesMissing']),
-      ).toBeInTheDocument();
+        await screen.findByTestId('cap-text-status'),
+      ).toHaveTextContent(ru['models.cap.unknown']);
+      expect(screen.getByTestId('cap-images-status')).toHaveTextContent(
+        ru['models.cap.unknown'],
+      );
       expect(screen.getByText(ru['models.capsNote'])).toBeInTheDocument();
     },
     15000,
@@ -836,11 +839,23 @@ describe('settings: providers and models', () => {
       'true',
     );
     // With ≤10 configs the search/filter toolbar is hidden.
-    expect(screen.queryByLabelText(ru['models.filterStatus'])).not.toBeInTheDocument();
-    // The default filter shows active models only; cfg2 is behind a disabled provider.
-    expect(screen.queryByTestId('model-row-cfg2')).not.toBeInTheDocument();
-    // With 11+ configs the toolbar appears and the inactive row can be shown.
-    expect(screen.getByTestId('pm-tab-models')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByLabelText(ru['models.search'])).not.toBeInTheDocument();
+    // Both models are shown: activity and availability are separate columns.
+    expect(screen.getByTestId('model-row-cfg1')).toBeInTheDocument();
+    expect(screen.getByTestId('model-row-cfg2')).toBeInTheDocument();
+    // Activity column has the switch; cfg2's provider is disabled → switch off/disabled.
+    expect(screen.getByTestId('config-toggle-cfg1')).toBeChecked();
+    expect(screen.getByTestId('config-toggle-cfg2')).toBeDisabled();
+    // Availability column shows «Не проверялась» for both.
+    expect(screen.getByTestId('config-state-cfg1')).toHaveTextContent(
+      ru['models.availNotChecked'],
+    );
+    expect(
+      screen.getByTestId('config-state-cfg2'),
+    ).toHaveTextContent(ru['models.availNotChecked']);
+    // Check column has the «Проверить» button; disabled for a model behind a disabled provider.
+    expect(screen.getByTestId('config-test-cfg1')).toBeEnabled();
+    expect(screen.getByTestId('config-test-cfg2')).toBeDisabled();
   });
 
   it('shows «N из M» counts including zero for providers with no models', async () => {
@@ -988,10 +1003,17 @@ describe('settings: providers and models', () => {
     expect(await screen.findByText(/@alice/)).toBeInTheDocument();
     expect(screen.getByText(ru['models.roleAi'])).toBeInTheDocument();
     const dialog = screen.getByRole('dialog', { name: 'Qwen' });
-    expect(within(dialog).getByRole('link')).toHaveAttribute(
-      'href',
-      '/colleagues/col1',
-    );
+    const colleagueLink = within(dialog).getByRole('link', { name: /@alice/ });
+    expect(colleagueLink).toHaveAttribute('href', '/colleagues/col1');
+    // Avatar next to the colleague name.
+    expect(within(dialog).getByRole('img', { name: 'Alice' })).toBeInTheDocument();
+    // Hint: to change the model open the colleague profile + team link.
+    expect(
+      within(dialog).getByTestId('pm-model-colleagues-hint'),
+    ).toHaveTextContent(ru['models.colleaguesNote']);
+    expect(
+      within(dialog).getByRole('link', { name: ru['models.colleaguesOpenTeam'] }),
+    ).toHaveAttribute('href', '/team');
   });
 
   it('keeps the model table working when colleagues are not readable', async () => {
@@ -1028,6 +1050,10 @@ describe('settings: providers and models', () => {
     await openModelsTab(user);
     await user.click(await screen.findByRole('button', { name: 'Qwen' }));
     await screen.findByRole('dialog', { name: 'Qwen' });
+    // The default flag explains its real scope honestly, without promises.
+    expect(screen.getByTestId('pm-model-default-hint')).toHaveTextContent(
+      ru['models.isDefaultHelp'],
+    );
     await user.click(screen.getByLabelText(ru['models.isDefault']));
     await user.click(screen.getByRole('button', { name: ru['gateway.save'] }));
     await waitFor(() =>
@@ -1114,6 +1140,765 @@ describe('settings: providers and models', () => {
     expect(test.mock.calls[0][0]).not.toHaveProperty('discover_only');
     expect(test.mock.calls[0][0]).not.toHaveProperty('model_id');
     expect(api.createModelProvider).not.toHaveBeenCalled();
+  });
+});
+
+describe('settings: FIN-01.3 C2 — model catalog and model card', () => {
+  const fmt = (n: number) => n.toLocaleString('ru');
+  /** toHaveTextContent нормализует пробелы; сравнение по нормализованной строке. */
+  const norm = (text: string) => text.replace(/[\s ]+/g, ' ');
+  const expectText = (element: HTMLElement | null, text: string) => {
+    expect(norm(element?.textContent ?? '')).toContain(norm(text));
+  };
+
+  function modelApi(overrides: Record<string, unknown> = {}) {
+    return adminClient({
+      listModelProviders: vi.fn().mockResolvedValue([makeProvider()]),
+      listModelConfigs: vi.fn().mockResolvedValue([makeConfig()]),
+      ...overrides,
+    });
+  }
+
+  async function openModelCard(
+    user: ReturnType<typeof userEvent.setup>,
+    name = 'Qwen',
+  ) {
+    await openModelsTab(user);
+    await user.click(await screen.findByRole('button', { name }));
+    await screen.findByRole('dialog', { name });
+  }
+
+  it('catalog shows Activity, Availability and Check columns with no horizontal "Status" mix', async () => {
+    const api = modelApi();
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+
+    await openModelsTab(user);
+    const row = await screen.findByTestId('model-row-cfg1');
+    expect(within(row).getByTestId('config-activity-cfg1')).toBeInTheDocument();
+    expect(within(row).getByTestId('config-state-cfg1')).toHaveTextContent(
+      ru['models.availNotChecked'],
+    );
+    expect(within(row).getByTestId('config-test-cfg1')).toHaveTextContent(
+      ru['models.testAction'],
+    );
+    // The old «Статус» column header is gone.
+    const headers = screen.getAllByRole('columnheader').map((h) => h.textContent);
+    expect(headers).not.toContain(ru['models.colStatus']);
+    expect(headers).toContain(ru['models.colAvailability']);
+    expect(headers).toContain(ru['models.colCheck']);
+    expect(headers).toContain(ru['models.colActivity']);
+  });
+
+  it('catalog search accepts the «Найти модель…» placeholder once more than ten models exist', async () => {
+    const configs = Array.from({ length: 11 }, (_, i) =>
+      makeConfig({ id: `c${i}`, model_id: `m-${i}`, display_name: `Model ${i}` }),
+    );
+    const api = modelApi({ listModelConfigs: vi.fn().mockResolvedValue(configs) });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+    await openModelsTab(user);
+    const search = await screen.findByPlaceholderText(ru['models.searchModelAction']);
+    expect(search).toBeInTheDocument();
+    await user.type(search, 'm-7');
+    expect(screen.getByTestId('model-row-c7')).toBeInTheDocument();
+    expect(screen.queryByTestId('model-row-c0')).not.toBeInTheDocument();
+  });
+
+  it('marks the check as «Проверяем…» while running and replaces the previous green with an error', async () => {
+    let resolveCheck: ((v: unknown) => void) | null = null;
+    const checkModelConfig = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        config_id: 'cfg1',
+        checked_at: '2026-01-02T10:00:00+00:00',
+        duration_ms: 34,
+        error_code: null,
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveCheck = resolve;
+          }),
+      );
+    const api = modelApi({ checkModelConfig });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+    await openModelsTab(user);
+
+    await user.click(await screen.findByTestId('config-test-cfg1'));
+    await waitFor(() =>
+      expect(screen.getByTestId('config-state-cfg1')).toHaveTextContent(
+        ru['models.availOk'],
+      ),
+    );
+
+    await user.click(screen.getByTestId('config-test-cfg1'));
+    // While the call is in flight the row says «Проверяем…».
+    await waitFor(() =>
+      expect(screen.getByTestId('config-state-cfg1')).toHaveTextContent(
+        ru['models.testingModel'],
+      ),
+    );
+    resolveCheck!({
+      ok: false,
+      config_id: 'cfg1',
+      checked_at: '2026-01-02T10:01:00+00:00',
+      duration_ms: 12,
+      error_code: 'access_denied',
+      error_detail: 'no',
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('config-state-cfg1')).toHaveTextContent(
+        ru['models.availError'],
+      ),
+    );
+    // The previous green is not left: the status is the error, not ok.
+    expect(screen.getByTestId('config-state-cfg1')).not.toHaveTextContent(
+      ru['models.availOk'],
+    );
+    expect(screen.getByTestId('config-reason-cfg1')).toHaveTextContent(
+      ru['models.reason.access_denied'],
+    );
+    expect(screen.getByTestId('config-duration-cfg1')).toHaveTextContent('12');
+  });
+
+  it('filters models by availability and activity separately', async () => {
+    const configs = Array.from({ length: 11 }, (_, i) =>
+      makeConfig({ id: `c${i}`, model_id: `m-${i}`, display_name: `Model ${i}` }),
+    );
+    const api = modelApi({
+      listModelConfigs: vi.fn().mockResolvedValue(configs),
+      checkModelConfig: vi.fn().mockResolvedValue({
+        ok: true,
+        config_id: 'c0',
+        checked_at: '2026-01-02T10:00:00+00:00',
+        duration_ms: 20,
+        error_code: null,
+      }),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+    await openModelsTab(user);
+    await user.click(await screen.findByTestId('config-test-c0'));
+    await waitFor(() =>
+      expect(screen.getByTestId('config-state-c0')).toHaveTextContent(
+        ru['models.availOk'],
+      ),
+    );
+    await user.selectOptions(
+      screen.getByLabelText(ru['models.filterAvailability']),
+      'ok',
+    );
+    expect(screen.getByTestId('model-row-c0')).toBeInTheDocument();
+    expect(screen.queryByTestId('model-row-c1')).not.toBeInTheDocument();
+    await user.selectOptions(
+      screen.getByLabelText(ru['models.filterAvailability']),
+      'all',
+    );
+    await user.click(screen.getByTestId('pm-model-only-active'));
+    expect(screen.getByTestId('model-row-c0')).toBeInTheDocument();
+  });
+
+  it('syncs the check status between the catalog and the open model card', async () => {
+    const api = modelApi({
+      checkModelConfig: vi.fn().mockResolvedValue({
+        ok: true,
+        config_id: 'cfg1',
+        checked_at: '2026-01-02T10:00:00+00:00',
+        duration_ms: 34,
+        error_code: null,
+      }),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+    await openModelCard(user);
+
+    // Run the check from the card; the catalog row behind it must update too.
+    await user.click(screen.getByTestId('pm-model-test'));
+    const dialog = await screen.findByRole('dialog', { name: ru['models.testConfirmTitle'] });
+    await user.click(
+      within(dialog).getByRole('button', { name: ru['models.testConfirmAction'] }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('config-state-cfg1')).toHaveTextContent(
+        ru['models.availOk'],
+      ),
+    );
+    expect(api.checkModelConfig).toHaveBeenCalledWith('cfg1');
+  });
+
+  it('model card has a single «Модель активна» switch and read-only provider/model_id', async () => {
+    const api = modelApi();
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+    await openModelCard(user);
+
+    expect(screen.getByTestId('pm-master-model')).toBeChecked();
+    const provider = screen.getByTestId('pm-model-provider-readonly');
+    expect(provider).toHaveAttribute('readonly');
+    const modelId = screen.getByTestId('pm-model-id');
+    expect(modelId).toHaveAttribute('readonly');
+    expect(screen.getByText(ru['models.providerReadOnly'])).toBeInTheDocument();
+    expect(screen.getByText(ru['models.modelIdReadOnly'])).toBeInTheDocument();
+  });
+
+  it('capabilities tab shows the four strict statuses across six capabilities', async () => {
+    const api = modelApi({
+      listModelConfigs: vi.fn().mockResolvedValue([
+        makeConfig({
+          capabilities: {
+            text: true,
+            images: false,
+            tools: true,
+            verified: { tools: true },
+          },
+        }),
+      ]),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+    await openModelCard(user);
+    await user.click(screen.getByTestId('pm-model-tab-caps'));
+
+    // Verified → supported (only when explicitly confirmed).
+    expect(screen.getByTestId('cap-tools-status')).toHaveTextContent(
+      ru['models.cap.supported'],
+    );
+    // Declared true → declared, not verified.
+    expect(screen.getByTestId('cap-text-status')).toHaveTextContent(
+      ru['models.cap.declared'],
+    );
+    // false → not supported.
+    expect(screen.getByTestId('cap-images-status')).toHaveTextContent(
+      ru['models.cap.unsupported'],
+    );
+    // Missing key → no data.
+    expect(screen.getByTestId('cap-json-status')).toHaveTextContent(
+      ru['models.cap.unknown'],
+    );
+    expect(screen.getByTestId('cap-streaming-status')).toHaveTextContent(
+      ru['models.cap.unknown'],
+    );
+    expect(screen.getByTestId('cap-reasoning-status')).toHaveTextContent(
+      ru['models.cap.unknown'],
+    );
+    // All six capabilities are listed.
+    for (const key of ['text', 'images', 'tools', 'json', 'streaming', 'reasoning']) {
+      expect(screen.getByTestId(`cap-${key}`)).toBeInTheDocument();
+    }
+  });
+
+  it('prices: free model hides currency and fields and sends explicit zeros', async () => {
+    const api = modelApi({
+      listModelConfigs: vi.fn().mockResolvedValue([
+        makeConfig({ cost_input_per_1k: null, cost_output_per_1k: null }),
+      ]),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+    await openModelCard(user);
+    await user.click(screen.getByTestId('pm-model-tab-prices'));
+
+    await user.click(screen.getByTestId('pm-model-free'));
+    expect(screen.queryByTestId('pm-model-currency')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('pm-model-cost-in')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: ru['gateway.save'] }));
+    await waitFor(() =>
+      expect(api.patchModelConfig).toHaveBeenCalledWith('cfg1', {
+        cost_input_per_1k: 0,
+        cost_output_per_1k: 0,
+      }),
+    );
+  });
+
+  it('prices: empty fields mean unknown (null), not zero', async () => {
+    const api = modelApi({
+      listModelConfigs: vi.fn().mockResolvedValue([
+        makeConfig({ cost_input_per_1k: '0.5', cost_output_per_1k: '1.5' }),
+      ]),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+    await openModelCard(user);
+    await user.click(screen.getByTestId('pm-model-tab-prices'));
+
+    await user.clear(screen.getByTestId('pm-model-cost-in'));
+    await user.click(screen.getByRole('button', { name: ru['gateway.save'] }));
+    await waitFor(() =>
+      expect(api.patchModelConfig).toHaveBeenCalledWith('cfg1', {
+        cost_input_per_1k: null,
+      }),
+    );
+  });
+
+  it('prices: switches 1k ↔ 1M exactly and saves the per-1k value', async () => {
+    const api = modelApi({
+      listModelConfigs: vi.fn().mockResolvedValue([
+        makeConfig({
+          cost_input_per_1k: '0.123456',
+          cost_output_per_1k: '0.000001',
+        }),
+      ]),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+    await openModelCard(user);
+    await user.click(screen.getByTestId('pm-model-tab-prices'));
+
+    expect(screen.getByTestId('pm-model-cost-in')).toHaveValue('0.123456');
+    await user.selectOptions(screen.getByTestId('pm-model-price-unit'), '1M');
+    expect(screen.getByTestId('pm-model-cost-in')).toHaveValue('123.456');
+    expect(screen.getByTestId('pm-model-cost-out')).toHaveValue('0.001');
+    await user.selectOptions(screen.getByTestId('pm-model-price-unit'), '1k');
+    expect(screen.getByTestId('pm-model-cost-in')).toHaveValue('0.123456');
+    expect(screen.getByTestId('pm-model-cost-out')).toHaveValue('0.000001');
+
+    // Entering per-1M is converted back to the exact per-1k value.
+    await user.selectOptions(screen.getByTestId('pm-model-price-unit'), '1M');
+    await user.clear(screen.getByTestId('pm-model-cost-in'));
+    await user.type(screen.getByTestId('pm-model-cost-in'), '12.345');
+    await user.click(screen.getByRole('button', { name: ru['gateway.save'] }));
+    await waitFor(() =>
+      expect(api.patchModelConfig).toHaveBeenCalledWith('cfg1', {
+        cost_input_per_1k: 0.012345,
+      }),
+    );
+  });
+
+  it('prices: rejects per-1M input with too many digits instead of rounding', async () => {
+    const api = modelApi({
+      listModelConfigs: vi
+        .fn()
+        .mockResolvedValue([
+          makeConfig({ cost_input_per_1k: '0.5', cost_output_per_1k: '1.5' }),
+        ]),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+    await openModelCard(user);
+    await user.click(screen.getByTestId('pm-model-tab-prices'));
+    await user.selectOptions(screen.getByTestId('pm-model-price-unit'), '1M');
+    await user.type(screen.getByTestId('pm-model-cost-in'), '0.1234');
+    expect(screen.getByTestId('pm-model-cost-error')).toHaveTextContent(
+      ru['models.errCostPrecision'].replace('{digits}', '3'),
+    );
+    await user.click(screen.getByRole('button', { name: ru['gateway.save'] }));
+    expect(api.patchModelConfig).not.toHaveBeenCalled();
+  });
+
+  it('prices: a subscription (chatgpt_plan) model shows «Входит в подписку», no free checkbox', async () => {
+    const planProvider = makeProvider({
+      id: 'prov1',
+      kind: 'chatgpt_plan',
+      auth_methods: ['account'],
+      project_id: 'p1',
+      models_total: 1,
+      models_enabled: 1,
+    });
+    const api = adminClient({
+      listModelProviders: vi.fn().mockResolvedValue([planProvider]),
+      listModelConfigs: vi.fn().mockResolvedValue([
+        makeConfig({ cost_input_per_1k: null, cost_output_per_1k: null }),
+      ]),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+    // The plan model is managed through its provider card.
+    await user.click(await screen.findByTestId('provider-row-prov1'));
+    await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
+    await user.click(screen.getByTestId('pm-provider-tab-models'));
+    await user.click(await screen.findByTestId('provider-catalog-row-cfg1').then((row) =>
+      within(row).getByRole('button'),
+    ));
+    await screen.findByRole('dialog', { name: 'Qwen' });
+    await user.click(screen.getByTestId('pm-model-tab-prices'));
+    expect(screen.getByTestId('pm-model-subscription-note')).toHaveTextContent(
+      ru['models.subscriptionPriceNote'],
+    );
+    expect(screen.queryByTestId('pm-model-free')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('pm-model-cost-in')).not.toBeInTheDocument();
+  });
+
+  it('check runs from the card with a cost warning and keeps unsaved edits', async () => {
+    const api = modelApi({
+      checkModelConfig: vi.fn().mockResolvedValue({
+        ok: true,
+        config_id: 'cfg1',
+        checked_at: '2026-01-02T10:00:00+00:00',
+        duration_ms: 34,
+        error_code: null,
+      }),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+    await openModelCard(user);
+
+    // Unsaved edit in the settings tab.
+    const nameInput = screen.getByLabelText(ru['models.displayName']);
+    await user.clear(nameInput);
+    await user.type(nameInput, 'Qwen edited');
+
+    // The check button warns about the spend and asks for confirmation.
+    await user.click(screen.getByTestId('pm-model-test'));
+    const confirm = await screen.findByRole('dialog', {
+      name: ru['models.testConfirmTitle'],
+    });
+    expect(confirm).toHaveTextContent(ru['models.testWarn']);
+    expect(confirm).toHaveTextContent(ru['models.testSavedOnly']);
+    await user.click(
+      within(confirm).getByRole('button', { name: ru['models.testConfirmAction'] }),
+    );
+
+    // Result is expanded in the «Настройки» block without losing the unsaved edit.
+    await waitFor(() =>
+      expect(screen.getByTestId('pm-model-test-result')).toHaveTextContent(
+        ru['models.testPassed'],
+      ),
+    );
+    expect(screen.getByLabelText(ru['models.displayName'])).toHaveValue(
+      'Qwen edited',
+    );
+    expect(screen.getByTestId('pm-model-test-duration')).toHaveTextContent('34');
+    expect(screen.getByTestId('pm-model-test-version')).toHaveTextContent(
+      ru['models.testSavedVersion'],
+    );
+  });
+
+  it('check warns that only the saved configuration is checked when edits are unsaved', async () => {
+    const api = modelApi();
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+    await openModelCard(user);
+    await user.type(screen.getByLabelText(ru['models.displayName']), '!');
+    expect(screen.getByTestId('pm-model-test-saved-only')).toHaveTextContent(
+      ru['models.testSavedOnly'],
+    );
+    expect(screen.getByTestId('pm-model-test-warn')).toHaveTextContent(
+      ru['models.testWarn'],
+    );
+  });
+
+  it('check started from another tab opens Settings with the result and keeps unsaved edits', async () => {
+    const api = modelApi({
+      checkModelConfig: vi.fn().mockResolvedValue({
+        ok: true,
+        config_id: 'cfg1',
+        checked_at: '2026-01-02T10:00:00+00:00',
+        duration_ms: 34,
+        error_code: null,
+      }),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+    await openModelCard(user);
+    // Unsaved edit, then switch to the prices tab and run the check from there.
+    await user.type(screen.getByLabelText(ru['models.displayName']), '!');
+    await user.click(screen.getByTestId('pm-model-tab-prices'));
+    await user.click(screen.getByTestId('pm-model-test'));
+    const dialog = await screen.findByRole('dialog', {
+      name: ru['models.testConfirmTitle'],
+    });
+    await user.click(
+      within(dialog).getByRole('button', { name: ru['models.testConfirmAction'] }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('pm-model-test-result')).toHaveTextContent(
+        ru['models.testPassed'],
+      ),
+    );
+    // Settings tab is active and the unsaved edit is intact.
+    expect(screen.getByTestId('pm-model-tab-settings')).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(screen.getByLabelText(ru['models.displayName'])).toHaveValue('Qwen!');
+  });
+
+  it('check from the card: an error replaces the previous green result', async () => {
+    const api = modelApi({
+      checkModelConfig: vi
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          config_id: 'cfg1',
+          checked_at: '2026-01-02T10:00:00+00:00',
+          duration_ms: 34,
+          error_code: null,
+        })
+        .mockResolvedValueOnce({
+          ok: false,
+          config_id: 'cfg1',
+          checked_at: '2026-01-02T10:01:00+00:00',
+          duration_ms: 10,
+          error_code: 'limit_exhausted',
+          error_detail: 'length',
+        }),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+    await openModelCard(user);
+
+    await user.click(screen.getByTestId('pm-model-test'));
+    let dialog = await screen.findByRole('dialog', {
+      name: ru['models.testConfirmTitle'],
+    });
+    await user.click(
+      within(dialog).getByRole('button', { name: ru['models.testConfirmAction'] }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('pm-model-test-result')).toHaveAttribute(
+        'data-ok',
+        'true',
+      ),
+    );
+
+    await user.click(screen.getByTestId('pm-model-test'));
+    dialog = await screen.findByRole('dialog', {
+      name: ru['models.testConfirmTitle'],
+    });
+    await user.click(
+      within(dialog).getByRole('button', { name: ru['models.testConfirmAction'] }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('pm-model-test-result')).toHaveAttribute(
+        'data-ok',
+        'false',
+      ),
+    );
+    expect(screen.getByTestId('pm-model-test-reason')).toHaveTextContent(
+      ru['models.reason.limit_exhausted'],
+    );
+    expect(screen.getByTestId('pm-model-test-code')).toHaveTextContent(
+      'limit_exhausted',
+    );
+  });
+
+  it('testing block is inside Settings, not a separate tab', async () => {
+    const api = modelApi();
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+    await openModelCard(user);
+
+    expect(screen.queryByTestId('pm-model-tab-test')).not.toBeInTheDocument();
+    expect(screen.getByTestId('pm-model-testing')).toBeInTheDocument();
+    expect(screen.getByTestId('pm-model-test-warn')).toBeInTheDocument();
+  });
+
+  it('a new unsaved model asks to save first before checking', async () => {
+    const api = adminClient({
+      listModelProviders: vi.fn().mockResolvedValue([makeProvider()]),
+      listModelConfigs: vi.fn().mockResolvedValue([]),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+    await openModelsTab(user);
+    await user.click(screen.getByRole('button', { name: ru['models.addModel'] }));
+    await screen.findByRole('dialog', { name: ru['models.newConfig'] });
+    expect(screen.getByTestId('pm-model-test-save-first')).toHaveTextContent(
+      ru['models.testSaveFirst'],
+    );
+    expect(screen.getByTestId('pm-model-test')).toBeDisabled();
+  });
+
+  it('context slider has the 8K…1M stops, a precise field, and syncs both ways', async () => {
+    const api = modelApi();
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+    await openModelCard(user);
+
+    const slider = screen.getByTestId('pm-model-context-slider');
+    const ticks = Array.from(document.querySelectorAll('.pm-slider-tick')).map(
+      (n) => n.textContent,
+    );
+    expect(ticks).toEqual(['8К', '16К', '32К', '64К', '128К', '256К', '512К', '1М']);
+    expect(slider).toHaveAttribute('max', '7');
+
+    // Move the slider: the precise field follows.
+    fireEvent.change(slider, { target: { value: '3' } });
+    expect(screen.getByTestId('pm-model-context')).toHaveValue(65536);
+
+    // Type a value out of the scale: the slider snaps visually but the value stays exact.
+    await user.clear(screen.getByTestId('pm-model-context'));
+    await user.type(screen.getByTestId('pm-model-context'), '10000');
+    expect(screen.getByTestId('pm-model-context')).toHaveValue(10000);
+    expectText(
+      screen.getByTestId('pm-model-context-chosen'),
+      ru['models.contextChosen'].replace('{n}', fmt(10000)),
+    );
+  });
+
+  it('declared context limits the slider and the field and shows the declared maximum', async () => {
+    const api = modelApi({
+      listModelConfigs: vi
+        .fn()
+        .mockResolvedValue([
+          makeConfig({ context_window: 8192, context_window_declared: 10000 }),
+        ]),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+    await openModelCard(user);
+
+    // Limitation message from declared.
+    expectText(
+      screen.getByTestId('pm-model-declared-note'),
+      ru['models.declaredSetNote'].replace('{n}', fmt(10000)),
+    );
+    const slider = screen.getByTestId('pm-model-context-slider');
+    // Stops above 10000 (16K…) are not available: max is the last stop ≤ declared (8K = index 0).
+    const ticks = Array.from(document.querySelectorAll('.pm-slider-tick')).map((n) => n.textContent);
+    expect(ticks).toEqual(['8К']);
+
+    // Typing above the declared maximum shows a message and does not save.
+    await user.clear(screen.getByTestId('pm-model-context'));
+    await user.type(screen.getByTestId('pm-model-context'), '16000');
+    expectText(
+      screen.getByTestId('pm-model-context-exceeds'),
+      ru['models.errContextExceedsDeclared'].replace('{declared}', fmt(10000)),
+    );
+    await user.click(screen.getByRole('button', { name: ru['gateway.save'] }));
+    expect(api.patchModelConfig).not.toHaveBeenCalled();
+    // The slider cannot increase above the declared maximum.
+    fireEvent.change(slider, { target: { value: '7' } });
+    expect(screen.getByTestId('pm-model-context')).toHaveValue(16000);
+  });
+
+  it('shows «заявленный максимум неизвестен» when declared is empty and does not substitute 8192 as characteristic', async () => {
+    const api = modelApi({
+      listModelConfigs: vi
+        .fn()
+        .mockResolvedValue([
+          makeConfig({ context_window: 8192, context_window_declared: null }),
+        ]),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+    await openModelCard(user);
+    expect(
+      screen.getByText(ru['models.declaredUnknownNote']),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('limit-declared')).toHaveTextContent(
+      ru['models.limitUnknown'],
+    );
+  });
+
+  it('effective limits block shows the server limits with units and source', async () => {
+    const api = modelApi({
+      listModelConfigs: vi.fn().mockResolvedValue([
+        makeConfig({
+          context_window: 262144,
+          context_window_declared: 262144,
+          max_output_tokens: 4096,
+          limits: {
+            declared: 262144,
+            chosen: 262144,
+            system_limit: 24000,
+            reserve: 512,
+            effective_context: 24000,
+            effective_prompt: 23488,
+            limited_by: 'policy',
+            max_output: { model: 4096, provider: 1024, colleague: 64, effective: 64 },
+          },
+        }),
+      ]),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+    await openModelCard(user);
+
+    expectText(screen.getByTestId('limit-declared'), fmt(262144));
+    expectText(screen.getByTestId('limit-chosen'), fmt(262144));
+    expectText(screen.getByTestId('limit-system'), fmt(24000));
+    expectText(screen.getByTestId('limit-reserve'), '512');
+    expectText(screen.getByTestId('limit-effective-context'), fmt(24000));
+    expectText(screen.getByTestId('limit-effective-prompt'), fmt(23488));
+    expectText(screen.getByTestId('limit-limited-by'), ru['models.limitByPolicy']);
+    expectText(screen.getByTestId('limit-max-output-model'), fmt(4096));
+    expectText(screen.getByTestId('limit-max-output-provider'), fmt(1024));
+    expectText(screen.getByTestId('limit-max-output-colleague'), '64');
+    expectText(screen.getByTestId('limit-max-output-effective'), '64');
+    expectText(
+      screen.getByTestId('pm-model-limits-note'),
+      ru['models.limitsPolicyNote'].replace('{system}', fmt(24000)),
+    );
+  });
+
+  it('saves context_window, context_window_declared and max_output_tokens via PATCH', async () => {
+    const api = modelApi({
+      listModelConfigs: vi
+        .fn()
+        .mockResolvedValue([
+          makeConfig({
+            context_window: 8192,
+            context_window_declared: null,
+            max_output_tokens: null,
+          }),
+        ]),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+    await openModelCard(user);
+
+    await user.type(screen.getByTestId('pm-model-declared'), '65536');
+    await user.clear(screen.getByTestId('pm-model-context'));
+    await user.type(screen.getByTestId('pm-model-context'), '32768');
+    await user.type(screen.getByTestId('pm-model-max-output'), '2048');
+    await user.click(screen.getByRole('button', { name: ru['gateway.save'] }));
+    await waitFor(() =>
+      expect(api.patchModelConfig).toHaveBeenCalledWith('cfg1', {
+        context_window: 32768,
+        context_window_declared: 65536,
+        max_output_tokens: 2048,
+      }),
+    );
+  });
+
+  it('provider card has no max_output_tokens field', async () => {
+    const api = adminClient({
+      listModelProviders: vi.fn().mockResolvedValue([makeProvider()]),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+    await user.click(await screen.findByTestId('provider-row-prov1'));
+    await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
+    expect(screen.queryByLabelText(ru['models.maxTokens'])).not.toBeInTheDocument();
+    expect(screen.queryByText(ru['models.maxTokens'])).not.toBeInTheDocument();
+  });
+
+  it('creates a new model with limits fields', async () => {
+    const api = adminClient({
+      listModelProviders: vi.fn().mockResolvedValue([makeProvider()]),
+      listModelConfigs: vi
+        .fn()
+        .mockResolvedValueOnce([])
+        .mockResolvedValue([makeConfig()]),
+    });
+    const user = userEvent.setup();
+    renderAt('/settings?section=models', api);
+    await openModelsTab(user);
+    await screen.findByText(ru['models.emptyConfigs']);
+    await user.click(screen.getByRole('button', { name: ru['models.addModel'] }));
+    await screen.findByRole('dialog', { name: ru['models.newConfig'] });
+    await user.type(screen.getByLabelText(ru['models.displayName']), 'Qwen2');
+    await user.type(screen.getByLabelText(ru['models.modelId']), 'qwen-new');
+    await user.type(screen.getByTestId('pm-model-declared'), '131072');
+    await user.clear(screen.getByTestId('pm-model-context'));
+    await user.type(screen.getByTestId('pm-model-context'), '65536');
+    await user.type(screen.getByTestId('pm-model-max-output'), '4096');
+    await user.click(screen.getByRole('button', { name: ru['gateway.save'] }));
+    await waitFor(() =>
+      expect(api.createModelConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider_id: 'prov1',
+          model_id: 'qwen-new',
+          context_window: 65536,
+          context_window_declared: 131072,
+          max_output_tokens: 4096,
+        }),
+      ),
+    );
   });
 });
 
