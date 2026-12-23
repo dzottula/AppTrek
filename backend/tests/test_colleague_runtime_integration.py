@@ -1620,8 +1620,12 @@ def test_chat_plan(client, csrf_and_owner, session_factory, settings, gateway, m
             denied = client.patch(f"/api/v1/colleagues/{plan.colleague_id}",
                                   json={"kind":"external"}, headers=headers)
             assert denied.status_code == 403 and "chatgpt_access" in denied.text
+        # A plan provider only allows the pause switch and the name: technical
+        # fields stay closed (403), while the name is accepted.
         assert client.patch(f"/api/v1/model-providers/{plan.provider_id}",
-                            json={"name":"other"}, headers=headers).status_code == 403
+                            json={"name":"other"}, headers=headers).status_code == 200
+        assert client.patch(f"/api/v1/model-providers/{plan.provider_id}",
+                            json={"base_url":"http://127.0.0.1:9999/v1"}, headers=headers).status_code == 403
     calls = []
     def handler(request):
         calls.append(request)

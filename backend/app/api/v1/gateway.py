@@ -386,6 +386,15 @@ def create_model_provider(
     return {"provider": model_provider_dict(provider, settings, (0, 0))}
 
 
+# A plan provider (chatgpt_plan) carries no credentials of its own: the account
+# binding holds them. Only the display name and the pause switch may change
+# here; every technical field stays closed (``chatgpt_access``).
+PLAN_PROVIDER_FIELDS = frozenset({"name", "is_enabled"})
+PLAN_CONFIG_FIELDS = frozenset(
+    {"is_enabled", "context_window", "context_window_declared", "max_output_tokens"}
+)
+
+
 @router.patch("/model-providers/{provider_id}")
 def patch_model_provider(
     provider_id: uuid.UUID,
@@ -398,6 +407,28 @@ def patch_model_provider(
     _require_admin(db, principal)
     settings: Settings = get_settings(request)
     provider = _provider_or_404(db, provider_id)
+    if provider.kind == plan_chat.KIND:
+        plan = _plan_owner(db, principal, provider)
+        if not set(body.model_fields_set) <= PLAN_PROVIDER_FIELDS:
+            chat_oauth.deny("chatgpt_access", 403)
+        if body.name is not None:
+            provider.name = body.name
+        if body.is_enabled is not None:
+            provider.is_enabled = body.is_enabled
+        _audit(
+            db,
+            request,
+            action="model.provider.update",
+            result="allow",
+            actor=principal.participant_id,
+            target_type="model_provider",
+            target_id=str(provider.id),
+        )
+        _commit(db)
+        counts = _model_counts(db, [provider.id]).get(provider.id, (0, 0))
+        item = model_provider_dict(provider, settings, counts)
+        item["project_id"] = str(plan.project_id)
+        return {"provider": item}
     _ordinary(provider)
 
     egress: gateway.EgressTarget | None = None
@@ -574,7 +605,12 @@ def refresh_model_provider_models(
     _require_admin(db, principal)
     settings: Settings = get_settings(request)
     provider = _provider_or_404(db, provider_id)
-    _require_testable(provider)
+    plan = None
+    if provider.kind == plan_chat.KIND:
+        plan = _plan_owner(db, principal, provider)
+        _require_enabled_provider(provider)
+    else:
+        _require_testable(provider)
     limiter = _test_limiter(request, settings)
     if not limiter.allow(f"{principal.participant_id}:{provider.id}"):
         raise DomainError(
@@ -584,12 +620,17 @@ def refresh_model_provider_models(
         )
 
     egress = gateway.resolve_egress(provider.base_url, settings)
-    result = gateway.refresh_provider_models(
-        db,
-        settings=settings,
-        provider=provider,
-        transport=getattr(request.app.state, "gateway_transport", None),
-    )
+    if plan is not None:
+        result = gateway.refresh_plan_models(
+            db, settings=settings, provider=provider, plan=plan
+        )
+    else:
+        result = gateway.refresh_provider_models(
+            db,
+            settings=settings,
+            provider=provider,
+            transport=getattr(request.app.state, "gateway_transport", None),
+        )
     _audit(
         db,
         request,
@@ -849,7 +890,12 @@ def patch_model_config(
     settings: Settings = get_settings(request)
     config = _config_or_404(db, config_id)
     provider = _provider_or_404(db, config.provider_id)
-    _ordinary(provider)
+    if provider.kind == plan_chat.KIND:
+        _plan_owner(db, principal, provider)
+        if not set(body.model_fields_set) <= PLAN_CONFIG_FIELDS:
+            chat_oauth.deny("chatgpt_access", 403)
+    else:
+        _ordinary(provider)
 
     if body.display_name is not None:
         config.display_name = body.display_name
@@ -1710,6 +1756,14 @@ def put_project_budget(
 def _ordinary(provider):
     if provider.kind == plan_chat.KIND:
         chat_oauth.deny("chatgpt_access", 403)
+
+
+def _plan_owner(db: Session, principal: Principal, provider: ModelProvider) -> ChatPlan:
+    """A plan provider belongs to its owner only; another admin gets the same refusal."""
+    plan = db.get(ChatPlan, provider.id)
+    if plan is None or plan.owner_id != principal.participant_id:
+        chat_oauth.deny("chatgpt_access", 403)
+    return plan
 
 
 def _binding(db, request, project_id, principal, *, disconnect=False):

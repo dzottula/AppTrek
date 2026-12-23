@@ -376,6 +376,37 @@ def test_plan_catalog_filters_by_visibility_and_preserves_order(monkeypatch):
     assert list(plan_chat.discover(settings, token).items()) == [("z", "Zed"), ("a", "a")]
 
 
+def test_plan_catalog_with_meta_reports_declared_context(monkeypatch):
+    from app.services import gateway, plan_chat
+    provider = Provider()
+    token = provider.token()
+    settings = Settings(database_url="postgresql://localhost/test",
+                        gateway_egress_proxy="http://proxy.test:8080")
+
+    def serve(request):
+        return httpx.Response(200, json={"models": [
+            {"slug": "big", "display_name": "Big", "visibility": "list",
+             "max_context_window": 200000, "context_window": 100000},
+            {"slug": "ctx", "visibility": "list", "context_window": 64000},
+            {"slug": "plain", "visibility": "list"},
+            {"slug": "hidden", "visibility": "hide", "max_context_window": 999999},
+            {"slug": "bad slug", "visibility": "list", "max_context_window": 40000},
+        ]})
+
+    monkeypatch.setattr(gateway, "resolve_egress", lambda *_: None)
+    monkeypatch.setattr(gateway, "_http_client", lambda *a, **k: httpx.Client(
+        transport=httpx.MockTransport(serve)))
+    names, meta = plan_chat.discover(settings, token, with_meta=True)
+    assert names == {"big": "Big", "ctx": "ctx", "plain": "plain"}
+    assert meta == {
+        "big": {"display_name": "Big", "context_window_declared": 200000},
+        "ctx": {"display_name": "ctx", "context_window_declared": 64000},
+        "plain": {"display_name": "plain", "context_window_declared": None},
+    }
+    # Without ``with_meta`` the return stays the plain ``{slug: name}`` mapping.
+    assert plan_chat.discover(settings, token) == {"big": "Big", "ctx": "ctx", "plain": "plain"}
+
+
 def test_provider_diagnostic_never_echoes_credentials():
     from app.services.gateway import _extract_error_detail
     for value in ("Bearer sensitive", "unknown model key=secret", "debug payload"):

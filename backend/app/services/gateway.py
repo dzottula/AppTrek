@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.core.errors import DomainError
-from app.services import plan_chat
+from app.services import chat_oauth, plan_chat
 from app.services.auth import utcnow
 from app.services.diagnostics import observe
 from app.models.gateway import (
@@ -970,6 +970,108 @@ def refresh_provider_models(
             "models_discovered": None,
             "created": 0,
         }
+
+
+def refresh_plan_models(
+    db: Session,
+    *,
+    settings: Settings,
+    provider: ModelProvider,
+    plan,
+) -> dict:
+    """Refresh a plan provider's catalog from the owner's ChatGPT account.
+
+    The catalog comes from the codex models endpoint through
+    ``plan_chat.discover``; the plan's own account binding supplies the access
+    token. Newly discovered models are added disabled and unpriced, existing
+    rows keep their enablement, choice and prices. ``context_window_declared``
+    is taken from the catalog metadata when the catalog reports it.
+    """
+
+    started = time.perf_counter()
+    try:
+        saved = chat_oauth.unseal(settings, plan.credentials) if plan.credentials else {}
+    except DomainError:
+        saved = {}
+    if not saved.get("access_token"):
+        return {
+            "ok": False,
+            "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+            "error_code": "chatgpt_not_connected",
+            "error_detail": None,
+            "models_discovered": None,
+            "created": 0,
+        }
+    try:
+        catalog, meta = plan_chat.discover(settings, saved["access_token"], with_meta=True)
+    except DomainError as exc:
+        return {
+            "ok": False,
+            "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+            "error_code": exc.reason_code,
+            "error_detail": None,
+            "models_discovered": None,
+            "created": 0,
+        }
+    except httpx.TimeoutException as exc:
+        return {
+            "ok": False,
+            "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+            "error_code": transport_reason(exc) if isinstance(exc, (httpx.ConnectTimeout, httpx.ReadTimeout)) else "timeout",
+            "error_detail": None,
+            "models_discovered": None,
+            "created": 0,
+        }
+    except httpx.HTTPError as exc:
+        return {
+            "ok": False,
+            "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+            "error_code": transport_reason(exc),
+            "error_detail": None,
+            "models_discovered": None,
+            "created": 0,
+        }
+
+    existing = {
+        config.model_id: config
+        for config in db.scalars(
+            select(ModelConfig).where(ModelConfig.provider_id == provider.id)
+        )
+    }
+    created = 0
+    for slug, entry in meta.items():
+        declared = entry.get("context_window_declared")
+        config = existing.get(slug)
+        if config is None:
+            db.add(
+                ModelConfig(
+                    id=uuid.uuid4(),
+                    provider_id=provider.id,
+                    model_id=slug,
+                    display_name=entry.get("display_name") or slug,
+                    capabilities={"streaming": True},
+                    context_window=(
+                        min(DEFAULT_CONTEXT_WINDOW, declared) if declared else DEFAULT_CONTEXT_WINDOW
+                    ),
+                    context_window_declared=declared,
+                    is_default=False,
+                    is_enabled=False,
+                    cost_input_per_1k=None,
+                    cost_output_per_1k=None,
+                    currency="USD",
+                )
+            )
+            created += 1
+        elif declared is not None and config.context_window_declared != declared:
+            config.context_window_declared = declared
+    return {
+        "ok": True,
+        "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+        "error_code": None,
+        "error_detail": None,
+        "models_discovered": len(catalog),
+        "created": created,
+    }
 
 
 # --- Limits ----------------------------------------------------------------

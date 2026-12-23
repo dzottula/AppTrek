@@ -957,3 +957,30 @@ def test_start_reports_provider_and_configuration_failures(
     assert client.post(path + "start", json={"consent": True}, headers=headers).status_code == 503
     status = client.post(path + "status", headers=headers).json()
     assert (status["enabled"], status["reason"]) == (False, "chatgpt_stream_unavailable")
+
+
+def test_plan_provider_lists_account_auth_and_counts_its_models(client, csrf_and_owner, session_factory, codex, routed, monkeypatch):
+    """The listing shows a chatgpt_plan provider with its own auth method and
+    model counters: one model exists (created by the binding) and it is enabled."""
+    csrf, _ = csrf_and_owner
+    path, headers, plan = _connected_plan(client, csrf, session_factory, codex, monkeypatch)
+
+    listed = client.get("/api/v1/model-providers").json()["providers"]
+    assert [(p["id"], p["kind"], p["auth_method"], p["auth_methods"]) for p in listed] == [
+        (str(plan.provider_id), "chatgpt_plan", "siwc", ["account"])
+    ]
+    assert listed[0]["project_id"] == str(plan.project_id)
+    assert (listed[0]["models_total"], listed[0]["models_enabled"]) == (1, 1)
+    assert listed[0]["has_api_key"] is False and listed[0]["masked_api_key"] is None
+
+    toggled = client.patch(
+        f"/api/v1/model-providers/{plan.provider_id}",
+        json={"is_enabled": False},
+        headers=headers,
+    )
+    assert toggled.status_code == 200, toggled.text
+    assert toggled.json()["provider"]["is_enabled"] is False
+    assert toggled.json()["provider"]["auth_methods"] == ["account"]
+    assert (toggled.json()["provider"]["models_total"], toggled.json()["provider"]["models_enabled"]) == (1, 1)
+    assert toggled.json()["provider"]["project_id"] == str(plan.project_id)
+    assert client.post(path + "status", headers=headers).json()["connected"] is True

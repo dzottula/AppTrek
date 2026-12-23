@@ -193,7 +193,7 @@ def request_text(client, token, model_id, messages, max_chars, *, metrics=None, 
         return result
 
 
-def discover(settings, access):
+def discover(settings, access, *, with_meta=False):
     from app.services import gateway
     target = gateway.resolve_egress(oauth.CHATGPT, settings)
     headers = oauth.codex_headers(access)
@@ -210,6 +210,7 @@ def discover(settings, access):
         if not isinstance(entries, list):
             deny("chatgpt_malformed")
         models = {}
+        meta = {}
         for item in entries:
             if not isinstance(item, dict) or item.get("visibility") != "list":
                 continue
@@ -217,11 +218,21 @@ def discover(settings, access):
             if isinstance(slug, str) and re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", slug):
                 name = item.get("display_name")
                 models[slug] = name[:160] if isinstance(name, str) and name else slug
+                if with_meta:
+                    # ``max_context_window`` is the plan's declared context; an
+                    # entry that only states ``context_window`` still reports one.
+                    declared = None
+                    for key in ("max_context_window", "context_window"):
+                        value = item.get(key)
+                        if type(value) is int and value > 0:
+                            declared = value
+                            break
+                    meta[slug] = {"display_name": models[slug], "context_window_declared": declared}
     except (ValueError, KeyError, TypeError):
         deny("chatgpt_malformed")
     if not models:
         deny("chatgpt_no_models")
-    return models
+    return (models, meta) if with_meta else models
 
 
 def latest(db, plan):
