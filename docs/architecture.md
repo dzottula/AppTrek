@@ -80,7 +80,10 @@ server-side model gateway:
   metadata addresses stay blocked;
 - prompts include a bounded context manifest with an explicit token budget;
 - provider egress can optionally be routed through an HTTP proxy, and an
-  optional personal "Sign in with ChatGPT" flow uses a loopback browser origin;
+  optional personal "Sign in with ChatGPT" flow uses a one-time device code:
+  the server requests the code, shows it with the provider's verification page
+  and polls the provider until the user approves, while the resulting tokens
+  are encrypted at rest on the server and never returned to the browser;
 - documents can be imported from the read-only `/docs` mount into project
   documents (Markdown only, content-addressed revisions);
 - budgets are reserved and accounted per project, with the reservation held

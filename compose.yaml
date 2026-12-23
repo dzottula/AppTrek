@@ -29,8 +29,6 @@ x-backend-env: &backend-env
   GATEWAY_EGRESS_ALLOWLIST: ${GATEWAY_EGRESS_ALLOWLIST:-}
   # Model Gateway: optional HTTP proxy URL for provider egress; empty = direct.
   GATEWAY_EGRESS_PROXY: ${GATEWAY_EGRESS_PROXY:-}
-  CHATGPT_SERVER_ORIGIN: ${CHATGPT_SERVER_ORIGIN:-}
-  CHATGPT_LOCAL_ORIGIN: ${CHATGPT_LOCAL_ORIGIN:-}
   # External harness assignment lease (minutes) before an inactive claim is
   # released back to the pool.
   HARNESS_CLAIM_TTL_MINUTES: ${HARNESS_CLAIM_TTL_MINUTES:-60}
