@@ -3473,3 +3473,120 @@ summary {
   font-size: 12px;
   color: var(--muted);
 }
+
+/* FIN-01.3 C2: вкладки карточки модели без горизонтальной прокрутки. */
+.pm-detail-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  border-bottom: 1px solid var(--line);
+  margin: 0 0 14px;
+  overflow-x: visible;
+}
+
+.pm-detail-tabs button {
+  white-space: normal;
+  padding: 8px 10px;
+  line-height: 1.25;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+/* Размер контекста: бегунок и деления 8К…1М. */
+.pm-context-slider {
+  width: 100%;
+  margin: 4px 0 0;
+}
+
+.pm-slider-ticks {
+  display: flex;
+  justify-content: space-between;
+  gap: 2px;
+  font-size: 10px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  flex-wrap: wrap;
+}
+
+.pm-slider-tick {
+  flex: 1 1 auto;
+  text-align: center;
+  white-space: nowrap;
+}
+
+/* Действующие ограничения и результат проверки. */
+.pm-limits {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 10px 12px;
+  background: var(--bg);
+}
+
+.pm-limits h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+
+.pm-limits-grid {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 10px;
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+
+.pm-limits-grid dt {
+  color: var(--muted);
+}
+
+.pm-limits-grid dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.pm-testing-body {
+  margin-top: 10px;
+  gap: 10px;
+}
+
+.pm-testing-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pm-test-result {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 10px 12px;
+}
+
+.pm-inline-warn {
+  border-style: solid;
+}
+
+/* Коллеги: аватар рядом с именем. */
+.pm-colleague-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* Доступность в каталоге: причина ошибки и длительность. */
+.pm-avail-reason {
+  margin: 4px 0;
+  font-size: 12px;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+.pm-model-table td[data-testid^='config-state-'] {
+  min-width: 150px;
+}

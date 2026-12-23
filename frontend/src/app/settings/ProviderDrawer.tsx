@@ -124,7 +124,6 @@ export function ProviderDrawer({
   const [timeoutSeconds, setTimeoutSeconds] = useState(
     String(provider?.timeout_seconds ?? 30),
   );
-  const [maxOutputTokens] = useState(String(provider?.max_output_tokens ?? 1024));
   const [newEnabled, setNewEnabled] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -243,7 +242,6 @@ export function ProviderDrawer({
           name: name.trim(),
           base_url: baseUrl.trim(),
           timeout_seconds: Number(timeoutSeconds),
-          max_output_tokens: Number(maxOutputTokens),
         };
         if (apiKey.trim() && needsKey) body.api_key = apiKey.trim();
         const created = await client.createModelProvider(body);

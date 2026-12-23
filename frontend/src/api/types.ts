@@ -584,6 +584,10 @@ export interface ModelConfigCreateRequest {
   model_id: string;
   display_name: string;
   context_window?: number;
+  /** Declared maximum context; null = unknown. */
+  context_window_declared?: number | null;
+  /** Answer limit of the model; null = the provider limit applies. */
+  max_output_tokens?: number | null;
   capabilities?: Record<string, unknown>;
   is_default?: boolean;
   /** Explicit null clears the stored cost (unknown). */
@@ -591,6 +595,11 @@ export interface ModelConfigCreateRequest {
   cost_output_per_1k?: number | null;
   currency?: string;
 }
+
+/** PATCH: only the fields present are changed; null explicitly clears a value. */
+export type ModelConfigPatchRequest = Partial<ModelConfigCreateRequest> & {
+  is_enabled?: boolean;
+};
 
 export type ColleagueKind = 'internal' | 'external';
 
