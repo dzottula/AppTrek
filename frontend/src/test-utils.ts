@@ -434,12 +434,22 @@ export function makeApi(
     createModelProvider: vi.fn().mockResolvedValue(makeProvider()),
     patchModelProvider: vi.fn().mockResolvedValue(makeProvider()),
     deleteModelProvider: vi.fn().mockResolvedValue(undefined),
-    testModelProvider: vi
-      .fn()
-      .mockResolvedValue({ ok: true, latency_ms: 12, error_code: null }),
-    testModelProviderDraft: vi
-      .fn()
-      .mockResolvedValue({ ok: true, latency_ms: 12, error_code: null }),
+    testModelProvider: vi.fn().mockResolvedValue({
+      ok: true,
+      method: 'models_list',
+      latency_ms: 12,
+      error_code: null,
+      models_discovered: null,
+      checked_at: '2026-01-01T00:00:00+00:00',
+    }),
+    testModelProviderDraft: vi.fn().mockResolvedValue({
+      ok: true,
+      method: 'models_list',
+      latency_ms: 12,
+      error_code: null,
+      models_discovered: null,
+      checked_at: '2026-01-01T00:00:00+00:00',
+    }),
     refreshProviderModels: vi.fn().mockResolvedValue({
       ok: true,
       latency_ms: 10,
@@ -451,6 +461,16 @@ export function makeApi(
     createModelConfig: vi.fn().mockResolvedValue(makeConfig()),
     patchModelConfig: vi.fn().mockResolvedValue(makeConfig()),
     deleteModelConfig: vi.fn().mockResolvedValue(undefined),
+    checkModelConfig: vi.fn().mockResolvedValue({
+      ok: true,
+      model_id: 'qwen4-35b-a3b',
+      provider_id: 'prov1',
+      config_id: 'cfg1',
+      checked_at: '2026-01-01T00:00:00+00:00',
+      duration_ms: 42,
+      error_code: null,
+      error_detail: null,
+    }),
     listJobs: vi.fn().mockResolvedValue([]),
     listColleagues: vi.fn().mockResolvedValue([]),
     getColleague: vi.fn().mockResolvedValue(makeColleague()),
@@ -627,6 +647,9 @@ export function makeProvider(
     id: 'prov1',
     name: 'Local',
     kind: 'openai_compatible',
+    auth_methods: ['none', 'api_key'],
+    models_total: 0,
+    models_enabled: 0,
     base_url: 'http://127.0.0.1:9999/v1',
     has_api_key: false,
     masked_api_key: null,
