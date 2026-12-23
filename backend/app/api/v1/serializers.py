@@ -339,13 +339,24 @@ def masked_api_key(provider, settings) -> str | None:
     return f"***{plaintext[-4:]}"
 
 
-def model_provider_dict(provider, settings) -> dict:
+AUTH_METHODS = {
+    "openai_compatible": ("none", "api_key"),
+    "openai_responses": ("api_key",),
+    "anthropic_messages": ("api_key",),
+    "chatgpt_plan": ("account",),
+}
+
+
+def model_provider_dict(provider, settings, models: tuple[int, int]) -> dict:
+    """The provider record with the authorization methods its kind supports
+    (``models`` = total and enabled model counts)."""
     return {
         "id": str(provider.id),
         "name": provider.name,
         "kind": provider.kind,
         "base_url": provider.base_url,
         "auth_method": provider.auth_method,
+        "auth_methods": list(AUTH_METHODS.get(provider.kind, ())),
         "has_api_key": provider.api_key_encrypted is not None,
         "masked_api_key": masked_api_key(provider, settings),
         "timeout_seconds": provider.timeout_seconds,
@@ -353,6 +364,8 @@ def model_provider_dict(provider, settings) -> dict:
         "is_enabled": provider.is_enabled,
         "allow_unknown_cost": provider.allow_unknown_cost,
         "unknown_cost_reserve": str(provider.unknown_cost_reserve),
+        "models_total": models[0],
+        "models_enabled": models[1],
         "created_at": _iso(provider.created_at),
         "updated_at": _iso(provider.updated_at),
     }

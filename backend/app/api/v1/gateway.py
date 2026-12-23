@@ -292,6 +292,23 @@ def _test_limiter(request: Request, settings: Settings):
 # --- Providers -------------------------------------------------------------
 
 
+def _model_counts(db: Session, provider_ids) -> dict[uuid.UUID, tuple[int, int]]:
+    """``(total, enabled)`` model counts per provider, read in one grouped query."""
+    ids = list(provider_ids)
+    if not ids:
+        return {}
+    rows = db.execute(
+        select(
+            ModelConfig.provider_id,
+            func.count(),
+            func.count().filter(ModelConfig.is_enabled.is_(True)),
+        )
+        .where(ModelConfig.provider_id.in_(ids))
+        .group_by(ModelConfig.provider_id)
+    ).all()
+    return {provider_id: (total, enabled) for provider_id, total, enabled in rows}
+
+
 @router.get("/model-providers")
 def list_model_providers(
     request: Request,
@@ -301,12 +318,13 @@ def list_model_providers(
     enforce_scope(principal, "models:read")
     _require_admin(db, principal)
     settings: Settings = get_settings(request)
-    rows = db.execute(
-        select(ModelProvider).order_by(ModelProvider.created_at)
-    ).scalars()
+    rows = list(
+        db.execute(select(ModelProvider).order_by(ModelProvider.created_at)).scalars()
+    )
+    counts = _model_counts(db, [provider.id for provider in rows])
     providers = []
     for provider in rows:
-        item = model_provider_dict(provider, settings)
+        item = model_provider_dict(provider, settings, counts.get(provider.id, (0, 0)))
         if provider.kind == plan_chat.KIND:
             plan = db.get(ChatPlan, provider.id)
             if not plan or plan.owner_id != principal.participant_id:
@@ -365,7 +383,7 @@ def create_model_provider(
         details={"egress_address": egress.address},
     )
     _commit(db)
-    return {"provider": model_provider_dict(provider, settings)}
+    return {"provider": model_provider_dict(provider, settings, (0, 0))}
 
 
 @router.patch("/model-providers/{provider_id}")
@@ -429,7 +447,8 @@ def patch_model_provider(
         details={"egress_address": egress.address} if egress else None,
     )
     _commit(db)
-    return {"provider": model_provider_dict(provider, settings)}
+    counts = _model_counts(db, [provider.id]).get(provider.id, (0, 0))
+    return {"provider": model_provider_dict(provider, settings, counts)}
 
 
 @router.delete("/model-providers/{provider_id}")

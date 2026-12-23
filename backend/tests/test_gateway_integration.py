@@ -2055,3 +2055,85 @@ def test_model_check_respects_the_saved_answer_limit(client: TestClient):
     assert body["ok"] is True and body["limits"]["max_output"]["effective"] == 64
 
     assert [wire["max_tokens"] for wire in seen] == [128, 64]
+
+
+# --- Provider and model listings (§5-§7) ------------------------------------
+
+
+def test_provider_auth_methods_and_model_counts_follow_the_kind(client: TestClient):
+    """Each provider kind lists its authorization methods; the listing and the
+    create/patch answers carry the total and enabled model counts."""
+    csrf, _ = _bootstrap(client)
+    headers = {"X-CSRF-Token": csrf}
+    expected = {
+        "openai_compatible": ["none", "api_key"],
+        "anthropic_messages": ["api_key"],
+        "openai_responses": ["api_key"],
+    }
+    created: dict[str, dict] = {}
+    for kind, methods in expected.items():
+        response = client.post(
+            "/api/v1/model-providers",
+            json={
+                "name": kind,
+                "base_url": FAKE_BASE_URL,
+                "kind": kind,
+                **({} if kind == "openai_compatible" else {"api_key": "fixture-secret"}),
+            },
+            headers=headers,
+        )
+        assert response.status_code == 201, response.text
+        provider = response.json()["provider"]
+        assert provider["auth_methods"] == methods
+        assert provider["auth_method"] == ("none" if kind == "openai_compatible" else "api_key")
+        assert (provider["models_total"], provider["models_enabled"]) == (0, 0)
+        created[kind] = provider
+
+    listed = {p["id"]: p for p in client.get("/api/v1/model-providers").json()["providers"]}
+    for kind, provider in created.items():
+        assert listed[provider["id"]]["auth_methods"] == expected[kind]
+        assert (listed[provider["id"]]["models_total"], listed[provider["id"]]["models_enabled"]) == (
+            0, 0,
+        )
+
+    compatible = created["openai_compatible"]
+    first = _create_config(client, csrf, compatible["id"], model_id="one")
+    second = _create_config(client, csrf, compatible["id"], model_id="two")
+    # A freshly created model is enabled by the column default; one stays off.
+    assert (first["is_enabled"], second["is_enabled"]) == (True, True)
+    off = client.patch(
+        f"/api/v1/model-configs/{second['id']}", json={"is_enabled": False}, headers=headers
+    )
+    assert off.status_code == 200, off.text
+
+    # PATCH of the provider answers the counts too: one of the two is enabled.
+    patched = client.patch(
+        f"/api/v1/model-providers/{compatible['id']}",
+        json={"name": "Renamed"},
+        headers=headers,
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["provider"]["auth_methods"] == ["none", "api_key"]
+    assert (patched.json()["provider"]["models_total"], patched.json()["provider"]["models_enabled"]) == (
+        2, 1,
+    )
+    assert patched.json()["provider"]["name"] == "Renamed"
+
+    listed = {p["id"]: p for p in client.get("/api/v1/model-providers").json()["providers"]}
+    assert (listed[compatible["id"]]["models_total"], listed[compatible["id"]]["models_enabled"]) == (
+        2, 1,
+    )
+    assert listed[compatible["id"]]["name"] == "Renamed"
+    for kind in ("anthropic_messages", "openai_responses"):
+        assert listed[created[kind]["id"]]["models_total"] == 0
+        assert listed[created[kind]["id"]]["models_enabled"] == 0
+
+    # Enabling the second one moves the enabled counter without touching the total.
+    on = client.patch(
+        f"/api/v1/model-configs/{second['id']}", json={"is_enabled": True}, headers=headers
+    )
+    assert on.status_code == 200, on.text
+    listed = {p["id"]: p for p in client.get("/api/v1/model-providers").json()["providers"]}
+    assert (listed[compatible["id"]]["models_total"], listed[compatible["id"]]["models_enabled"]) == (
+        2, 2,
+    )
