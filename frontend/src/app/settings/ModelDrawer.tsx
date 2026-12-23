@@ -5,9 +5,9 @@ import { describeApiError } from '../../api/errors';
 import type {
   Colleague,
   ModelConfig,
+  ModelConfigCheckResult,
   ModelConfigCreateRequest,
   ModelProvider,
-  ModelProviderTestResult,
 } from '../../api/types';
 import { useApiClient } from '../../auth/AuthProvider';
 import { useI18n } from '../../i18n';
@@ -22,15 +22,15 @@ interface ModelDrawerProps {
   /** Preselected provider for a new model. */
   presetProviderId: string | null;
   providers: ModelProvider[];
-  testResult: ModelProviderTestResult | null;
-  tests: ProviderTestMap;
+  /** Last saved check of this model on the page (one short generation). */
+  testResult: ModelConfigCheckResult | null;
   /** null = the colleague list failed to load (honest state). */
   colleagues: Colleague[] | null;
   colleaguesError: string | null;
   onClose: () => void;
   onSaved: () => Promise<void>;
   onConfigPatched: (config: ModelConfig) => void;
-  onTestRecorded: (configId: string, result: ModelProviderTestResult) => void;
+  onTestRecorded: (configId: string, result: ModelConfigCheckResult) => void;
 }
 
 type Section = 'settings' | 'caps' | 'prices' | 'colleagues' | 'test';
@@ -48,7 +48,6 @@ export function ModelDrawer({
   presetProviderId,
   providers,
   testResult,
-  tests,
   colleagues,
   colleaguesError,
   onClose,
@@ -223,15 +222,13 @@ export function ModelDrawer({
     }
     setTesting(true);
     try {
-      const result = await client.testModelProvider(
-        serverConfig.provider_id,
-        serverConfig.model_id,
-      );
+      // A saved model check is a real generation: /model-configs/{id}/check.
+      const result = await client.checkModelConfig(serverConfig.id);
       onTestRecorded(serverConfig.id, result);
     } catch (err) {
       onTestRecorded(serverConfig.id, {
         ok: false,
-        latency_ms: 0,
+        checked_at: new Date().toISOString(),
         error_code: describeApiError(err, t).code,
       });
     } finally {
@@ -262,8 +259,17 @@ export function ModelDrawer({
   const users = colleagues
     ? colleagues.filter((c) => c.revision?.model_config_id === serverConfig?.id)
     : [];
+  const modelCheck: ProviderTestMap = serverConfig && testResult
+    ? {
+        [serverConfig.id]: {
+          ok: testResult.ok,
+          latency_ms: testResult.duration_ms ?? 0,
+          error_code: testResult.error_code,
+        },
+      }
+    : {};
   const pill = serverConfig
-    ? modelStatus(serverConfig, providerEnabled, tests)
+    ? modelStatus(serverConfig, providerEnabled, modelCheck)
     : null;
   const caps = Object.entries(serverConfig?.capabilities ?? {});
 
@@ -553,7 +559,7 @@ export function ModelDrawer({
             {testResult ? (
               <p className="notice" role="status" data-testid="pm-model-test-result">
                 {testResult.ok
-                  ? `${t('models.testPassed')} · ${testResult.latency_ms} ms`
+                  ? `${t('models.testPassed')}${testResult.duration_ms !== undefined ? ` · ${testResult.duration_ms} ms` : ''}`
                   : `${t('models.testNotPassed')} · ${testResult.error_code ?? ''}`}
               </p>
             ) : null}
