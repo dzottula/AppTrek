@@ -1031,6 +1031,159 @@ def limits_dict(
     }
 
 
+# --- Model check (§7, №10) -------------------------------------------------
+
+CHECK_MAX_TOKENS = 128
+CHECK_PLAN_MAX_CHARS = 256
+CHECK_MESSAGES = [{"role": "user", "content": "ping"}]
+CHECK_PLAN_MESSAGES = [
+    {"role": "system", "content": "Reply with OK only."},
+    {"role": "user", "content": "Reply OK"},
+]
+_LIMIT_REASONS = frozenset({"length", "max_tokens", "max_output_tokens"})
+_QUOTA_LABELS = frozenset({"Insufficient quota", "Insufficient balance"})
+_PLAN_CHECK_CODES = {
+    "chatgpt_auth": "access_denied",
+    "chatgpt_quota": "quota_exceeded",
+    "chatgpt_rate_limited": "rate_limited",
+    "chatgpt_malformed": "incompatible_format",
+    "chatgpt_incomplete": "empty_response",
+    "chatgpt_refused": "empty_response",
+    "chatgpt_tool_call": "empty_response",
+}
+
+
+def _answer_error(kind: str, response: httpx.Response) -> str | None:
+    """Why a chat-ping answer carries no text, or ``None`` when it does.
+
+    An answer cut by the output limit (``finish_reason`` ``length``/
+    ``max_tokens``) is told apart from an empty answer with a normal stop and
+    from a body that is not an answer of the provider's protocol at all.
+    """
+    try:
+        body = response.json()
+    except ValueError:
+        return "incompatible_format"
+    answer = model_protocol.read_answer(kind, body) if isinstance(body, dict) else None
+    if answer is None:
+        return "incompatible_format"
+    text, finish = answer
+    if text.strip():
+        return None
+    return "limit_exhausted" if finish in _LIMIT_REASONS else "empty_response"
+
+
+def _check_plan(
+    db: Session,
+    settings: Settings,
+    provider: ModelProvider,
+    config: ModelConfig,
+    transport: httpx.BaseTransport | None,
+) -> tuple[str | None, str | None]:
+    """``(error_code, error_detail)`` of one short turn through the owner's plan binding.
+
+    A binding without consent or credentials is refused before any request is
+    made. The plan stream reports its own ``chatgpt_*`` reasons; they are
+    translated into the labels of the protocol check.
+    """
+    plan = db.get(plan_chat.ChatPlan, provider.id)
+    if plan is None or not plan.consent_at or not plan.credentials:
+        return "chatgpt_not_connected", None
+    metrics: dict = {}
+    try:
+        token = plan_chat.chat_session.lookup(settings, plan, "access")
+        with _http_client(
+            resolve_egress(provider.base_url, settings),
+            timeout=provider.timeout_seconds,
+            transport=transport,
+            proxy_url=plan_chat.proxy(settings),
+        ) as client:
+            plan_chat.request_text(
+                client, token, config.model_id, CHECK_PLAN_MESSAGES, CHECK_PLAN_MAX_CHARS,
+                metrics=metrics, session_id=plan_chat.plan_session_id(plan),
+                empty="empty_response",
+            )
+    except DomainError as exc:
+        code = _PLAN_CHECK_CODES.get(exc.reason_code, exc.reason_code)
+        status = metrics.get("http")
+        if code == "chatgpt_provider_error" and type(status) is int:
+            code = f"http_{status}"
+        return code, None
+    return None, None
+
+
+def check_model_config(
+    db: Session,
+    *,
+    settings: Settings,
+    config: ModelConfig,
+    transport: httpx.BaseTransport | None = None,
+) -> dict:
+    """Check one saved model configuration with a single short request.
+
+    Exactly one request goes out and it is never repeated: one short message
+    with an answer allowance of at most :data:`CHECK_MAX_TOKENS` tokens, lowered
+    to what the saved limits allow. The answer text is discarded: the result
+    says whether text came back and, if not, why (``error_code`` plus a label
+    from the white list). Nothing of the exchange — text, reasoning, keys,
+    headers — is logged or returned. A plan (account) model is asked through
+    its binding and needs no provider call at all when that binding has no
+    access (``chatgpt_not_connected``).
+    """
+    provider = db.get(ModelProvider, config.provider_id)
+    started = time.perf_counter()
+    result: dict = {
+        "ok": False,
+        "model_id": config.model_id,
+        "provider_id": str(config.provider_id),
+        "config_id": str(config.id),
+        "checked_at": utcnow().isoformat(),
+        "duration_ms": 0,
+        "error_code": None,
+        "error_detail": None,
+    }
+
+    def done(code: str | None, detail: str | None = None) -> dict:
+        result.update(
+            ok=code is None,
+            duration_ms=int(round((time.perf_counter() - started) * 1000)),
+            error_code=code,
+            error_detail=detail,
+        )
+        return result
+
+    try:
+        if provider.kind == plan_chat.KIND:
+            return done(*_check_plan(db, settings, provider, config, transport))
+        target = resolve_egress(provider.base_url, settings)
+        headers = _request_headers(provider, settings)
+        payload = {
+            "model": config.model_id,
+            "messages": CHECK_MESSAGES,
+            "max_tokens": min(CHECK_MAX_TOKENS, effective_max_output(config, provider, settings)),
+        }
+        with _http_client(
+            target,
+            timeout=provider.timeout_seconds,
+            transport=transport,
+            proxy_url=parse_egress_proxy(settings.gateway_egress_proxy),
+        ) as client:
+            path, wire = model_protocol.encode(provider.kind, payload)
+            response = client.post(target.base_url + path, json=wire, headers=headers)
+        if response.status_code in (401, 403):
+            return done("access_denied", _extract_error_detail(response))
+        if response.status_code >= 400:
+            detail = _extract_error_detail(response)
+            if response.status_code == 429:
+                return done("quota_exceeded" if detail in _QUOTA_LABELS else "rate_limited", detail)
+            return done(f"http_{response.status_code}", detail)
+        return done(_answer_error(provider.kind, response))
+    except httpx.TimeoutException as exc:
+        return done("connect_timeout" if isinstance(exc, httpx.ConnectTimeout) else "timeout")
+    except (httpx.HTTPError, SecretCipherError) as exc:
+        return done(transport_reason(exc))
+
+
 # --- Complete --------------------------------------------------------------
 
 

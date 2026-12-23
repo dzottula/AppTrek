@@ -491,6 +491,12 @@ class ModelConfigPatchRequest(BaseModel):
     currency: Annotated[str, Field(min_length=3, max_length=3)] | None = None
 
 
+class ModelConfigCheckRequest(BaseModel):
+    """A model check sends nothing: the saved configuration is checked as it is."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
 ColleagueKind = Literal["internal", "external"]
 
 

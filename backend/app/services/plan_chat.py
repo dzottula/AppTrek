@@ -153,7 +153,9 @@ def plan_session_id(plan):
     return str(uuid.uuid5(uuid.NAMESPACE_URL, "apptrek/codex/" + str(plan.provider_id)))
 
 
-def request_text(client, token, model_id, messages, max_chars, *, metrics=None, session_id=None):
+def request_text(client, token, model_id, messages, max_chars, *, metrics=None, session_id=None,
+                 empty="chatgpt_malformed"):
+    """One owner-scoped text turn; ``empty`` is the denial code for an answer without text."""
     stream = parser()
     if [m["role"] for m in messages] != ["system", "user"]:
         deny("chatgpt_input")
@@ -184,7 +186,9 @@ def request_text(client, token, model_id, messages, max_chars, *, metrics=None, 
             code = exc.code if exc.code in {"malformed", "incomplete", "refused", "tool_call",
                 "limit", "provider_error", "quota", "rate_limited", "auth"} else "provider_error"
             deny("chatgpt_" + code)
-        if not result.strip() or len(result) > max_chars:
+        if not result.strip():
+            deny(empty)
+        if len(result) > max_chars:
             deny("chatgpt_malformed")
         return result
 

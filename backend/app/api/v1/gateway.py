@@ -39,6 +39,7 @@ from app.api.v1.schemas import (
     ColleaguePatchRequest,
     ColleagueRevisionCreateRequest,
     CompleteRequest,
+    ModelConfigCheckRequest,
     ModelConfigCreateRequest,
     ModelConfigPatchRequest,
     ModelProviderCreateRequest,
@@ -476,6 +477,11 @@ def delete_model_provider(
 
 def _require_testable(provider: ModelProvider) -> None:
     _ordinary(provider)
+    _require_enabled_provider(provider)
+
+
+def _require_enabled_provider(provider: ModelProvider) -> None:
+    """A paused provider sends nothing, diagnostics included (§5)."""
     if not provider.is_enabled:
         raise DomainError(
             status_code=409,
@@ -906,6 +912,67 @@ def delete_model_config(
     db.delete(config)
     _commit(db)
     return {"status": "ok"}
+
+
+@router.post("/model-configs/{config_id}/check")
+def check_saved_model_config(
+    config_id: uuid.UUID,
+    request: Request,
+    body: ModelConfigCheckRequest = ModelConfigCheckRequest(),
+    principal: Principal = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> dict:
+    """One short request against the saved configuration (a real generation).
+
+    Nothing from the request body can override what is checked: the stored
+    model, provider and limits are used as they are. The answer text is not
+    kept; the result carries the outcome, its reason and the limits that
+    applied.
+    """
+    enforce_scope(principal, "models:write")
+    _require_admin(db, principal)
+    settings: Settings = get_settings(request)
+    config = _config_or_404(db, config_id)
+    provider = _provider_or_404(db, config.provider_id)
+    if provider.kind == plan_chat.KIND:
+        plan = db.get(ChatPlan, provider.id)
+        if plan is None or plan.owner_id != principal.participant_id:
+            chat_oauth.deny("chatgpt_access", 403)
+    _require_enabled_provider(provider)
+
+    limiter = _test_limiter(request, settings)
+    if not limiter.allow(f"{principal.participant_id}:{provider.id}:{config.id}"):
+        raise DomainError(
+            status_code=429,
+            reason_code="rate_limited",
+            message="too many model checks; retry later",
+        )
+
+    result = gateway.check_model_config(
+        db,
+        settings=settings,
+        config=config,
+        transport=getattr(request.app.state, "gateway_transport", None),
+    )
+    result["limits"] = gateway.limits_dict(
+        config, provider, _latest_revisions(db, [config.id]).get(config.id), settings
+    )
+    _audit(
+        db,
+        request,
+        action="model.config.check",
+        result="allow" if result["ok"] else "deny",
+        actor=principal.participant_id,
+        target_type="model_config",
+        target_id=str(config.id),
+        details={
+            "ok": result["ok"],
+            "error_code": result["error_code"],
+            "duration_ms": result["duration_ms"],
+        },
+    )
+    _commit(db)
+    return result
 
 
 # --- Colleagues ------------------------------------------------------------

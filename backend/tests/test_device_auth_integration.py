@@ -27,7 +27,7 @@ from app.config import Settings
 from app.core.errors import DomainError
 from app.main import create_app
 from app.models.diagnostics import PlanLogin
-from app.models.gateway import ChatPlan
+from app.models.gateway import ChatPlan, ModelConfig
 from app.services import chat_oauth as oauth
 from app.services import chat_session, gateway as service, plan_chat
 from app.services.chat_oauth import PROFILE_CLAIM
@@ -89,6 +89,9 @@ class FakeCodex:
         self.grants = []
         self.revoked = []
         self.chats = []
+        # When set, each chat request consumes one ``(status, headers, text)`` reply
+        # or raises the given exception class instead of the default stream.
+        self.chat_replies = []
 
     def access(self):
         # ``jti`` makes every issued token unique: a refresh in the same second
@@ -151,6 +154,12 @@ class FakeCodex:
             return httpx.Response(200, json={"models": self.models})
         if url == plan_chat.CODEX_RESPONSES:
             self.chats.append(json.loads(request.content))
+            if self.chat_replies:
+                reply = self.chat_replies.pop(0)
+                if isinstance(reply, type):
+                    raise reply("synthetic", request=request)
+                status, headers, stream = reply
+                return httpx.Response(status, headers=headers, text=stream)
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=STREAM)
         raise AssertionError(url)
 
@@ -489,6 +498,107 @@ def test_status_shows_the_connected_account_and_forgets_it_on_disconnect(
     assert (status["connected"], status["account_email"], status["plan_type"]) == (False, None, None)
     assert oauth.unseal(settings, _plan(session_factory).credentials) == {
         "client_id": oauth.CLIENT_ID, "sub": codex.sub, "account_id": "acct-synthetic"}
+
+
+def _connected_plan(client, csrf, session_factory, codex, monkeypatch):
+    """Connect the owner's plan and return the chat path, headers and the plan."""
+    pid = uuid.UUID(_create_project(client, csrf)["id"])
+    actor = _codex(session_factory, pid)
+    path = f"/api/v1/projects/{pid}/chatgpt/"
+    headers = {"X-CSRF-Token": csrf}
+    monkeypatch.setattr(chat_session, "_post", lambda packet: client.post(
+        chat_session.PATH, content=packet, headers={"Host": "api:8000"}))
+    operation = _authorize(client, codex, path, headers, monkeypatch)
+    assert _select(client, path, headers, operation, actor).status_code == 200
+    return path, headers, _plan(session_factory)
+
+
+def test_model_check_of_a_plan_model_goes_through_the_owner_binding(
+    client, csrf_and_owner, session_factory, settings, codex, routed, monkeypatch
+):
+    csrf, owner = csrf_and_owner
+    settings.gateway_test_rate_limit_max = 12
+    path, headers, plan = _connected_plan(client, csrf, session_factory, codex, monkeypatch)
+    with session_factory() as db:
+        config_id = db.scalar(select(ModelConfig.id).where(ModelConfig.provider_id == plan.provider_id))
+    url = f"/api/v1/model-configs/{config_id}/check"
+    listed = client.get("/api/v1/model-configs").json()["configs"]
+    assert [(c["id"], c["model_id"], c["provider_id"]) for c in listed] == [
+        (str(config_id), "gpt-synthetic", str(plan.provider_id))]
+    assert listed[0]["limits"]["max_output"] == {
+        "model": None, "provider": 1024, "colleague": 1024, "effective": 1024}
+
+    def check() -> dict:
+        response = client.post(url, json={}, headers=headers)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    calls = len(codex.requests)
+    body = check()
+    assert (body["ok"], body["error_code"], body["config_id"], body["model_id"]) == (
+        True, None, str(config_id), "gpt-synthetic")
+    assert len(codex.sent(plan_chat.CODEX_RESPONSES)) == 1 and len(codex.requests) == calls + 1
+    wire = codex.chats[-1]
+    assert wire["model"] == "gpt-synthetic"
+    assert wire["input"] == [{"role": "user", "content": "Reply OK"}]
+    assert wire["store"] is False and wire["stream"] is True and "max_output_tokens" not in wire
+    stored = oauth.unseal(settings, _plan(session_factory).credentials)
+    assert "OK" not in json.dumps(body)
+    for secret in (stored["access_token"], stored["refresh_token"]):
+        assert secret not in json.dumps(body)
+
+    sse = {"content-type": "text/event-stream"}
+    empty = ('event: response.completed\ndata: {"type":"response.completed","response":'
+             '{"status":"completed","output":[]}}\n\n')
+    for reply, code in (
+        ((401, {}, "denied"), "access_denied"),
+        ((429, {}, "subscription_sharing_usage_limit_exceeded"), "quota_exceeded"),
+        ((429, {}, "slow down"), "rate_limited"),
+        ((200, {}, "<html>not a stream</html>"), "incompatible_format"),
+        ((200, sse, empty), "empty_response"),
+        (httpx.ReadTimeout, "timeout"),
+    ):
+        codex.chat_replies.append(reply)
+        body = check()
+        assert (body["ok"], body["error_code"], body["error_detail"]) == (False, code, None)
+    assert len(codex.sent(plan_chat.CODEX_RESPONSES)) == 7
+
+    # The plan model belongs to its owner only: another administrator sends nothing.
+    other_id = uuid.UUID(_create_participant(client, csrf))
+    other = TestClient(client.app)
+    other_headers = {"X-CSRF-Token": _login(other, email=OTHER_EMAIL, password=OTHER_PASSWORD)}
+    with session_factory() as db:
+        upsert_membership(db, participant_id=other_id, scope_kind="instance", scope_id=None,
+                          role="admin", now=utcnow())
+        db.commit()
+    calls = len(codex.requests)
+    denied = other.post(url, json={}, headers=other_headers)
+    assert denied.status_code == 403 and denied.json()["reason_code"] == "chatgpt_access"
+    assert other.get("/api/v1/model-configs").json()["configs"] == []
+    assert len(codex.requests) == calls
+
+    # Without an access token there is nothing to ask the provider: no request at all.
+    assert client.post(path + "disconnect", headers=headers).json()["connected"] is False
+    calls = len(codex.requests)
+    body = check()
+    assert (body["ok"], body["error_code"]) == (False, "chatgpt_not_connected")
+    assert len(codex.requests) == calls
+
+    with session_factory() as db:
+        rows = db.execute(text(
+            "select actor_participant_id, target_type, target_id, details "
+            "from audit_event where action = 'model.config.check'")).fetchall()
+    assert len(rows) == 8
+    assert {str(row[0]) for row in rows} == {owner}
+    assert {(row[1], row[2]) for row in rows} == {("model_config", str(config_id))}
+    assert [row[3]["error_code"] for row in rows] == [None, "access_denied", "quota_exceeded",
+        "rate_limited", "incompatible_format", "empty_response", "timeout", "chatgpt_not_connected"]
+    for row in rows:
+        assert set(row[3]) == {"ok", "error_code", "duration_ms"}
+    audits = json.dumps([row[3] for row in rows], default=str)
+    assert "OK" not in audits
+    for secret in (stored["access_token"], stored["refresh_token"]):
+        assert secret not in audits
 
 
 def test_login_requires_csrf_session_admin_and_project_ownership(
