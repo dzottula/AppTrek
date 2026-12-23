@@ -30,6 +30,7 @@ from app.models.diagnostics import PlanLogin
 from app.models.gateway import ChatPlan
 from app.services import chat_oauth as oauth
 from app.services import chat_session, gateway as service, plan_chat
+from app.services.chat_oauth import PROFILE_CLAIM
 from app.services.auth import utcnow
 from app.services.membership import upsert_membership
 
@@ -80,6 +81,9 @@ class FakeCodex:
             {"slug": "gpt-mini", "visibility": "list"},
         ]
         self.sub = "user-synthetic"
+        self.email = "owner@example.invalid"
+        # When set, the grant also carries an id_token with this e-mail claim.
+        self.identity = None
         self.latency = 0.0
         self.requests = []
         self.grants = []
@@ -87,11 +91,14 @@ class FakeCodex:
         self.chats = []
 
     def access(self):
+        # ``jti`` makes every issued token unique: a refresh in the same second
+        # must still produce a different access token than the one it replaces.
         now = int(_REAL_TIME())
         return jwt.encode(
             {"sub": self.sub, "iss": oauth.ISSUER, "iat": now, "exp": now + 864000, "aud": [oauth.RESOURCE],
+             "jti": uuid.uuid4().hex, PROFILE_CLAIM: {"email": self.email},
              oauth.AUTH_CLAIM: {"chatgpt_account_id": "acct-synthetic", "chatgpt_plan_type": "plus",
-                                "chatgpt_data_residency": "eu"}},
+                                 "chatgpt_data_residency": "eu"}},
             self.key, algorithm="RS256", headers={"kid": "synthetic"})
 
     def sent(self, url):
@@ -123,10 +130,17 @@ class FakeCodex:
                 return _reply(self.tokens[min(len(self.grants), len(self.tokens) - 1)], request)
             self.grants.append(parse_qs(request.content.decode()))
             refresh = self.grants[-1]["grant_type"] == ["refresh_token"]
-            return httpx.Response(200, json=dict(
+            grant = dict(
                 token_type="Bearer", access_token=self.access(),
                 refresh_token=("refreshed-" if refresh else "refresh-") + str(len(self.grants)),
-                expires_in=3600, scope="openid offline_access"))
+                expires_in=3600, scope="openid offline_access")
+            if self.identity:
+                now = int(_REAL_TIME())
+                grant["id_token"] = jwt.encode(
+                    {"sub": self.sub, "iss": oauth.ISSUER, "aud": oauth.CLIENT_ID, "iat": now, "exp": now + 600,
+                     "jti": uuid.uuid4().hex, "email": self.identity},
+                    self.key, algorithm="RS256", headers={"kid": "synthetic"})
+            return httpx.Response(200, json=grant)
         if url == oauth.ISSUER + "/.well-known/openid-configuration":
             return httpx.Response(200, json={"issuer": oauth.ISSUER, "revocation_endpoint": REVOKE})
         if url == REVOKE:
@@ -332,7 +346,8 @@ def test_device_login_authorizes_selects_and_keeps_tokens_server_side(
     status = client.post(path + "status", headers=headers)
     assert status.status_code == 200, status.text
     assert status.json() == {"provider_id": None, "enabled": True, "connected": False, "model": None,
-                             "participant_id": str(actor), "revision": None, "reason": None}
+                             "participant_id": str(actor), "revision": None, "reason": None,
+                             "account_email": None, "plan_type": None}
 
     started = client.post(path + "start", json={"consent": True}, headers=headers)
     assert started.status_code == 200, started.text
@@ -387,7 +402,7 @@ def test_device_login_authorizes_selects_and_keeps_tokens_server_side(
     current = client.post(path + "status", headers=headers).json()
     assert current == {"provider_id": current["provider_id"], "enabled": True, "connected": True,
                        "model": "gpt-synthetic", "participant_id": str(actor), "revision": current["revision"],
-                       "reason": None}
+                       "reason": None, "account_email": "owner@example.invalid", "plan_type": "plus"}
     plan = _plan(session_factory)
     assert current["provider_id"] == str(plan.provider_id) and current["revision"]
     with session_factory() as db:
@@ -410,6 +425,70 @@ def test_device_login_authorizes_selects_and_keeps_tokens_server_side(
         assert report.status_code == 200, report.text
         assert stored["access_token"] not in report.text and stored["refresh_token"] not in report.text
     assert sorted(set(routed)) == ["auth.openai.com", "chatgpt.com"]
+
+
+def test_status_shows_the_connected_account_and_forgets_it_on_disconnect(
+    client, csrf_and_owner, session_factory, settings, codex, routed, monkeypatch
+):
+    """§5: the binding shows the account (e-mail, plan); tokens never leave and
+    the address is not written to observations or audit records."""
+    csrf, _ = csrf_and_owner
+    pid = uuid.UUID(_create_project(client, csrf)["id"])
+    actor = _codex(session_factory, pid)
+    path = f"/api/v1/projects/{pid}/chatgpt/"
+    headers = {"X-CSRF-Token": csrf}
+    monkeypatch.setattr(chat_session, "_post", lambda packet: client.post(
+        chat_session.PATH, content=packet, headers={"Host": "api:8000"}))
+
+    # The address in the id_token wins over the one carried by the access token.
+    codex.identity = "id-owner@example.invalid"
+    operation = _authorize(client, codex, path, headers, monkeypatch)
+    with session_factory() as db:
+        staged = oauth.unseal(settings, db.get(PlanLogin, pid).credentials)
+    assert staged["email"] == "id-owner@example.invalid" and staged["plan_type"] == "plus"
+    assert _select(client, path, headers, operation, actor).status_code == 200
+    stored = oauth.unseal(settings, _plan(session_factory).credentials)
+
+    status = client.post(path + "status", headers=headers)
+    assert status.status_code == 200 and status.headers["cache-control"] == "no-store", status.text
+    assert status.json() == {"provider_id": str(_plan(session_factory).provider_id), "enabled": True,
+                             "connected": True, "model": "gpt-synthetic", "participant_id": str(actor),
+                             "revision": status.json()["revision"], "reason": None,
+                             "account_email": "id-owner@example.invalid", "plan_type": "plus"}
+    assert "access_token" not in status.text and "refresh_token" not in status.text
+    assert stored["access_token"] not in status.text and stored["refresh_token"] not in status.text
+
+    # A token refresh without an id_token keeps the account already known.
+    codex.identity, codex.email = None, None
+    with session_factory() as db:
+        db.scalar(select(ChatPlan)).credentials = oauth.seal(settings, {**stored, "expires": 0})
+        db.commit()
+    assert chat_session.lookup(settings, _plan(session_factory), "access") == oauth.unseal(
+        settings, _plan(session_factory).credentials)["access_token"]
+    renewed = oauth.unseal(settings, _plan(session_factory).credentials)
+    assert renewed["id_token"] == stored["id_token"] and renewed["refresh_token"] == "refreshed-2"
+    assert renewed["access_token"] != stored["access_token"]
+    assert (renewed["email"], renewed["plan_type"]) == ("id-owner@example.invalid", "plus")
+    current = client.post(path + "status", headers=headers).json()
+    assert (current["connected"], current["account_email"], current["plan_type"]) == (
+        True, "id-owner@example.invalid", "plus")
+
+    history = client.get("/api/v1/logs", params={"tab": "auth", "project": pid}, headers=headers)
+    assert history.status_code == 200, history.text
+    assert {item["stage"] for item in history.json()["items"]} >= {"start", "poll", "select"}
+    for tab in ("audit", "auth", "models", "system", "events"):
+        report = client.post("/api/v1/logs/export", json={"tab": tab}, headers=headers)
+        assert report.status_code == 200, report.text
+        assert "example.invalid" not in report.text
+        assert renewed["access_token"] not in report.text and renewed["refresh_token"] not in report.text
+    assert "example.invalid" not in history.text
+    assert renewed["access_token"] not in history.text
+
+    assert client.post(path + "disconnect", headers=headers).json() == {"connected": False}
+    status = client.post(path + "status", headers=headers).json()
+    assert (status["connected"], status["account_email"], status["plan_type"]) == (False, None, None)
+    assert oauth.unseal(settings, _plan(session_factory).credentials) == {
+        "client_id": oauth.CLIENT_ID, "sub": codex.sub, "account_id": "acct-synthetic"}
 
 
 def test_login_requires_csrf_session_admin_and_project_ownership(
@@ -671,7 +750,7 @@ def test_disconnect_revokes_remotely_and_keeps_the_local_cleanup_offline_safe(
     status = client.post(path + "status", headers=headers).json()
     assert status == {"provider_id": str(_plan(session_factory).provider_id), "enabled": True, "connected": False,
                       "model": "gpt-synthetic", "participant_id": str(actor), "revision": status["revision"],
-                      "reason": None}
+                      "reason": None, "account_email": None, "plan_type": None}
     plan = _plan(session_factory)
     assert plan.consent_at is None
     assert oauth.unseal(settings, plan.credentials) == {"client_id": oauth.CLIENT_ID, "sub": codex.sub,

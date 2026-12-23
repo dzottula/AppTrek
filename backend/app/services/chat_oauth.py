@@ -32,8 +32,12 @@ TOKEN = ISSUER + "/oauth/token"
 REDIRECT_URI = ISSUER + "/deviceauth/callback"
 JWKS = ISSUER + "/.well-known/jwks.json"
 AUTH_CLAIM = "https://api.openai.com/auth"
+PROFILE_CLAIM = "https://api.openai.com/profile"
 _HEADERS = {"User-Agent": USER_AGENT, "Accept": "application/json"}
 _HEADER_VALUE = re.compile(r"[\x21-\x7e]{1,128}")
+# An account address is display data (shown in the connection status), not a
+# credential: it is accepted only in this strict shape and never logged.
+_EMAIL = re.compile(r"[^\s\x00-\x1f\x7f@]{1,64}@[^\s\x00-\x1f\x7f@]{1,189}")
 LEEWAY = 60
 
 
@@ -186,12 +190,26 @@ def _claims(token, keys, audience):
         deny()
 
 
+def _email(*claim_sets) -> str | None:
+    """The account e-mail from verified claims, or ``None`` when absent or malformed."""
+
+    for claims in claim_sets:
+        if not isinstance(claims, dict):
+            continue
+        profile = claims.get(PROFILE_CLAIM)
+        for value in (claims.get("email"), profile.get("email") if isinstance(profile, dict) else None):
+            if isinstance(value, str) and _EMAIL.fullmatch(value):
+                return value
+    return None
+
+
 def _credentials(client, grant):
     """Stored credentials for a token response, or ``chatgpt_auth``."""
     try:
         keys = client.get(JWKS, headers=_HEADERS).raise_for_status().json()["keys"]
         access = _claims(grant["access_token"], keys, RESOURCE)
         id_token = grant.get("id_token")
+        identity = None
         if id_token:
             identity = _claims(id_token, keys, CLIENT_ID)
             if not secrets.compare_digest(str(identity["sub"]).encode(), str(access["sub"]).encode()):
@@ -203,6 +221,7 @@ def _credentials(client, grant):
         plan_type, scope = auth.get("chatgpt_plan_type"), grant.get("scope")
         return dict(client_id=CLIENT_ID, sub=access["sub"], account_id=account,
                     plan_type=plan_type if isinstance(plan_type, str) and plan_type else None,
+                    email=_email(identity, access),
                     scope=scope if isinstance(scope, str) else "",
                     access_token=grant["access_token"], refresh_token=grant["refresh_token"],
                     id_token=id_token if isinstance(id_token, str) and id_token else None,
@@ -231,8 +250,12 @@ def refresh(client, old):
         saved = _credentials(client, grant)
         if saved["sub"] != old.get("sub"):
             deny("chatgpt_account_changed")
+        # The account stays that of ``old``; a grant without a fresh value
+        # (no id_token on refresh) keeps the e-mail and plan type already known.
         return {**old, "access_token": saved["access_token"], "refresh_token": saved["refresh_token"],
-                "expires": saved["expires"], "id_token": saved["id_token"] or old.get("id_token")}
+                "expires": saved["expires"], "id_token": saved["id_token"] or old.get("id_token"),
+                "plan_type": saved.get("plan_type") or old.get("plan_type"),
+                "email": saved.get("email") or old.get("email")}
     except (ValueError, TypeError, KeyError):
         deny()
 

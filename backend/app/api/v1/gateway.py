@@ -18,7 +18,7 @@ from decimal import Decimal
 from datetime import timedelta
 from app.models.diagnostics import PlanLogin
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -1599,10 +1599,20 @@ class PlanPoll(BaseModel):
     operation_id: uuid.UUID
 
 
+def _label(value) -> str | None:
+    """A short printable display value, or ``None``; never a token or free-form body."""
+
+    if isinstance(value, str) and 0 < len(value) <= 254 and value.isprintable() and value == value.strip():
+        return value
+    return None
+
+
 @router.post("/projects/{project_id}/chatgpt/status")
-def plan_status(project_id: uuid.UUID, request: Request,
+def plan_status(project_id: uuid.UUID, response: Response, request: Request,
                 principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
     settings, plan = _binding(db, request, project_id, principal, disconnect=True)
+    # The account address is display data for the owner only: never cached.
+    response.headers["Cache-Control"] = "no-store"
     enabled = chat_oauth.enabled(settings)
     if enabled:
         try:
@@ -1619,10 +1629,13 @@ def plan_status(project_id: uuid.UUID, request: Request,
             Membership.archived_at.is_(None)))
     revision = plan_chat.latest(db, plan) if plan else None
     model = db.get(ModelConfig, revision.model_config_id).model_id if revision else None
-    connected = False
+    connected, account_email, plan_type = False, None, None
     if plan and plan.consent_at and plan.credentials:
         try:
-            connected = bool(chat_oauth.unseal(settings, plan.credentials).get("access_token"))
+            saved = chat_oauth.unseal(settings, plan.credentials)
+            connected = bool(saved.get("access_token"))
+            # The account is shown only for a live binding; tokens never leave.
+            account_email, plan_type = _label(saved.get("email")), _label(saved.get("plan_type"))
         except DomainError:
             connected = False
     return {"provider_id": plan.provider_id if plan else None, "enabled": enabled,
@@ -1630,7 +1643,9 @@ def plan_status(project_id: uuid.UUID, request: Request,
             "revision": str(revision.id) if revision else None,
             "reason": (None if enabled else "secret_key_missing" if not settings.app_secret_key
                        else "chatgpt_proxy_required" if not settings.gateway_egress_proxy
-                       else "chatgpt_stream_unavailable")}
+                       else "chatgpt_stream_unavailable"),
+            "account_email": account_email if connected else None,
+            "plan_type": plan_type if connected else None}
 
 
 # Device-code login (RFC 8628): the server shows a one-time code, the owner

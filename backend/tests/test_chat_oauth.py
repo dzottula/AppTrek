@@ -97,9 +97,9 @@ def test_device_code_is_polled_exchanged_and_refreshed():
         assert [json.loads(c.content) for c in provider.sent(oauth.DEVICE_TOKEN)] == [
             {"device_auth_id": "device-1", "user_code": "ABCD-EFGH"}] * 3
         saved = oauth.device_exchange(client, approval)
-        assert {k: saved[k] for k in ("client_id", "sub", "account_id", "plan_type", "scope", "refresh_token", "id_token",
-                                      "earliest_refresh_at")} == {
-            "client_id": oauth.CLIENT_ID, "sub": "user", "account_id": "acct", "plan_type": "pro",
+        assert {k: saved[k] for k in ("client_id", "sub", "account_id", "plan_type", "email", "scope", "refresh_token",
+                                      "id_token", "earliest_refresh_at")} == {
+            "client_id": oauth.CLIENT_ID, "sub": "user", "account_id": "acct", "plan_type": "pro", "email": None,
             "scope": "openid offline_access", "refresh_token": "original", "id_token": None, "earliest_refresh_at": None}
         claims = jwt.decode(saved["access_token"], options={"verify_signature": False})
         assert saved["access_token"].count(".") == 2 and saved["expires"] == claims["exp"] > time.time() + 863_000
@@ -124,6 +124,42 @@ def test_device_code_is_polled_exchanged_and_refreshed():
         oauth.codex_headers(provider.token(exp=int(time.time()) - oauth.LEEWAY - 5))
     assert stale.value.reason_code == "chatgpt_auth"
     assert oauth.codex_headers(provider.token(exp=int(time.time()) - 5))["ChatGPT-Account-ID"] == "acct"
+
+
+def test_account_email_comes_from_the_id_token_then_the_access_token():
+    profile = {oauth.PROFILE_CLAIM: {"email": "access@example.invalid"}}
+    provider = Provider()
+    provider.access = provider.token(**profile)
+    with httpx.Client(transport=httpx.MockTransport(provider)) as client:
+        assert oauth.device_exchange(client, APPROVAL)["email"] == "access@example.invalid"
+        provider.id_token = provider.token(aud=oauth.CLIENT_ID, email="id@example.invalid")
+        assert oauth.device_exchange(client, APPROVAL)["email"] == "id@example.invalid"
+        # A malformed address is dropped rather than stored or repaired.
+        for malformed in ("not an address", "a@b\r\n", " a@b.invalid", "x@y\n", ["x@y"], 42, ""):
+            provider.id_token = provider.token(aud=oauth.CLIENT_ID, email=malformed)
+            assert oauth.device_exchange(client, APPROVAL)["email"] == "access@example.invalid"
+        provider.id_token = None
+        provider.access = provider.token(**{oauth.PROFILE_CLAIM: {"email": "line\nbreak@example.invalid"}})
+        assert oauth.device_exchange(client, APPROVAL)["email"] is None
+        provider.access = provider.token(**{oauth.PROFILE_CLAIM: "owner@example.invalid"})
+        assert oauth.device_exchange(client, APPROVAL)["email"] is None
+    assert oauth._email(None, {"email": "a@b.invalid"}, {"email": "c@d.invalid"}) == "a@b.invalid"
+
+
+def test_refresh_keeps_the_account_known_to_the_binding():
+    provider = Provider()
+    provider.access = provider.token()
+    old = dict(client_id=oauth.CLIENT_ID, sub="user", account_id="acct", plan_type="pro",
+               email="kept@example.invalid", access_token="old", refresh_token="stale", expires=0)
+    with httpx.Client(transport=httpx.MockTransport(provider)) as client:
+        renewed = oauth.refresh(client, old)
+        assert (renewed["email"], renewed["plan_type"]) == ("kept@example.invalid", "pro")
+        old.update(refresh_token=renewed["refresh_token"], email="stale@example.invalid")
+        provider.access = provider.token(**{oauth.PROFILE_CLAIM: {"email": "fresh@example.invalid"}},
+                                         **{oauth.AUTH_CLAIM: {"chatgpt_account_id": "acct",
+                                                               "chatgpt_plan_type": "team"}})
+        renewed = oauth.refresh(client, old)
+        assert (renewed["email"], renewed["plan_type"]) == ("fresh@example.invalid", "team")
 
 
 def test_exchange_accepts_a_token_without_audience_and_checks_the_id_token():
@@ -304,7 +340,7 @@ def test_persistent_session_rotates_tokens_with_the_provider(monkeypatch):
     token = chat_session.lookup(settings, plan, "access")
     assert token != saved["access_token"] and token not in plan.credentials
     stored = oauth.unseal(settings, plan.credentials)
-    assert stored == {**saved, "access_token": token, "refresh_token": "refreshed", "id_token": None,
+    assert stored == {**saved, "access_token": token, "refresh_token": "refreshed", "id_token": None, "email": None,
                       "expires": jwt.decode(token, options={"verify_signature": False})["exp"]}
     assert chat_session.lookup(settings, plan, "access") == token and len(provider.sent(oauth.TOKEN)) == 1
     stored.update(expires=0, refresh_token="revoked")
