@@ -466,6 +466,8 @@ class ModelConfigCreateRequest(BaseModel):
     display_name: Annotated[str, Field(min_length=1, max_length=200)]
     capabilities: dict = Field(default_factory=dict)
     context_window: int = Field(default=8192, ge=1, le=2000000)
+    context_window_declared: int | None = Field(default=None, ge=1, le=2000000)
+    max_output_tokens: int | None = Field(default=None, ge=1, le=200000)
     is_default: bool = False
     cost_input_per_1k: float | None = Field(default=None, ge=0)
     cost_output_per_1k: float | None = Field(default=None, ge=0)
@@ -473,11 +475,15 @@ class ModelConfigCreateRequest(BaseModel):
 
 
 class ModelConfigPatchRequest(BaseModel):
+    """Partial update; an explicit ``null`` clears a declared or output limit."""
+
     model_config = ConfigDict(extra="forbid")
 
     display_name: Annotated[str, Field(min_length=1, max_length=200)] | None = None
     capabilities: dict | None = None
     context_window: int | None = Field(default=None, ge=1, le=2000000)
+    context_window_declared: int | None = Field(default=None, ge=1, le=2000000)
+    max_output_tokens: int | None = Field(default=None, ge=1, le=200000)
     is_default: bool | None = None
     is_enabled: bool | None = None
     cost_input_per_1k: float | None = Field(default=None, ge=0)

@@ -11,6 +11,7 @@ import json
 import pathlib
 import socket
 import ssl
+import uuid
 from datetime import datetime, timedelta
 from decimal import Decimal
 
@@ -19,11 +20,12 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.exc import DBAPIError
 
 from app.config import Settings
 from app.main import create_app
+from app.services import gateway as gateway_service
 
 BACKEND_DIR = pathlib.Path(__file__).resolve().parents[1]
 
@@ -1342,3 +1344,375 @@ def test_provider_lifecycle_preserves_runs_and_identity(client, fake):
     assert resumed["status"] == "ok"
     assert resumed["actual_model_id"] == original["actual_model_id"]
     assert resumed["config_revision_id"] == original["config_revision_id"]
+
+
+# --- Context and answer limits (§8) ----------------------------------------
+
+
+def _patch_config(client: TestClient, csrf: str, config_id: str, **patch) -> dict:
+    response = client.patch(
+        f"/api/v1/model-configs/{config_id}", json=patch, headers={"X-CSRF-Token": csrf}
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["config"]
+
+
+def _colleague_with_limit(
+    client: TestClient, csrf: str, config_id: str, max_tokens: int, handle: str
+) -> dict:
+    response = client.post(
+        "/api/v1/colleagues",
+        json={
+            "name": "Bob",
+            "handle": handle,
+            "role": "developer",
+            "persona_text": "You are Bob.",
+            "model_config_id": config_id,
+            "max_tokens": max_tokens,
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["colleague"]
+
+
+def _wire_limit(client: TestClient, config: dict, colleague: dict | None = None) -> int:
+    """The ``max_tokens`` of the request formed for this saved configuration."""
+    sent: list[dict] = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "model": MODEL,
+                "choices": [
+                    {"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}
+                ],
+                "usage": {"prompt_tokens": 11, "completion_tokens": 2},
+            },
+        )
+
+    with client.app.state.sessionmaker() as db:
+        gateway_service.complete(
+            db,
+            settings=client.app.state.settings,
+            actor_id=None,
+            colleague_id=uuid.UUID(colleague["id"]) if colleague else None,
+            project_id=None,
+            purpose="chat",
+            messages=[{"role": "user", "content": "hi"}],
+            model_config_id=uuid.UUID(config["id"]),
+            transport=httpx.MockTransport(serve),
+        )
+    assert len(sent) == 1
+    return sent[0]["max_tokens"]
+
+
+def _listed_limits(client: TestClient, config_id: str) -> dict:
+    listed = {c["id"]: c for c in client.get("/api/v1/model-configs").json()["configs"]}
+    return listed[config_id]["limits"]
+
+
+def test_model_limits_are_returned_with_their_sources(client: TestClient):
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+    response = client.post(
+        "/api/v1/model-configs",
+        json={
+            "provider_id": provider["id"],
+            "model_id": "wide",
+            "display_name": "Wide",
+            "context_window": 131072,
+            "context_window_declared": 200000,
+            "max_output_tokens": 4096,
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert response.status_code == 201, response.text
+    config = response.json()["config"]
+    assert (config["context_window"], config["context_window_declared"]) == (131072, 200000)
+    assert config["max_output_tokens"] == 4096
+    # The system policy binds the chosen window; the provider ceiling binds the answer.
+    assert config["limits"] == {
+        "declared": 200000,
+        "chosen": 131072,
+        "system_limit": 24000,
+        "reserve": 512,
+        "effective_context": 24000,
+        "effective_prompt": 24000 - 512,
+        "limited_by": "policy",
+        "max_output": {"model": 4096, "provider": 1024, "colleague": None, "effective": 1024},
+    }
+
+    plain = _create_config(client, csrf, provider["id"])
+    # An unknown maximum and an unset answer limit are reported as unknown, never as 8192/1024.
+    assert (plain["context_window_declared"], plain["max_output_tokens"]) == (None, None)
+    assert plain["limits"]["declared"] is None
+    assert plain["limits"]["max_output"] == {
+        "model": None, "provider": 1024, "colleague": None, "effective": 1024,
+    }
+
+    narrow = _patch_config(client, csrf, config["id"], context_window=4096)
+    assert narrow["context_window_declared"] == 200000
+    assert (narrow["limits"]["effective_context"], narrow["limits"]["effective_prompt"]) == (
+        4096, 4096 - 512,
+    )
+    assert narrow["limits"]["limited_by"] == "model"
+
+    # Any positive integer is kept as is: no rounding to a scale step.
+    exact = _patch_config(client, csrf, config["id"], context_window=100000)
+    assert exact["context_window"] == exact["limits"]["chosen"] == 100000
+    assert _listed_limits(client, config["id"]) == exact["limits"]
+
+    unknown = _patch_config(
+        client, csrf, plain["id"], context_window=272000, context_window_declared=None
+    )
+    assert unknown["limits"]["declared"] is None
+    assert (unknown["limits"]["chosen"], unknown["limits"]["effective_context"]) == (
+        272000, 24000,
+    )
+    assert unknown["limits"]["limited_by"] == "policy"
+
+    cleared = _patch_config(
+        client, csrf, config["id"], context_window_declared=None, max_output_tokens=None
+    )
+    assert (cleared["context_window_declared"], cleared["max_output_tokens"]) == (None, None)
+
+    # A window no larger than the reserve leaves no prompt budget, never a negative one.
+    tiny = _patch_config(client, csrf, plain["id"], context_window=512)
+    assert (tiny["limits"]["effective_context"], tiny["limits"]["effective_prompt"]) == (512, 0)
+    tinier = _patch_config(client, csrf, plain["id"], context_window=100)
+    assert (tinier["limits"]["effective_context"], tinier["limits"]["effective_prompt"]) == (
+        100, 0,
+    )
+
+
+def test_model_limits_reject_invalid_values(client: TestClient):
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+    headers = {"X-CSRF-Token": csrf}
+    base = {"provider_id": provider["id"], "model_id": "wide", "display_name": "Wide"}
+    url = "/api/v1/model-configs"
+    for field, value in (
+        ("context_window", 0),
+        ("context_window_declared", 0),
+        ("context_window_declared", -1),
+        ("max_output_tokens", 0),
+        ("max_output_tokens", -5),
+    ):
+        created = client.post(url, json={**base, field: value}, headers=headers)
+        assert created.status_code == 422, created.text
+        assert created.json()["detail"][0]["loc"] == ["body", field]
+    exceeds = client.post(
+        url,
+        json={**base, "context_window": 131072, "context_window_declared": 65536},
+        headers=headers,
+    )
+    assert exceeds.status_code == 422, exceeds.text
+    assert exceeds.json()["reason_code"] == "context_exceeds_declared"
+    assert client.get(url).json()["configs"] == []
+
+    config = _create_config(client, csrf, provider["id"], model_id="wide")
+    config_url = f"{url}/{config['id']}"
+    for field, value in (
+        ("context_window", 0),
+        ("context_window_declared", 0),
+        ("max_output_tokens", -5),
+    ):
+        rejected = client.patch(config_url, json={field: value}, headers=headers)
+        assert rejected.status_code == 422, rejected.text
+        assert rejected.json()["detail"][0]["loc"] == ["body", field]
+    _patch_config(
+        client, csrf, config["id"], context_window=65536, context_window_declared=65536
+    )
+    # Raising the chosen window above the declared maximum is refused...
+    rejected = client.patch(config_url, json={"context_window": 65537}, headers=headers)
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["reason_code"] == "context_exceeds_declared"
+    # ...and so is lowering the declared maximum below the chosen window.
+    rejected = client.patch(config_url, json={"context_window_declared": 32768}, headers=headers)
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["reason_code"] == "context_exceeds_declared"
+    current = client.get(url).json()["configs"][0]
+    assert (current["context_window"], current["context_window_declared"]) == (65536, 65536)
+
+    # A patch is judged by its result: both values may move together.
+    moved = _patch_config(
+        client, csrf, config["id"], context_window=100000, context_window_declared=100000
+    )
+    assert (moved["context_window"], moved["context_window_declared"]) == (100000, 100000)
+    moved = _patch_config(
+        client, csrf, config["id"], context_window=1048576, context_window_declared=1048576
+    )
+    assert moved["limits"]["chosen"] == 1048576 and moved["limits"]["limited_by"] == "policy"
+
+
+def test_model_limits_follow_the_bound_colleague_without_per_row_queries(
+    client: TestClient,
+):
+    csrf, _ = _bootstrap(client)
+    providers = [_create_provider(client, csrf, name=f"P{index}") for index in range(3)]
+    configs = [
+        _create_config(client, csrf, provider["id"], model_id=f"m-{outer}-{inner}")
+        for outer, provider in enumerate(providers)
+        for inner in range(3)
+    ]
+    _create_colleague(client, csrf, configs[0]["id"])
+    _colleague_with_limit(client, csrf, configs[4]["id"], 512, "bob")
+
+    statements: list[str] = []
+    engine = client.app.state.engine
+
+    def record(connection, cursor, statement, parameters, context, many) -> None:
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        response = client.get("/api/v1/model-configs")
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert response.status_code == 200, response.text
+    limits = {config["id"]: config["limits"] for config in response.json()["configs"]}
+
+    assert limits[configs[0]["id"]]["max_output"] == {
+        "model": None, "provider": 1024, "colleague": 64, "effective": 64,
+    }
+    assert limits[configs[4]["id"]]["max_output"] == {
+        "model": None, "provider": 1024, "colleague": 512, "effective": 512,
+    }
+    assert limits[configs[8]["id"]]["max_output"] == {
+        "model": None, "provider": 1024, "colleague": None, "effective": 1024,
+    }
+    # One query per table for the whole list, whatever the number of models.
+    for table in ("model_config", "model_provider", "colleague_revision"):
+        assert sum(f"FROM {table}" in statement for statement in statements) == 1, table
+
+
+def test_request_carries_the_effective_answer_limit(client: TestClient):
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+    config = _create_config(client, csrf, provider["id"])
+    colleague = _colleague_with_limit(client, csrf, config["id"], 512, "bob")
+    provider_url = f"/api/v1/model-providers/{provider['id']}"
+    config_url = f"/api/v1/model-configs/{config['id']}"
+    headers = {"X-CSRF-Token": csrf}
+
+    def provider_cap(value: int) -> None:
+        patched = client.patch(
+            provider_url, json={"max_output_tokens": value}, headers=headers
+        )
+        assert patched.status_code == 200, patched.text
+
+    def model_cap(value: int | None) -> None:
+        assert client.patch(config_url, json={"max_output_tokens": value}, headers=headers).status_code == 200
+
+    def chosen(value: int) -> None:
+        assert client.patch(config_url, json={"context_window": value}, headers=headers).status_code == 200
+
+    # provider 1024, model none, colleague none -> 1024
+    assert _wire_limit(client, config) == 1024
+    # model 4096 -> the provider still cuts at 1024
+    model_cap(4096)
+    assert _wire_limit(client, config) == 1024
+    # provider 8192, model 4096 -> 4096
+    provider_cap(8192)
+    assert _wire_limit(client, config) == 4096
+    # the colleague's own limit: 512
+    assert _wire_limit(client, config, colleague) == 512
+    # the chosen window caps the answer as well: 4096 < 8192
+    model_cap(None)
+    chosen(4096)
+    assert _wire_limit(client, config) == 4096
+    assert _wire_limit(client, config, colleague) == 512
+    # a bigger chosen window is bound by the system policy, not by the number entered
+    chosen(272000)
+    assert _listed_limits(client, config["id"])["limited_by"] == "policy"
+    assert _wire_limit(client, config) == 8192
+    limits = _listed_limits(client, config["id"])["max_output"]
+    assert limits == {"model": None, "provider": 8192, "colleague": 512, "effective": 512}
+    assert limits["effective"] == _wire_limit(client, config, colleague)
+
+
+def test_refresh_models_fills_the_declared_context_from_provider_metadata(
+    client: TestClient, engine
+):
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+    known = _create_config(client, csrf, provider["id"], model_id="big")
+    _patch_config(client, csrf, known["id"], context_window=65536)
+    catalog = [
+        {"id": "big", "name": "Big", "context_length": 262144},
+        {"id": "both", "context_window": 32768, "max_context_window": 131072},
+        {"id": "small", "context_length": 4096},
+        {"id": "plain"},
+    ]
+    headers = {"X-CSRF-Token": csrf}
+    refresh = f"/api/v1/model-providers/{provider['id']}/refresh-models"
+    client.app.state.gateway_transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"data": catalog})
+    )
+    response = client.post(refresh, headers=headers)
+    assert response.status_code == 200, response.text
+    assert (response.json()["ok"], response.json()["created"]) == (True, 3)
+
+    def by_model() -> dict:
+        return {c["model_id"]: c for c in client.get("/api/v1/model-configs").json()["configs"]}
+
+    listed = by_model()
+    assert (listed["big"]["context_window_declared"], listed["big"]["context_window"]) == (
+        262144, 65536,
+    )
+    assert listed["both"]["context_window_declared"] == 131072
+    assert (listed["small"]["context_window_declared"], listed["small"]["context_window"]) == (
+        4096, 4096,
+    )
+    assert (listed["plain"]["context_window_declared"], listed["plain"]["context_window"]) == (
+        None, 8192,
+    )
+    assert listed["big"]["is_enabled"] is True and listed["big"]["is_default"] is False
+    for model in ("both", "small", "plain"):
+        assert (listed[model]["is_enabled"], listed[model]["is_default"]) == (False, False)
+        assert (listed[model]["cost_input_per_1k"], listed[model]["cost_output_per_1k"]) == (
+            None, None,
+        )
+
+    # The codex catalog shape is read the same way; entries not marked for listing are skipped.
+    codex = _create_provider(client, csrf, name="Codex shape")
+    client.app.state.gateway_transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"models": [
+            {"slug": "gpt-a", "display_name": "GPT A", "visibility": "list",
+             "max_context_window": 272000},
+            {"slug": "gpt-b", "visibility": "hide", "max_context_window": 999999},
+            {"slug": "gpt-c", "visibility": "list"},
+        ]})
+    )
+    response = client.post(f"/api/v1/model-providers/{codex['id']}/refresh-models", headers=headers)
+    body = response.json()
+    assert (body["ok"], body["models_discovered"], body["created"]) == (True, 2, 2)
+    listed = by_model()
+    assert (listed["gpt-a"]["display_name"], listed["gpt-a"]["context_window_declared"]) == (
+        "GPT A", 272000,
+    )
+    assert (listed["gpt-c"]["display_name"], listed["gpt-c"]["context_window_declared"]) == (
+        "gpt-c", None,
+    )
+    assert "gpt-b" not in listed
+
+    # A second refresh creates nothing; only a changed reported maximum updates a row.
+    catalog[0]["context_length"] = 400000
+    client.app.state.gateway_transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"data": catalog})
+    )
+    response = client.post(refresh, headers=headers)
+    assert (response.json()["ok"], response.json()["created"]) == (True, 0)
+    listed = by_model()
+    assert (listed["big"]["context_window_declared"], listed["big"]["context_window"]) == (
+        400000, 65536,
+    )
+    assert listed["big"]["is_enabled"] is True
+    with engine.begin() as connection:
+        assert connection.execute(
+            text("select count(*) from model_config where provider_id = :pid"),
+            {"pid": provider["id"]},
+        ).scalar_one() == 4

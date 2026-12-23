@@ -19,7 +19,7 @@ from datetime import timedelta
 from app.models.diagnostics import PlanLogin
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -673,18 +673,92 @@ def test_model_provider_draft(
 # --- Model configs ---------------------------------------------------------
 
 
+def _check_context_window(config: ModelConfig) -> None:
+    """The chosen window never exceeds the declared maximum (§8)."""
+    declared = config.context_window_declared
+    if declared is not None and config.context_window > declared:
+        raise DomainError(
+            status_code=422,
+            reason_code="context_exceeds_declared",
+            message="the chosen context window exceeds the declared maximum",
+        )
+
+
+def _latest_revisions(
+    db: Session, config_ids
+) -> dict[uuid.UUID, ColleagueRevision]:
+    """The active revision of the earliest colleague bound to each model, if any.
+
+    One query for the whole list: the limits of a model depend on the
+    ``max_tokens`` of the colleague that uses it.
+    """
+    ids = list(config_ids)
+    if not ids:
+        return {}
+    latest = (
+        select(
+            ColleagueRevision.colleague_id,
+            func.max(ColleagueRevision.revision_number).label("number"),
+        )
+        .group_by(ColleagueRevision.colleague_id)
+        .subquery()
+    )
+    rows = db.execute(
+        select(ColleagueRevision)
+        .join(Colleague, Colleague.id == ColleagueRevision.colleague_id)
+        .join(
+            latest,
+            and_(
+                latest.c.colleague_id == ColleagueRevision.colleague_id,
+                latest.c.number == ColleagueRevision.revision_number,
+            ),
+        )
+        .where(ColleagueRevision.model_config_id.in_(ids))
+        .order_by(Colleague.created_at, Colleague.id)
+    ).scalars()
+    revisions: dict[uuid.UUID, ColleagueRevision] = {}
+    for revision in rows:
+        revisions.setdefault(revision.model_config_id, revision)
+    return revisions
+
+
 @router.get("/model-configs")
 def list_model_configs(
+    request: Request,
     principal: Principal = Depends(get_principal),
     db: Session = Depends(get_db),
 ) -> dict:
     enforce_scope(principal, "models:read")
-    rows = db.execute(
-        select(ModelConfig).outerjoin(ChatPlan, ChatPlan.provider_id == ModelConfig.provider_id)
-        .where(or_(ChatPlan.provider_id.is_(None), ChatPlan.owner_id == principal.participant_id))
-        .order_by(ModelConfig.created_at)
-    ).scalars()
-    return {"configs": [model_config_dict(c) for c in rows]}
+    settings: Settings = get_settings(request)
+    rows = list(
+        db.execute(
+            select(ModelConfig)
+            .outerjoin(ChatPlan, ChatPlan.provider_id == ModelConfig.provider_id)
+            .where(or_(ChatPlan.provider_id.is_(None), ChatPlan.owner_id == principal.participant_id))
+            .order_by(ModelConfig.created_at)
+        ).scalars()
+    )
+    provider_ids = {config.provider_id for config in rows}
+    providers = (
+        {
+            provider.id: provider
+            for provider in db.scalars(
+                select(ModelProvider).where(ModelProvider.id.in_(list(provider_ids)))
+            )
+        }
+        if provider_ids
+        else {}
+    )
+    revisions = _latest_revisions(db, [config.id for config in rows])
+    return {
+        "configs": [
+            model_config_dict(
+                config, settings, providers.get(config.provider_id),
+                revisions.get(config.id),
+            )
+            for config in rows
+        ]
+    }
 
 
 @router.post("/model-configs", status_code=201)
@@ -696,7 +770,9 @@ def create_model_config(
 ) -> dict:
     enforce_scope(principal, "models:write")
     _require_admin(db, principal)
-    _ordinary(_provider_or_404(db, body.provider_id))
+    settings: Settings = get_settings(request)
+    provider = _provider_or_404(db, body.provider_id)
+    _ordinary(provider)
 
     config = ModelConfig(
         id=uuid.uuid4(),
@@ -705,6 +781,8 @@ def create_model_config(
         display_name=body.display_name,
         capabilities=body.capabilities,
         context_window=body.context_window,
+        context_window_declared=body.context_window_declared,
+        max_output_tokens=body.max_output_tokens,
         is_default=body.is_default,
         cost_input_per_1k=(
             Decimal(str(body.cost_input_per_1k))
@@ -718,6 +796,7 @@ def create_model_config(
         ),
         currency=body.currency.upper(),
     )
+    _check_context_window(config)
     db.add(config)
     _audit(
         db,
@@ -729,7 +808,7 @@ def create_model_config(
         target_id=str(config.id),
     )
     _commit(db)
-    return {"config": model_config_dict(config)}
+    return {"config": model_config_dict(config, settings, provider)}
 
 
 @router.patch("/model-configs/{config_id}")
@@ -742,8 +821,10 @@ def patch_model_config(
 ) -> dict:
     enforce_scope(principal, "models:write")
     _require_admin(db, principal)
+    settings: Settings = get_settings(request)
     config = _config_or_404(db, config_id)
-    _ordinary(_provider_or_404(db, config.provider_id))
+    provider = _provider_or_404(db, config.provider_id)
+    _ordinary(provider)
 
     if body.display_name is not None:
         config.display_name = body.display_name
@@ -751,6 +832,10 @@ def patch_model_config(
         config.capabilities = body.capabilities
     if body.context_window is not None:
         config.context_window = body.context_window
+    if "context_window_declared" in body.model_fields_set:
+        config.context_window_declared = body.context_window_declared
+    if "max_output_tokens" in body.model_fields_set:
+        config.max_output_tokens = body.max_output_tokens
     if body.is_default is not None:
         config.is_default = body.is_default
     if body.is_enabled is not None:
@@ -769,6 +854,7 @@ def patch_model_config(
         )
     if body.currency is not None:
         config.currency = body.currency.upper()
+    _check_context_window(config)
 
     _audit(
         db,
@@ -780,7 +866,8 @@ def patch_model_config(
         target_id=str(config.id),
     )
     _commit(db)
-    return {"config": model_config_dict(config)}
+    revision = _latest_revisions(db, [config.id]).get(config.id)
+    return {"config": model_config_dict(config, settings, provider, revision)}
 
 
 @router.delete("/model-configs/{config_id}")

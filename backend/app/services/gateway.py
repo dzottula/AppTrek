@@ -714,6 +714,20 @@ def _catalog_id(entry) -> str | None:
     return None
 
 
+_CONTEXT_KEYS = ("context_length", "context_window", "max_context_window")
+
+
+def _declared_context(entry) -> int | None:
+    """The largest context size a catalog entry reports, or ``None`` if it reports none."""
+    if not isinstance(entry, dict):
+        return None
+    sizes = [
+        entry[key] for key in _CONTEXT_KEYS
+        if type(entry.get(key)) is int and entry[key] > 0
+    ]
+    return max(sizes) if sizes else None
+
+
 _CATALOG_STATUS_ERRORS = {
     401: "auth_failed",
     403: "access_denied",
@@ -824,10 +838,16 @@ def refresh_provider_models(
 
     Newly discovered ids become ``model_config`` rows that are always disabled
     (``is_enabled=False``): the owner reviews and enables them explicitly.
-    Existing rows are never modified or deleted — even when their id is no
-    longer reported by the provider — so configuration, prices and enablement
-    survive a refresh. Nothing is committed here; the endpoint commits the
-    catalog and the audit record in one transaction.
+    Existing rows are never deleted and keep their enablement, prices and
+    chosen context — even when their id is no longer reported by the provider.
+    The only field refreshed on an existing row is ``context_window_declared``,
+    and only when the provider reports it; a new model starts with the default
+    chosen window, lowered to the declared maximum when that is smaller. Both
+    catalog shapes are read:
+    ``data`` with ``id`` (OpenAI-compatible) and ``models`` with ``slug``
+    (codex catalog, where entries not marked ``list`` are skipped). Nothing is
+    committed here; the endpoint commits the catalog and the audit record in
+    one transaction.
     """
 
     if provider.kind == plan_chat.KIND:
@@ -859,8 +879,8 @@ def refresh_provider_models(
             body = response.json()
         except ValueError:
             body = None
-        entries = body.get("data") if isinstance(body, dict) else None
-        if not isinstance(entries, list):
+        entries = _catalog_items(body)
+        if entries is None:
             return {
                 "ok": False,
                 "latency_ms": latency_ms,
@@ -869,51 +889,55 @@ def refresh_provider_models(
                 "models_discovered": None,
                 "created": 0,
             }
-        # Only dict entries with a non-empty string id count; duplicates keep
-        # the first occurrence and the response order. An empty list is a
-        # valid, successful result.
-        discovered: list[tuple[str, str]] = []
+        # Only dict entries with a valid id/slug count; duplicates keep the
+        # first occurrence and the response order. An empty list is a valid,
+        # successful result.
+        discovered: list[tuple[str, str, int | None]] = []
         seen: set[str] = set()
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
-            candidate = entry.get("id")
-            if not isinstance(candidate, str):
+            if "visibility" in entry and entry["visibility"] != "list":
                 continue
-            model_id = candidate.strip()
+            model_id = _catalog_id(entry)
             if not model_id or model_id in seen:
                 continue
             seen.add(model_id)
-            name = entry.get("name")
-            display_name = (
-                name if isinstance(name, str) and name.strip() else model_id
-            )
-            discovered.append((model_id, display_name))
+            name = entry.get("name") or entry.get("display_name")
+            display_name = name.strip() if isinstance(name, str) and name.strip() else model_id
+            discovered.append((model_id, display_name[:200], _declared_context(entry)))
 
-        existing = db.execute(
-            select(ModelConfig).where(ModelConfig.provider_id == provider.id)
-        ).scalars()
-        known = {config.model_id for config in existing}
-        created = 0
-        for model_id, display_name in discovered:
-            if model_id in known:
-                continue
-            db.add(
-                ModelConfig(
-                    id=uuid.uuid4(),
-                    provider_id=provider.id,
-                    model_id=model_id,
-                    display_name=display_name,
-                    capabilities={},
-                    context_window=8192,
-                    is_default=False,
-                    is_enabled=False,
-                    cost_input_per_1k=None,
-                    cost_output_per_1k=None,
-                    currency="USD",
-                )
+        existing = {
+            config.model_id: config
+            for config in db.scalars(
+                select(ModelConfig).where(ModelConfig.provider_id == provider.id)
             )
-            created += 1
+        }
+        created = 0
+        for model_id, display_name, declared in discovered:
+            config = existing.get(model_id)
+            if config is None:
+                db.add(
+                    ModelConfig(
+                        id=uuid.uuid4(),
+                        provider_id=provider.id,
+                        model_id=model_id,
+                        display_name=display_name,
+                        capabilities={},
+                        context_window=(
+                            min(DEFAULT_CONTEXT_WINDOW, declared) if declared else DEFAULT_CONTEXT_WINDOW
+                        ),
+                        context_window_declared=declared,
+                        is_default=False,
+                        is_enabled=False,
+                        cost_input_per_1k=None,
+                        cost_output_per_1k=None,
+                        currency="USD",
+                    )
+                )
+                created += 1
+            elif declared is not None and config.context_window_declared != declared:
+                config.context_window_declared = declared
         return {
             "ok": True,
             "latency_ms": latency_ms,
@@ -946,6 +970,65 @@ def refresh_provider_models(
             "models_discovered": None,
             "created": 0,
         }
+
+
+# --- Limits ----------------------------------------------------------------
+
+DEFAULT_CONTEXT_WINDOW = 8192
+
+
+def effective_max_output(
+    config: ModelConfig,
+    provider: ModelProvider,
+    settings: Settings,
+    max_tokens: int | None = None,
+) -> int:
+    """The answer ceiling of one request: the smallest stated cap, never below 1.
+
+    The caps are the provider ceiling, the model's own limit (``NULL`` = none),
+    the caller's limit (a colleague revision, when given) and the effective
+    context: an answer never gets more room than the model's context allows.
+    """
+    context = min(config.context_window, settings.colleague_context_token_limit)
+    caps = [provider.max_output_tokens, context]
+    caps += [cap for cap in (config.max_output_tokens, max_tokens) if cap]
+    return max(1, min(caps))
+
+
+def limits_dict(
+    config: ModelConfig,
+    provider: ModelProvider,
+    revision: ColleagueRevision | None,
+    settings: Settings,
+) -> dict:
+    """The context and answer limits of a request as plain numbers (§8).
+
+    ``declared`` is the maximum the provider or the owner stated and stays
+    ``None`` when nobody did (it is never replaced by a default); ``chosen`` is
+    the configured window. The system policy caps the window and
+    ``limited_by`` names which of the two binds; the reserve is kept for the
+    answer. ``max_output`` lists every ceiling with the one that applies. No
+    prompt or answer text takes part.
+    """
+    chosen, system = config.context_window, settings.colleague_context_token_limit
+    reserve = settings.colleague_context_reserve_tokens
+    context = min(chosen, system)
+    colleague = revision.max_tokens if revision is not None else None
+    return {
+        "declared": config.context_window_declared,
+        "chosen": chosen,
+        "system_limit": system,
+        "reserve": reserve,
+        "effective_context": context,
+        "effective_prompt": max(0, context - reserve),
+        "limited_by": "model" if chosen <= system else "policy",
+        "max_output": {
+            "model": config.max_output_tokens,
+            "provider": provider.max_output_tokens,
+            "colleague": colleague,
+            "effective": effective_max_output(config, provider, settings, colleague),
+        },
+    }
 
 
 # --- Complete --------------------------------------------------------------
@@ -1149,9 +1232,7 @@ def complete(
     proxy_url = plan_chat.proxy(settings) if plan else parse_egress_proxy(settings.gateway_egress_proxy)
     if temperature is None:
         temperature = 0.7
-    if max_tokens is None:
-        max_tokens = min(provider.max_output_tokens, config.context_window)
-    max_tokens = max(1, min(int(max_tokens), provider.max_output_tokens))
+    max_tokens = effective_max_output(config, provider, settings, max_tokens)
 
     prompt_text = json.dumps(messages, ensure_ascii=False, sort_keys=True)
     fingerprint = prompt_fingerprint(messages)

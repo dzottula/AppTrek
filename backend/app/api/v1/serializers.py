@@ -3,6 +3,7 @@
 from sqlalchemy import select
 
 from app.models.work import Evidence, Submission
+from app.services.gateway import limits_dict
 
 ALTERNATIVE_EVIDENCE_KINDS = frozenset({"manual_check", "url", "document"})
 
@@ -361,8 +362,12 @@ def _amount(value) -> str | None:
     return str(value) if value is not None else None
 
 
-def model_config_dict(config) -> dict:
-    return {
+def model_config_dict(
+    config, settings=None, provider=None, revision=None
+) -> dict:
+    """The model record; with ``settings`` and ``provider`` it also carries the
+    declared context, the model's answer limit and the computed ``limits``."""
+    payload = {
         "id": str(config.id),
         "provider_id": str(config.provider_id),
         "model_id": config.model_id,
@@ -376,6 +381,11 @@ def model_config_dict(config) -> dict:
         "currency": config.currency,
         "created_at": _iso(config.created_at),
     }
+    if settings is not None and provider is not None:
+        payload["context_window_declared"] = config.context_window_declared
+        payload["max_output_tokens"] = config.max_output_tokens
+        payload["limits"] = limits_dict(config, provider, revision, settings)
+    return payload
 
 
 def colleague_dict(colleague, revision=None) -> dict:

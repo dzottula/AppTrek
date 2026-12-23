@@ -1018,6 +1018,96 @@ def test_context_overflow_on_a_later_step_blocks_before_provider(
     assert detail["manifest"]["token_limit"] == 30
 
 
+@pytest.mark.parametrize(
+    "context_window, token_limit, limited_by",
+    [
+        (4096, 4096, "model"),
+        (8192, 8192, "model"),
+        (131072, 24000, "policy"),
+        (272000, 24000, "policy"),
+    ],
+)
+def test_context_limit_follows_the_chosen_window_and_the_system_policy(
+    client: TestClient,
+    csrf_and_owner,
+    session_factory,
+    settings: Settings,
+    gateway: ScriptedGateway,
+    context_window: int,
+    token_limit: int,
+    limited_by: str,
+):
+    """§8: the saved window reaches the formed context and request as plain numbers."""
+    csrf, _ = csrf_and_owner
+    _, config, _ = _agent(client, csrf)
+    patched = client.patch(
+        f"/api/v1/model-configs/{config['id']}",
+        json={"context_window": context_window},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert patched.status_code == 200, patched.text
+    limits = patched.json()["config"]["limits"]
+    assert (limits["chosen"], limits["effective_context"], limits["limited_by"]) == (
+        context_window, token_limit, limited_by,
+    )
+    assert (limits["system_limit"], limits["reserve"]) == (24000, 512)
+    assert limits["effective_prompt"] == token_limit - 512
+
+    project = _create_project(client, csrf)
+    discussion = _create_discussion(client, csrf, project["id"])
+    gateway.queue = [{"content": "ok"}]
+
+    _post_message(client, csrf, discussion["id"], "@alice посмотри")
+    _run_worker(session_factory, settings, gateway)
+
+    run = _only_run(client, discussion["id"])
+    assert run["status"] == "completed"
+    manifest = client.get(f"/api/v1/runs/{run['id']}").json()["manifest"]
+    assert (manifest["token_limit"], manifest["breakdown"]["reserve"]) == (token_limit, 512)
+    assert manifest["token_estimate"] == (
+        manifest["breakdown"]["system"] + manifest["breakdown"]["history"]
+    )
+    assert limits["max_output"]["colleague"] == limits["max_output"]["effective"] == 128
+    assert gateway.calls[0]["max_tokens"] == 128
+
+
+def test_window_at_or_below_the_reserve_leaves_no_prompt_budget(
+    client: TestClient,
+    csrf_and_owner,
+    session_factory,
+    settings: Settings,
+    gateway: ScriptedGateway,
+):
+    csrf, _ = csrf_and_owner
+    _, config, _ = _agent(client, csrf)
+    patched = client.patch(
+        f"/api/v1/model-configs/{config['id']}",
+        json={"context_window": 512},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert patched.status_code == 200, patched.text
+    limits = patched.json()["config"]["limits"]
+    assert (limits["effective_context"], limits["effective_prompt"]) == (512, 0)
+
+    project = _create_project(client, csrf)
+    discussion = _create_discussion(client, csrf, project["id"])
+    gateway.queue = [
+        {"tool_calls": [_tool("list_tasks", {})]},
+        {"content": "never reached"},
+    ]
+
+    _post_message(client, csrf, discussion["id"], "@alice посмотри")
+    _run_worker(session_factory, settings, gateway)
+
+    run = _only_run(client, discussion["id"])
+    assert run["status"] == "blocked"
+    assert run["error_code"] == "context_overflow"
+    assert len(gateway.calls) == 1
+    manifest = client.get(f"/api/v1/runs/{run['id']}").json()["manifest"]
+    assert (manifest["token_limit"], manifest["breakdown"]["reserve"]) == (512, 512)
+    assert gateway.calls[0]["max_tokens"] == 128
+
+
 def test_propose_task_rejects_invalid_source_ref(
     client: TestClient,
     csrf_and_owner,

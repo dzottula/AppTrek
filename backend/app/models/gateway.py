@@ -118,6 +118,12 @@ class ModelConfig(Base):
             "context_window > 0", name="ck_model_config_context_positive"
         ),
         CheckConstraint(
+            "context_window_declared > 0", name="ck_model_config_context_declared_positive"
+        ),
+        CheckConstraint(
+            "max_output_tokens > 0", name="ck_model_config_max_output_positive"
+        ),
+        CheckConstraint(
             "cost_input_per_1k >= 0",
             name="ck_model_config_cost_input_nonnegative",
         ),
@@ -143,6 +149,8 @@ class ModelConfig(Base):
     context_window: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default=text("8192")
     )
+    context_window_declared: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     is_default: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false")
     )
