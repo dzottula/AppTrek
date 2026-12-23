@@ -47,6 +47,7 @@ import type {
   ModelConfig,
   ModelConfigCheckResult,
   ModelConfigCreateRequest,
+  ModelConfigPatchRequest,
   ModelProvider,
   ModelProviderCreateRequest,
   ModelProviderDraftTestRequest,
@@ -278,7 +279,7 @@ export interface AppTrekApiClient extends SystemApiClient {
   ) => Promise<ModelConfig>;
   patchModelConfig: (
     configId: string,
-    body: Partial<ModelConfigCreateRequest> & { is_enabled?: boolean },
+    body: ModelConfigPatchRequest,
   ) => Promise<ModelConfig>;
   deleteModelConfig: (configId: string) => Promise<void>;
   /** Saved model check: one short generation against the stored configuration. */
