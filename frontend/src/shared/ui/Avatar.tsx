@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { cx } from './cx';
 
 const PALETTE = [
@@ -34,13 +35,37 @@ export interface AvatarProps {
   /** 30 compact, 38 default, 76 large (design system §3). */
   size?: 30 | 38 | 76;
   className?: string;
+  /** URL портрета; без него или при ошибке загрузки — прежняя монограмма. */
+  portrait?: string;
 }
 
 /**
- * A monogram portrait with a deterministic color derived from the name.
- * Drawn human portraits arrive in a later stage; this is an honest placeholder.
+ * Drawn portrait when one is supplied, otherwise an honest monogram
+ * placeholder with a deterministic color derived from the name.
  */
-export function Avatar({ name, size = 38, className }: AvatarProps) {
+export function Avatar({ name, size = 38, className, portrait }: AvatarProps) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const showPortrait = portrait !== undefined && portrait !== failedSrc;
+
+  if (!showPortrait) {
+    return (
+      <span
+        role="img"
+        aria-label={name}
+        title={name}
+        className={cx(
+          'avatar',
+          size === 76 && 'big',
+          size === 30 && 'small',
+          className,
+        )}
+        style={{ backgroundColor: colorFor(name) }}
+      >
+        {initialsFor(name)}
+      </span>
+    );
+  }
+
   return (
     <span
       role="img"
@@ -48,13 +73,18 @@ export function Avatar({ name, size = 38, className }: AvatarProps) {
       title={name}
       className={cx(
         'avatar',
+        'portrait',
         size === 76 && 'big',
         size === 30 && 'small',
         className,
       )}
-      style={{ backgroundColor: colorFor(name) }}
     >
-      {initialsFor(name)}
+      <img
+        src={portrait}
+        alt=""
+        draggable={false}
+        onError={() => setFailedSrc(portrait)}
+      />
     </span>
   );
 }

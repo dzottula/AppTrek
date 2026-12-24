@@ -4,6 +4,7 @@ import { ApiError } from '../api/client';
 import { describeApiError } from '../api/errors';
 import {
   TASK_STATES,
+  type Colleague,
   type ProjectDocument,
   type ProjectMember,
   type Project,
@@ -28,6 +29,10 @@ import {
   LoadingState,
   Panel,
 } from '../shared/ui';
+import {
+  buildColleagueIndex,
+  portraitForParticipant,
+} from '../shared/ui/portraits';
 
 const STATE_LABEL: Record<Task['state'], TranslationKey> = {
   idea: 'board.column.idea',
@@ -80,6 +85,9 @@ export function ProjectOverview() {
   const [docsError, setDocsError] = useState<string | null>(null);
 
   const [participants, setParticipants] = useState<Participant[] | null>(null);
+  // Коллеги — только контекст портретов в компактном составе; отказ не
+  // ломает страницу (резервный хэш) — инвариант «один коллега — один портрет».
+  const [colleagues, setColleagues] = useState<Colleague[]>([]);
 
   const [formOpen, setFormOpen] = useState(false);
 
@@ -99,6 +107,7 @@ export function ProjectOverview() {
     setDocuments(null);
     setDocsError(null);
     setParticipants(null);
+    setColleagues([]);
     setFormOpen(false);
   }, [id]);
 
@@ -150,18 +159,19 @@ export function ProjectOverview() {
     }
     setLoading(false);
 
-    try {
-      const loadedParticipants = await client.listParticipants();
-      if (!isLive(scope, attempt, 'load')) {
-        return;
-      }
-      setParticipants(loadedParticipants);
-    } catch {
-      if (!isLive(scope, attempt, 'load')) {
-        return;
-      }
-      setParticipants(null);
+    // Каталог участников может быть закрыт правами; коллеги — только контекст
+    // портретов, их отказ оставляет пустой список (резервный хэш).
+    const [participantsRes, colleaguesRes] = await Promise.allSettled([
+      client.listParticipants(),
+      client.listColleagues(),
+    ]);
+    if (!isLive(scope, attempt, 'load')) {
+      return;
     }
+    setParticipants(
+      participantsRes.status === 'fulfilled' ? participantsRes.value : null,
+    );
+    setColleagues(colleaguesRes.status === 'fulfilled' ? colleaguesRes.value : []);
   }, [client, id, t, enter, isLive, scope]);
 
   const reloadTasks = useCallback(async () => {
@@ -222,6 +232,22 @@ export function ProjectOverview() {
       return found ? found.display_name : shortId(participantId);
     },
     [participants],
+  );
+
+  // Индекс строится один раз, а не на каждый рендер строки списка.
+  const colleagueIndex = useMemo(() => buildColleagueIndex(colleagues), [colleagues]);
+
+  const portraitFor = useCallback(
+    (participantId: string | null) => {
+      if (!participantId) {
+        return undefined;
+      }
+      const participant = participants?.find((entry) => entry.id === participantId);
+      return participant
+        ? portraitForParticipant(participant, colleagueIndex)
+        : undefined;
+    },
+    [participants, colleagueIndex],
   );
 
   const stageCounts = useMemo(() => {
@@ -395,7 +421,11 @@ export function ProjectOverview() {
               <div className="compact-team">
                 {teamMembers.map((member) => (
                   <div className="item row" key={member.participant_id}>
-                    <Avatar name={nameFor(member.participant_id)} size={30} />
+                    <Avatar
+                      name={nameFor(member.participant_id)}
+                      size={30}
+                      portrait={portraitFor(member.participant_id)}
+                    />
                     <div className="grow">
                       {nameFor(member.participant_id)}
                       <br />

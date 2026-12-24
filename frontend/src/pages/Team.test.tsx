@@ -15,7 +15,8 @@ import {
   testMe,
   testParticipant,
 } from '../test-utils';
-import type { MeResponse, ProjectMember } from '../api/types';
+import type { MeResponse, Participant, ProjectMember } from '../api/types';
+import { DASHA_PORTRAIT } from '../shared/ui/portraits';
 
 function adminSession(): MeResponse {
   return {
@@ -68,6 +69,71 @@ beforeEach(() => {
 });
 
 describe('global team page', () => {
+  it('shows one portrait per colleague: participant rows match colleague rows', async () => {
+    const dashaParticipant: Participant = {
+      id: 'p-dasha',
+      handle: 'dasha',
+      kind: 'ai',
+      display_name: 'Даша',
+      archived: false,
+    };
+    const aliceParticipant: Participant = {
+      id: 'p-alice',
+      handle: 'alice-2',
+      kind: 'ai',
+      display_name: 'Alice',
+      archived: false,
+    };
+    renderTeam(
+      teamClient({
+        listColleagues: vi.fn().mockResolvedValue([
+          makeColleague({
+            id: 'col-dasha',
+            name: 'Даша',
+            handle: 'dasha',
+            role: 'system_secretary',
+            participant_id: 'p-dasha',
+          }),
+          makeColleague({
+            id: 'col-alice',
+            name: 'Alice',
+            handle: 'alice-2',
+            portrait_path: '/portraits/alice.webp',
+            participant_id: 'p-alice',
+          }),
+        ]),
+        listParticipants: vi.fn().mockResolvedValue([
+          testParticipant,
+          dashaParticipant,
+          aliceParticipant,
+        ]),
+      }),
+    );
+
+    const cards = await screen.findByTestId('team-cards');
+
+    // Даша-участник получает постоянный портрет Даши, а не библиотечный.
+    const dashaAvatars = within(cards).getAllByRole('img', { name: 'Даша' });
+    expect(dashaAvatars.length).toBe(2);
+    dashaAvatars.forEach((avatar) => {
+      expect(avatar.querySelector('img')).toHaveAttribute('src', DASHA_PORTRAIT);
+    });
+
+    // Портрет участника совпадает с портретом его коллеги (portrait_path).
+    const aliceAvatars = within(cards).getAllByRole('img', { name: 'Alice' });
+    expect(aliceAvatars.length).toBe(2);
+    aliceAvatars.forEach((avatar) => {
+      expect(avatar.querySelector('img')).toHaveAttribute(
+        'src',
+        '/portraits/alice.webp',
+      );
+    });
+
+    // Человек остаётся монограммой, даже если рядом есть коллеги.
+    const ownerAvatar = within(cards).getByRole('img', { name: 'Owner' });
+    expect(ownerAvatar.querySelector('img')).toBeNull();
+  });
+
   it('renders AI colleague and human cards with project roles', async () => {
     renderTeam(teamClient());
 

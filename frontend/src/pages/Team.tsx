@@ -42,6 +42,12 @@ import {
   SearchInput,
   Tabs,
 } from '../shared/ui';
+import {
+  buildColleagueIndex,
+  portraitForColleague,
+  portraitForParticipant,
+  type ColleaguePortraitContext,
+} from '../shared/ui/portraits';
 
 type TeamTab = 'all' | 'human' | 'ai' | 'archive';
 type TeamView = 'cards' | 'table';
@@ -54,6 +60,18 @@ interface ProjectAssignment {
 type TeamRow =
   | { kind: 'colleague'; colleague: Colleague }
   | { kind: 'person'; participant: Participant };
+
+// Портрет ИИ-коллеги по коллеге; у человека монограмма (undefined). Участник
+// получает портрет своего коллеги (инвариант «один коллега — один портрет»),
+// без контекста — детерминированный резерв из библиотеки.
+function portraitOf(
+  row: TeamRow,
+  colleagues?: ColleaguePortraitContext,
+): string | undefined {
+  return row.kind === 'colleague'
+    ? portraitForColleague(row.colleague)
+    : portraitForParticipant(row.participant, colleagues);
+}
 
 // Обычная роль коллеги: профессия, не правовая роль. Системный секретарь
 // (Даша) создаётся отдельным разрешённым сценарием и в обычной форме
@@ -287,6 +305,13 @@ export function Team() {
     return result;
   }, [colleagues, participants]);
 
+  // Индекс «participant_id → коллега» строится один раз: строка списка
+  // не пересобирает Map на каждый рендер (инвариант портретов UX-01.1).
+  const colleagueIndex = useMemo(
+    () => buildColleagueIndex(colleagues ?? []),
+    [colleagues],
+  );
+
   const visibleRows = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return rows.filter((row) => {
@@ -468,7 +493,11 @@ export function Team() {
       header: t('tg.colName'),
       render: (row: TeamRow) => (
         <span className="row">
-          <Avatar name={nameOf(row)} size={30} />
+          <Avatar
+            name={nameOf(row)}
+            size={30}
+            portrait={portraitOf(row, colleagueIndex)}
+          />
           {nameOf(row)}
         </span>
       ),
@@ -638,7 +667,10 @@ export function Team() {
                   : {})}
               >
                 <div className="project-card-head">
-                  <Avatar name={nameOf(row)} />
+                  <Avatar
+                    name={nameOf(row)}
+                    portrait={portraitOf(row, colleagueIndex)}
+                  />
                   <h3>
                     {nameOf(row)}
                     {row.kind === 'colleague' ? (
