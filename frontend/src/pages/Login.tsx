@@ -4,6 +4,7 @@ import { ApiError } from '../api/client';
 import { describeApiError } from '../api/errors';
 import { useAuth } from '../auth/AuthProvider';
 import { useI18n } from '../i18n';
+import { BrandLogo } from '../shared/ui';
 
 export function Login() {
   const { t } = useI18n();
@@ -75,6 +76,9 @@ export function Login() {
 
   return (
     <div className="auth-card">
+      <div className="auth-brand">
+        <BrandLogo variant="tagline" />
+      </div>
       <h2>{challengeId ? t('auth.totp.title') : t('auth.login.title')}</h2>
       {challengeId ? (
         <p className="muted">{backupMode ? t('auth.totp.backupHint') : t('auth.totp.hint')}</p>

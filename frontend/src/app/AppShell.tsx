@@ -18,6 +18,7 @@ import {
 import { useTheme } from '../theme/ThemeProvider';
 import {
   Avatar,
+  BrandLogo,
   IconButton,
   cx,
   IconLanguage,
@@ -208,10 +209,8 @@ function Sidebar(props: {
       className={cx('side', props.open && 'open')}
     >
       <div className="brand">
-        <span className="logo" aria-hidden="true">
-          A
-        </span>
-        {t('app.name')}
+        <BrandLogo variant="horizontal" className="brand-full" />
+        <BrandLogo variant="mark" className="brand-compact" />
       </div>
       <nav aria-label={t('nav.primary')}>
         {TOP_ITEMS.map((item) => (
@@ -361,6 +360,9 @@ function ShellFrame({ children }: { children: ReactNode }) {
               >
                 <IconMenu size={17} />
               </IconButton>
+              <span className="top-brand">
+                <BrandLogo variant="mark" />
+              </span>
               <div className="crumbs">
                 <span className="crumb">{rootLabel}</span>
                 <span className="sep" aria-hidden="true">
