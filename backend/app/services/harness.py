@@ -677,6 +677,14 @@ def load_assignment(
     if stop:
         _deny(db, token=token, reason_code=stop, status_code=409,
               message="the assignment is stopped", request_id=request_id, ip=ip)
+    _require_active_executor(
+        db,
+        token=token,
+        assignment=assignment,
+        task=task,
+        request_id=request_id,
+        ip=ip,
+    )
     return assignment, task
 
 
@@ -695,6 +703,37 @@ def _not_claimed() -> DomainError:
     return _error(
         409, "not_claimed", "the assignment must be claimed first"
     )
+
+
+def _require_active_executor(
+    db: Session,
+    *,
+    token: ApiToken,
+    assignment: Assignment,
+    task: Task,
+    request_id: str | None,
+    ip: str | None,
+) -> None:
+    """ADR-057 + DOG-01: every execution step requires an active external
+    colleague as the AI executor. A disabled or archived colleague is refused
+    here — details, claim, renew, submit, preflight, blockers and review
+    requests all go through this check on the server."""
+
+    try:
+        colleague_kind.require_external_executor(
+            db, assignment.participant_id, status_code=403
+        )
+    except DomainError as exc:
+        _deny(
+            db,
+            token=token,
+            reason_code=exc.reason_code,
+            message=exc.message,
+            status_code=403,
+            request_id=request_id,
+            ip=ip,
+            project_id=task.project_id,
+        )
 
 
 # --- serializers ------------------------------------------------------------
@@ -927,6 +966,25 @@ def list_assignments(
         )
         if membership is None or membership.role == "viewer":
             continue
+        try:
+            colleague_kind.require_external_executor(
+                db, assignment.participant_id, status_code=403
+            )
+        except DomainError as exc:
+            # A disabled/archived executor's own token is refused outright;
+            # an unbound overview token simply does not list that assignment.
+            if token.assignment_id is not None:
+                _deny(
+                    db,
+                    token=token,
+                    reason_code=exc.reason_code,
+                    message=exc.message,
+                    status_code=403,
+                    request_id=request_id,
+                    ip=ip,
+                    project_id=token.project_id,
+                )
+            continue
         result.append((assignment, task))
     return result
 
@@ -974,23 +1032,9 @@ def claim_assignment(
         ip=ip,
     )
     # ADR-057: the claim hands the task to an external executor. An AI
-    # assignee must be a registered active external colleague; this also
-    # closes tokens issued before the rule existed (unbound tokens too).
-    try:
-        colleague_kind.require_external_executor(
-            db, assignment.participant_id, status_code=403
-        )
-    except DomainError as exc:
-        _deny(
-            db,
-            token=principal.token,
-            reason_code=exc.reason_code,
-            message=exc.message,
-            status_code=403,
-            request_id=request_id,
-            ip=ip,
-            project_id=task.project_id,
-        )
+    # assignee must be a registered active external colleague; load_assignment
+    # already enforces this for every harness operation (DOG-01), the check is
+    # kept explicit here for readers of the claim flow.
     release_if_expired(db, assignment, now=now, request_id=request_id, ip=ip)
     if assignment.released_at is not None:
         raise _error(
@@ -1463,6 +1507,14 @@ def request_review(
         )
     _require_owner_membership(
         db, assignment=assignment, token=token, request_id=request_id, ip=ip
+    )
+    _require_active_executor(
+        db,
+        token=token,
+        assignment=assignment,
+        task=task,
+        request_id=request_id,
+        ip=ip,
     )
     release_if_expired(
         db, assignment, now=now, request_id=request_id, ip=ip

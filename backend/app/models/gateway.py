@@ -32,7 +32,9 @@ from app.models.base import Base
 
 PROVIDER_KINDS = ('openai_compatible', 'openai_responses', 'anthropic_messages', 'chatgpt_plan')
 COLLEAGUE_ROLES = ("system_secretary", "developer", "reviewer")
-COLLEAGUE_STATUSES = ("active", "disabled")
+# DOG-01: three lifecycle states. ``disabled`` is a reversible pause,
+# ``archived`` is a team exit that keeps identity and history.
+COLLEAGUE_STATUSES = ("active", "disabled", "archived")
 # ADR-057: ``internal`` is managed by the AppTrek runtime (model provider
 # binding required); ``external`` works through an external harness and never
 # receives an AppTrek model call. The kind organizes the work, it grants no
@@ -184,7 +186,8 @@ class Colleague(Base):
             name="ck_colleague_role",
         ),
         CheckConstraint(
-            "status IN ('active', 'disabled')", name="ck_colleague_status"
+            "status IN ('active', 'disabled', 'archived')",
+            name="ck_colleague_status",
         ),
         CheckConstraint(
             "kind IN ('internal', 'external')", name="ck_colleague_kind"
@@ -228,6 +231,11 @@ class Colleague(Base):
     kind: Mapped[str] = mapped_column(
         String(16), nullable=False, server_default=text("'internal'")
     )
+    # Informational fields for an external colleague (DOG-01): the declared
+    # external model and harness. Not an AppTrek provider binding, no rights,
+    # and never treated as a confirmed model of execution.
+    external_model: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    external_harness: Mapped[str | None] = mapped_column(String(200), nullable=True)
     # The AI participant identity used to author colleague messages. Created
     # lazily so stage-1 colleagues without a participant keep working.
     participant_id: Mapped[uuid.UUID | None] = mapped_column(

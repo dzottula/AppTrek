@@ -182,6 +182,11 @@ def archive_participant(
         deny("transfer_secretary_first", 409)
     if participant.archived_at is None:
         participant.archived_at = now
+    # DOG-01: a colleague linked to an archived participant is archived too;
+    # the two entities never contradict each other.
+    from app.services import colleague_lifecycle
+
+    colleague_lifecycle.on_participant_archived(db, participant.id)
 
     db.execute(
         update(AuthSession)

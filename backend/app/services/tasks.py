@@ -45,6 +45,7 @@ from app.policy.engine import (
     latest_policy,
     task_subject_snapshot,
 )
+from app.services import colleague_lifecycle
 from app.services.audit import record_audit
 from app.services.membership import active_membership
 from app.services.outbox import record_event
@@ -1334,6 +1335,10 @@ def run_command(
                 reason_code="invalid_assignee",
                 message="assignee must be an active member of the project",
             )
+        # DOG-01: a disabled or archived colleague never receives a new
+        # assignment (previously `start` created one the harness could not
+        # claim).
+        colleague_lifecycle.require_assignable(db, assignee_participant_id)
         _release_active_assignments(db, task_id=task.id, now=now)
         db.add(
             Assignment(

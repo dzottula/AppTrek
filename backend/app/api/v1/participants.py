@@ -60,8 +60,21 @@ def list_participants(
 ) -> dict:
     enforce_scope(principal, "participants:read")
     _require_instance_admin(db, principal)
-    rows = db.execute(select(Participant).order_by(Participant.created_at)).scalars()
-    return {"participants": [participant_dict(p) for p in rows]}
+    rows = list(db.execute(select(Participant).order_by(Participant.created_at)).scalars())
+    from app.models.gateway import Colleague
+
+    links = dict(
+        db.execute(
+            select(Colleague.participant_id, Colleague.id).where(
+                Colleague.participant_id.is_not(None)
+            )
+        ).all()
+    )
+    return {
+        "participants": [
+            participant_dict(p, colleague_id=links.get(p.id)) for p in rows
+        ]
+    }
 
 
 @router.post("/participants", status_code=201)
@@ -136,6 +149,11 @@ def patch_participant(
         )
     elif body.archived is False:
         participant.archived_at = None
+        # DOG-01: restoring a participant restores its linked colleague as
+        # active as well; old assignments and revoked tokens stay gone.
+        from app.services import colleague_lifecycle
+
+        colleague_lifecycle.on_participant_restored(db, participant.id)
     _audit(
         db,
         request,
