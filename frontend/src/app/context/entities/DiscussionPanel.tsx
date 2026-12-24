@@ -309,6 +309,8 @@ export function DiscussionPanel({ discussionId }: { discussionId: string }) {
     try {
       await client.decideProposal(decision.proposal.id, {
         decision: decision.choice,
+        ...(decision.proposal.document_change && decision.choice==='accept' ?
+          {document_digest:decision.proposal.document_change.digest}:{}),
         rationale: text,
       });
       setDecision(null);
@@ -625,7 +627,11 @@ export function DiscussionPanel({ discussionId }: { discussionId: string }) {
           <form className="form" onSubmit={onDecide}>
             <p className="muted">
               <strong>{decision.proposal.title}</strong>
+              {decision.choice==='accept' && decision.proposal.document_change && <span>
+                {lang==='ru'?' · Записать документ ':' · Write document '}{decision.proposal.document_change.key}
+              </span>}
             </p>
+            {decision.proposal.document_change && <pre className="spec-body">{decision.proposal.body}</pre>}
             <p className="hint">{t('discussions.decisionDialogHint')}</p>
             <ErrorBanner message={proposalError} />
             <FormField

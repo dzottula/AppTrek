@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useLocation } from 'react-router-dom';
 import { describeApiError } from '../api/errors';
 import type { ModelBudget, Project } from '../api/types';
 import { useApiClient } from '../auth/AuthProvider';
@@ -55,7 +55,10 @@ export function ProjectSettings() {
   const client = useApiClient();
   const { reload: reloadProjects } = useProjects();
 
-  const [group, setGroup] = useState<GroupId>('general');
+  const {search} = useLocation();
+  const initialGroup = new URLSearchParams(search).get('section') === 'integrations' ? 'integrations' : 'general';
+  const [group, setGroup] = useState<GroupId>(initialGroup);
+  useEffect(()=>setGroup(initialGroup),[initialGroup,id]);
   const [project, setProject] = useState<Project | null>(null);
   const [projectError, setProjectError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);

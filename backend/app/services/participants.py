@@ -4,7 +4,7 @@ import re
 import uuid
 from datetime import datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import select, update, text
 from sqlalchemy.orm import Session
 
 from app.core.errors import DomainError
@@ -93,6 +93,8 @@ def create_human(
     password_hash: str,
     now: datetime,
 ) -> tuple[Participant, HumanAccount]:
+    if db.scalar(text("select 1 from reserved_mention where handle=:h"), {"h": handle}):
+        raise DomainError(status_code=409, reason_code="handle_reserved", message="handle reserved")
     participant = Participant(
         id=uuid.uuid4(),
         kind="human",
@@ -171,6 +173,13 @@ def archive_participant(
             ],
         )
 
+    from app.services.project_lead import protect, deny
+    from app.models.gateway import Colleague
+    db.refresh(participant, with_for_update=True)
+    protect(db, participant.id)
+    if db.scalar(select(Colleague.id).where(Colleague.participant_id == participant.id,
+                                            Colleague.role == "system_secretary").with_for_update()):
+        deny("transfer_secretary_first", 409)
     if participant.archived_at is None:
         participant.archived_at = now
 

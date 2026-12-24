@@ -196,6 +196,7 @@ def create_project(
         name=name,
         description=description,
         owner_participant_id=actor.id,
+        lead_id=actor.id, lead_version=1,
         status="active",
         version=1,
         created_at=now,

@@ -30,7 +30,8 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.core.errors import DomainError
-from app.services import plan_chat
+from app.services import chat_oauth, plan_chat
+from app.services.auth import utcnow
 from app.services.diagnostics import observe
 from app.models.gateway import (
     Colleague,
@@ -377,7 +378,7 @@ class SlidingWindowLimiter:
 
 def _thinking_tokens(prompt_text: str, settings: Settings) -> int:
     divisor = max(1, settings.gateway_prompt_chars_per_token)
-    return max(1, len(prompt_text) // divisor)
+    return max(1, (len(prompt_text) + divisor - 1) // divisor)
 
 
 def cost_is_known(config: ModelConfig) -> bool:
@@ -644,9 +645,26 @@ def next_revision_number(db: Session, colleague_id: uuid.UUID) -> int:
 
 # --- Test connection -------------------------------------------------------
 
+_ERROR_LABELS = (
+    "Unknown Model",
+    "Invalid API key",
+    "Model not found",
+    "Rate limit exceeded",
+    "Insufficient quota",
+    "Insufficient balance",
+    "Permission denied",
+)
+_ERROR_SLUGS = {label.lower().replace(" ", "_"): label for label in _ERROR_LABELS}
+_ERROR_CODES = {"1211": "Unknown Model", "1113": "Insufficient balance"}
+
 
 def _extract_error_detail(response: httpx.Response) -> str | None:
-    """Return local labels only. Provider bodies may echo authorization or prompts."""
+    """Return local labels only. Provider bodies may echo authorization or prompts.
+
+    A label comes from a white-listed phrase in ``message``, from a ``code``/
+    ``type`` spelled like one (``insufficient_quota``) or from a Z.AI numeric
+    code (``1211``, ``1113``). Nothing else of the body is ever returned.
+    """
     try:
         body = response.json()
     except ValueError:
@@ -656,16 +674,82 @@ def _extract_error_detail(response: httpx.Response) -> str | None:
     error = body.get("error", body)
     if not isinstance(error, dict):
         return None
+    for field in ("code", "type"):
+        value = error.get(field)
+        if isinstance(value, int) and not isinstance(value, bool):
+            value = str(value)
+        if isinstance(value, str):
+            label = _ERROR_CODES.get(value) or _ERROR_SLUGS.get(
+                value.strip().lower().replace("-", "_")
+            )
+            if label:
+                return label
     message = error.get("message")
-    code = str(error.get("code", ""))
-    if code == "1211":
-        return "Unknown Model (code 1211)"
     if isinstance(message, str):
-        for phrase in ("Unknown Model", "Invalid API key", "Model not found",
-                       "Rate limit exceeded", "Insufficient quota", "Permission denied"):
-            if phrase.lower() in message.lower():
+        lowered = message.lower()
+        for phrase in _ERROR_LABELS:
+            if phrase.lower() in lowered:
                 return phrase
     return None
+
+
+def _catalog_items(body) -> list | None:
+    """Entries of a ``/models`` answer: ``data`` (OpenAI-compatible) or ``models`` (codex)."""
+    if not isinstance(body, dict):
+        return None
+    for key in ("data", "models"):
+        if isinstance(body.get(key), list):
+            return body[key]
+    return None
+
+
+def _catalog_id(entry) -> str | None:
+    """The provider's exact model identifier: ``id`` (OpenAI-compatible) or ``slug`` (codex)."""
+    if not isinstance(entry, dict):
+        return None
+    for key in ("id", "slug"):
+        value = entry.get(key)
+        if isinstance(value, str) and 0 < len(value.strip()) <= 255:
+            return value.strip()
+    return None
+
+
+_CONTEXT_KEYS = ("context_length", "context_window", "max_context_window")
+
+
+def _declared_context(entry) -> int | None:
+    """The largest context size a catalog entry reports, or ``None`` if it reports none."""
+    if not isinstance(entry, dict):
+        return None
+    sizes = [entry[k] for k in _CONTEXT_KEYS if type(entry.get(k)) is int and 0 < entry[k] <= 2_000_000]
+    return max(sizes, default=None)
+
+
+def catalog_limits(entry):
+    limits = {}
+    for key, names in (("runtime_context", (*_CONTEXT_KEYS, "n_ctx")),
+                       ("reported_output", ("max_output_tokens", "max_completion_tokens"))):
+        values = [obj[k] for obj in (entry, entry.get("meta"), entry.get("default_generation_settings"))
+                  if isinstance(obj, dict) for k in names
+                  if type(obj.get(k)) is int and 0 < obj[k] <= 2_000_000]
+        if values:
+            limits[key] = min(values)
+    return limits
+
+
+def context_limit(config):
+    return min(v for v in (config.context_window, config.context_window_declared,
+                           getattr(config, "runtime_context", None)) if v)
+
+
+_CATALOG_STATUS_ERRORS = {
+    401: "auth_failed",
+    403: "access_denied",
+    404: "free_check_unavailable",
+    405: "free_check_unavailable",
+    501: "free_check_unavailable",
+    429: "rate_limited",
+}
 
 
 def transport_reason(exc):
@@ -693,133 +777,68 @@ def transport_reason(exc):
 def test_connection(
     db: Session,
     *,
-    discover_only: bool = False,
     settings: Settings,
     provider: ModelProvider,
-    model_id: str | None = None,
     transport: httpx.BaseTransport | None = None,
 ) -> dict:
+    """Check the connection and the authorization without generating anything.
+
+    Exactly one ``GET {base_url}/models`` with the provider's usual headers: no
+    model is picked and no chat request is sent (§6.4), so the check spends no
+    tokens. A provider without the catalog endpoint answers
+    ``free_check_unavailable``: a valid answer that says this free check is not
+    supported there, not a failed connection. Nothing from the provider body
+    leaves this function except a label from the white list. ``db`` is kept
+    for the callers' signature; the check reads nothing from it.
+    """
     if provider.kind == plan_chat.KIND:
         plan_chat.deny("chatgpt_access", 403)
     target = resolve_egress(provider.base_url, settings)
-    base_url = target.base_url
-    proxy_url = parse_egress_proxy(settings.gateway_egress_proxy)
-    if model_id is None and not discover_only:
-        config = db.execute(
-            select(ModelConfig)
-            .where(
-                ModelConfig.provider_id == provider.id,
-                ModelConfig.is_enabled.is_(True),
-            )
-            .order_by(ModelConfig.is_default.desc(), ModelConfig.created_at)
-            .limit(1)
-        ).scalar_one_or_none()
-        if config is not None:
-            model_id = config.model_id
-
     started = time.perf_counter()
+
+    def done(
+        ok: bool, code: str | None = None, detail: str | None = None,
+        discovered: int | None = None,
+    ) -> dict:
+        return {
+            "ok": ok,
+            "method": "models_list",
+            "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+            "error_code": code,
+            "error_detail": detail,
+            "models_discovered": discovered,
+            "checked_at": utcnow().isoformat(),
+        }
+
     try:
         headers = _request_headers(provider, settings)
-        models_discovered = None
-        if discover_only or not model_id:
-            ids = []
-            try:
-                with _http_client(target, timeout=provider.timeout_seconds, transport=transport,
-                                  proxy_url=proxy_url) as client:
-                    catalog = client.get(f"{base_url}/models", headers=headers)
-                if discover_only and not catalog.is_success:
-                    return dict(ok=False, models=[], models_discovered=None,
-                                latency_ms=round((time.perf_counter()-started)*1000, 2),
-                                error_code=f"http_{catalog.status_code}",
-                                error_detail=_extract_error_detail(catalog))
-                if catalog.is_success:
-                    entries = catalog.json()["data"]
-                    if isinstance(entries, list):
-                        ids = list(dict.fromkeys(item["id"].strip() for item in entries
-                            if isinstance(item, dict) and isinstance(item.get("id"), str)
-                            and 0 < len(item["id"].strip()) <= 255))
-                        models_discovered = len(ids)
-            except httpx.HTTPError:
-                if discover_only:
-                    raise
-            except (ValueError, KeyError, TypeError):
-                pass
-            if discover_only or not ids:
-                return dict(ok=bool(ids), models=ids, models_discovered=models_discovered,
-                            latency_ms=round((time.perf_counter()-started)*1000, 2),
-                            error_code=None if ids else "model_id_required")
-            model_id = ids[0]
-
-        payload = {
-            "model": model_id,
-            "messages": [{"role": "user", "content": "ping"}],
-            "max_tokens": 128,
-        }
         with _http_client(
             target,
             timeout=provider.timeout_seconds,
             transport=transport,
-            proxy_url=proxy_url,
+            proxy_url=parse_egress_proxy(settings.gateway_egress_proxy),
         ) as client:
-            path, wire = model_protocol.encode(provider.kind, payload)
-            response = client.post(base_url + path, json=wire, headers=headers)
-        latency_ms = round((time.perf_counter() - started) * 1000, 2)
-        if response.status_code >= 400:
-            return {
-                "ok": False,
-                "latency_ms": latency_ms,
-                "error_code": f"http_{response.status_code}",
-                "error_detail": _extract_error_detail(response),
-            }
-        decoded = model_protocol.decode(provider.kind, response)
-        content = decoded and decoded["choices"][0]["message"].get("content")
-        if not isinstance(content, str) or not content.strip():
-            return {
-                "ok": False,
-                "latency_ms": latency_ms,
-                "error_code": "invalid_response",
-                "error_detail": _extract_error_detail(response),
-            }
-        if models_discovered is None:
-            # Try to discover available models from /models endpoint
+            catalog = client.get(f"{target.base_url}/models", headers=headers)
+        if catalog.status_code < 300:
             try:
-                with _http_client(
-                    target,
-                    timeout=provider.timeout_seconds,
-                    transport=transport,
-                    proxy_url=proxy_url,
-                ) as models_client:
-                    models_response = models_client.get(f"{base_url}/models", headers=headers)
-                    if models_response.status_code < 400:
-                        models_data = models_response.json()
-                        models_discovered = len(models_data.get("data", []))
-                    else:
-                        models_discovered = None
-            except Exception:
-                models_discovered = None
-        return {
-            "ok": True,
-            "latency_ms": latency_ms,
-            "error_code": None,
-            "error_detail": None,
-            "models_discovered": models_discovered,
-        }
+                items = _catalog_items(catalog.json())
+            except ValueError:
+                items = None
+            if items is None:
+                return done(False, "invalid_response", _extract_error_detail(catalog))
+            ids = list(dict.fromkeys(model for model in map(_catalog_id, items) if model))
+            return done(True, discovered=len(ids))
+        return done(
+            False,
+            _CATALOG_STATUS_ERRORS.get(catalog.status_code, f"http_{catalog.status_code}"),
+            _extract_error_detail(catalog),
+        )
     except httpx.TimeoutException as exc:
-        latency_ms = round((time.perf_counter() - started) * 1000, 2)
-        return {
-            "ok": False,
-            "latency_ms": latency_ms,
-            "error_code": transport_reason(exc) if isinstance(exc, (httpx.ConnectTimeout, httpx.ReadTimeout)) else "timeout",
-            "error_detail": None,
-        }
+        return done(
+            False, "connect_timeout" if isinstance(exc, httpx.ConnectTimeout) else "timeout"
+        )
     except (httpx.HTTPError, SecretCipherError) as exc:
-        latency_ms = round((time.perf_counter() - started) * 1000, 2)
-        return {
-            "ok": False,
-            "latency_ms": latency_ms,
-            "error_code": transport_reason(exc),
-            "error_detail": None,
-        }
+        return done(False, transport_reason(exc))
 
 
 def refresh_provider_models(
@@ -833,10 +852,15 @@ def refresh_provider_models(
 
     Newly discovered ids become ``model_config`` rows that are always disabled
     (``is_enabled=False``): the owner reviews and enables them explicitly.
-    Existing rows are never modified or deleted — even when their id is no
-    longer reported by the provider — so configuration, prices and enablement
-    survive a refresh. Nothing is committed here; the endpoint commits the
-    catalog and the audit record in one transaction.
+    Existing rows are never deleted and keep their enablement, prices and
+    chosen context — even when their id is no longer reported by the provider.
+    Manual settings survive refresh. A new model uses the smallest reported
+    runtime window or the default when no limit was supplied. Both
+    catalog shapes are read:
+    ``data`` with ``id`` (OpenAI-compatible) and ``models`` with ``slug``
+    (codex catalog, where entries not marked ``list`` are skipped). Nothing is
+    committed here; the endpoint commits the catalog and the audit record in
+    one transaction.
     """
 
     if provider.kind == plan_chat.KIND:
@@ -868,8 +892,8 @@ def refresh_provider_models(
             body = response.json()
         except ValueError:
             body = None
-        entries = body.get("data") if isinstance(body, dict) else None
-        if not isinstance(entries, list):
+        entries = _catalog_items(body)
+        if entries is None:
             return {
                 "ok": False,
                 "latency_ms": latency_ms,
@@ -878,51 +902,64 @@ def refresh_provider_models(
                 "models_discovered": None,
                 "created": 0,
             }
-        # Only dict entries with a non-empty string id count; duplicates keep
-        # the first occurrence and the response order. An empty list is a
-        # valid, successful result.
-        discovered: list[tuple[str, str]] = []
+        # Only dict entries with a valid id/slug count; duplicates keep the
+        # first occurrence and the response order. An empty list is a valid,
+        # successful result.
+        discovered: list[tuple[str, str, int | None, dict]] = []
         seen: set[str] = set()
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
-            candidate = entry.get("id")
-            if not isinstance(candidate, str):
+            if "visibility" in entry and entry["visibility"] != "list":
                 continue
-            model_id = candidate.strip()
+            model_id = _catalog_id(entry)
             if not model_id or model_id in seen:
                 continue
             seen.add(model_id)
-            name = entry.get("name")
-            display_name = (
-                name if isinstance(name, str) and name.strip() else model_id
-            )
-            discovered.append((model_id, display_name))
+            name = entry.get("name") or entry.get("display_name")
+            display_name = name.strip() if isinstance(name, str) and name.strip() else model_id
+            discovered.append((model_id, display_name[:200], _declared_context(entry), catalog_limits(entry)))
 
-        existing = db.execute(
-            select(ModelConfig).where(ModelConfig.provider_id == provider.id)
-        ).scalars()
-        known = {config.model_id for config in existing}
-        created = 0
-        for model_id, display_name in discovered:
-            if model_id in known:
-                continue
-            db.add(
-                ModelConfig(
-                    id=uuid.uuid4(),
-                    provider_id=provider.id,
-                    model_id=model_id,
-                    display_name=display_name,
-                    capabilities={},
-                    context_window=8192,
-                    is_default=False,
-                    is_enabled=False,
-                    cost_input_per_1k=None,
-                    cost_output_per_1k=None,
-                    currency="USD",
-                )
+        existing = {
+            config.model_id: config
+            for config in db.scalars(
+                select(ModelConfig).where(ModelConfig.provider_id == provider.id)
             )
-            created += 1
+        }
+        complete = (not body.get("has_more") and not body.get("next") and not body.get("next_page")
+                    and not body.get("next_cursor") and body.get("total", len(entries)) == len(entries)
+                    and all(_catalog_id(entry) for entry in entries))
+        for key, row in existing.items():
+            if complete or key in seen:
+                row.catalog_present = key in seen
+        created = 0
+        for model_id, display_name, declared, limits in discovered:
+            config = existing.get(model_id)
+            if config is None:
+                db.add(
+                    ModelConfig(
+                        id=uuid.uuid4(),
+                        provider_id=provider.id,
+                        model_id=model_id,
+                        display_name=display_name,
+                        capabilities={},
+                        context_window=limits.get("runtime_context") or declared or DEFAULT_CONTEXT_WINDOW,
+                        **limits,
+                        catalog_present=True,
+                        context_window_declared=declared,
+                        is_default=False,
+                        is_enabled=False,
+                        cost_input_per_1k=None,
+                        cost_output_per_1k=None,
+                        currency="USD",
+                    )
+                )
+                created += 1
+            elif not config.manual_context and declared is not None and config.context_window_declared != declared:
+                config.context_window_declared = declared
+            if config:
+                for key, value in limits.items():
+                    setattr(config, key, value)
         return {
             "ok": True,
             "latency_ms": latency_ms,
@@ -955,6 +992,345 @@ def refresh_provider_models(
             "models_discovered": None,
             "created": 0,
         }
+
+
+def refresh_plan_models(
+    db: Session,
+    *,
+    settings: Settings,
+    provider: ModelProvider,
+    plan,
+    save: bool = True,
+) -> dict:
+    """Refresh a plan provider's catalog from the owner's ChatGPT account.
+
+    The catalog comes from the codex models endpoint through
+    ``plan_chat.discover``; the plan's own account binding supplies the access
+    token. Newly discovered models are added disabled and unpriced, existing
+    rows keep their enablement, choice and prices. ``context_window_declared``
+    is taken from the catalog metadata when the catalog reports it.
+    """
+
+    started = time.perf_counter()
+    try:
+        saved = chat_oauth.unseal(settings, plan.credentials) if plan.credentials else {}
+    except DomainError:
+        saved = {}
+    if not plan.consent_at or not saved.get("access_token"):
+        return {
+            "ok": False,
+            "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+            "error_code": "chatgpt_not_connected",
+            "error_detail": None,
+            "models_discovered": None,
+            "created": 0,
+        }
+    try:
+        # Caller holds the account row lock. Renew only on an explicit catalog request.
+        if "expires" in saved and (saved.get("expires") or 0) < time.time() + 60:
+            if not saved.get("refresh_token"):
+                chat_oauth.deny("chatgpt_not_connected")
+            with plan_chat.auth_client(settings) as client:
+                saved = chat_oauth.refresh(client, saved)
+            plan.credentials = chat_oauth.seal(settings, saved)
+        catalog, meta = plan_chat.discover(settings, saved["access_token"], with_meta=True)
+    except DomainError as exc:
+        if exc.reason_code == "chatgpt_revoked":
+            plan.consent_at = None
+            plan.credentials = None
+        return {
+            "ok": False,
+            "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+            "error_code": exc.reason_code,
+            "error_detail": None,
+            "models_discovered": None,
+            "created": 0,
+        }
+    except httpx.TimeoutException as exc:
+        return {
+            "ok": False,
+            "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+            "error_code": transport_reason(exc) if isinstance(exc, (httpx.ConnectTimeout, httpx.ReadTimeout)) else "timeout",
+            "error_detail": None,
+            "models_discovered": None,
+            "created": 0,
+        }
+    except httpx.HTTPError as exc:
+        return {
+            "ok": False,
+            "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+            "error_code": transport_reason(exc),
+            "error_detail": None,
+            "models_discovered": None,
+            "created": 0,
+        }
+
+    if not save:
+        return {"ok": True, "models_discovered": len(catalog), "created": 0,
+                "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+                "error_code": None, "error_detail": None}
+    existing = {
+        config.model_id: config
+        for config in db.scalars(
+            select(ModelConfig).where(ModelConfig.provider_id == provider.id)
+        )
+    }
+    created = 0
+    for key, row in existing.items():
+        if getattr(meta, "complete", False) or key in meta:
+            row.catalog_present = key in meta
+    for slug, entry in meta.items():
+        limits = getattr(meta, "limits", {}).get(slug, {})
+        declared = entry.get("context_window_declared")
+        config = existing.get(slug)
+        if config is None:
+            db.add(
+                ModelConfig(
+                    id=uuid.uuid4(),
+                    provider_id=provider.id,
+                    model_id=slug,
+                    display_name=entry.get("display_name") or slug,
+                    capabilities=getattr(meta, "features", {}).get(slug, {}),
+                    catalog_present=True,
+                    context_window=limits.get("runtime_context") or declared or DEFAULT_CONTEXT_WINDOW,
+                    **limits,
+                    context_window_declared=declared,
+                    is_default=False,
+                    is_enabled=False,
+                    cost_input_per_1k=None,
+                    cost_output_per_1k=None,
+                    currency="USD",
+                )
+            )
+            created += 1
+        elif not config.manual_context and declared is not None and config.context_window_declared != declared:
+            config.context_window_declared = declared
+        if config:
+            for key, value in limits.items():
+                setattr(config, key, value)
+    return {
+        "ok": True,
+        "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+        "error_code": None,
+        "error_detail": None,
+        "models_discovered": len(catalog),
+        "created": created,
+    }
+
+
+# --- Limits ----------------------------------------------------------------
+
+DEFAULT_CONTEXT_WINDOW = 8192
+
+
+def effective_max_output(
+    config: ModelConfig,
+    provider: ModelProvider,
+    settings: Settings,
+    max_tokens: int | None = None,
+) -> int:
+    """The answer ceiling of one request: the smallest stated cap, never below 1.
+
+    The caps are the provider ceiling, the model's own limit (``NULL`` = none),
+    the caller's limit (a colleague revision, when given) and the effective
+    context: an answer never gets more room than the model's context allows.
+    """
+    context = context_limit(config)
+    caps = [v for v in (provider.max_output_tokens, config.max_output_tokens, getattr(config, "reported_output", None), max_tokens) if v]
+    # Without a known output allowance leave room for the input.
+    return max(1, min(context, min(caps) if caps else min(8192, context // 4)))
+
+
+def limits_dict(
+    config: ModelConfig,
+    provider: ModelProvider,
+    revision: ColleagueRevision | None,
+    settings: Settings,
+) -> dict:
+    """The context and answer limits of a request as plain numbers (§8).
+
+    ``declared`` is the maximum the provider or the owner stated and stays
+    ``None`` when nobody did (it is never replaced by a default); ``chosen`` is
+    the configured window. The reported model maximum caps the window and
+    ``limited_by`` names which of the two binds; the reserve is kept for the
+    answer. ``max_output`` lists every ceiling with the one that applies. No
+    prompt or answer text takes part.
+    """
+    chosen = config.context_window
+    context = context_limit(config)
+    colleague = revision.max_tokens if revision is not None else None
+    output = effective_max_output(config, provider, settings, colleague)
+    reserve = max(settings.colleague_context_reserve_tokens, output)
+    return {
+        "declared": config.context_window_declared,
+        "chosen": chosen,
+        "system_limit": None,
+        "reserve_floor": settings.colleague_context_reserve_tokens,
+        "reserve": reserve,
+        "effective_context": context,
+        "effective_prompt": max(0, context - reserve),
+        "limited_by": "model" if chosen == context else "declared",
+        "max_output": {
+            "model": config.max_output_tokens,
+            "provider": provider.max_output_tokens,
+            "colleague": colleague,
+            "effective": output,
+        },
+    }
+
+
+# --- Model check (§7, №10) -------------------------------------------------
+
+CHECK_MAX_TOKENS = 128
+CHECK_PLAN_MAX_CHARS = 256
+CHECK_MESSAGES = [{"role": "user", "content": "ping"}]
+CHECK_PLAN_MESSAGES = [
+    {"role": "system", "content": "Reply with OK only."},
+    {"role": "user", "content": "Reply OK"},
+]
+_LIMIT_REASONS = frozenset({"length", "max_tokens", "max_output_tokens"})
+_QUOTA_LABELS = frozenset({"Insufficient quota", "Insufficient balance"})
+_PLAN_CHECK_CODES = {
+    "chatgpt_auth": "access_denied",
+    "chatgpt_quota": "quota_exceeded",
+    "chatgpt_rate_limited": "rate_limited",
+    "chatgpt_malformed": "incompatible_format",
+    "chatgpt_incomplete": "chatgpt_incomplete",
+    "chatgpt_limit": "output_limit",
+    "chatgpt_refused": "empty_response",
+    "chatgpt_tool_call": "empty_response",
+}
+
+
+def _answer_error(kind: str, response: httpx.Response) -> str | None:
+    """Why a chat-ping answer carries no text, or ``None`` when it does.
+
+    An answer cut by the output limit (``finish_reason`` ``length``/
+    ``max_tokens``) is told apart from an empty answer with a normal stop and
+    from a body that is not an answer of the provider's protocol at all.
+    """
+    try:
+        body = response.json()
+    except ValueError:
+        return "incompatible_format"
+    answer = model_protocol.read_answer(kind, body) if isinstance(body, dict) else None
+    if answer is None:
+        return "incompatible_format"
+    text, finish = answer
+    if text.strip():
+        return None
+    return "limit_exhausted" if finish in _LIMIT_REASONS else "empty_response"
+
+
+def _check_plan(
+    db: Session,
+    settings: Settings,
+    provider: ModelProvider,
+    config: ModelConfig,
+    transport: httpx.BaseTransport | None,
+) -> tuple[str | None, str | None]:
+    """``(error_code, error_detail)`` of one short turn through the owner's plan binding.
+
+    A binding without consent or credentials is refused before any request is
+    made. The plan stream reports its own ``chatgpt_*`` reasons; they are
+    translated into the labels of the protocol check.
+    """
+    plan = db.get(plan_chat.ChatPlan, provider.id)
+    if plan is None or not plan.consent_at or not plan.credentials:
+        return "chatgpt_not_connected", None
+    metrics: dict = {}
+    try:
+        token = plan_chat.chat_session.lookup(settings, plan, "access")
+        with _http_client(
+            resolve_egress(provider.base_url, settings),
+            timeout=provider.timeout_seconds,
+            transport=transport,
+            proxy_url=plan_chat.proxy(settings),
+        ) as client:
+            plan_chat.request_text(
+                client, token, config.model_id, CHECK_PLAN_MESSAGES, CHECK_PLAN_MAX_CHARS,
+                metrics=metrics, session_id=plan_chat.plan_session_id(plan),
+                empty="empty_response",
+            )
+    except DomainError as exc:
+        code = _PLAN_CHECK_CODES.get(exc.reason_code, exc.reason_code)
+        status = metrics.get("http")
+        if code == "chatgpt_provider_error" and type(status) is int:
+            code = f"http_{status}"
+        return code, None
+    return None, None
+
+
+def check_model_config(
+    db: Session,
+    *,
+    settings: Settings,
+    config: ModelConfig,
+    transport: httpx.BaseTransport | None = None,
+) -> dict:
+    """Check one saved model configuration with a single short request.
+
+    Exactly one request goes out and it is never repeated: one short message
+    with an answer allowance of at most :data:`CHECK_MAX_TOKENS` tokens, lowered
+    to what the saved limits allow. The answer text is discarded: the result
+    says whether text came back and, if not, why (``error_code`` plus a label
+    from the white list). Nothing of the exchange — text, reasoning, keys,
+    headers — is logged or returned. A plan (account) model is asked through
+    its binding and needs no provider call at all when that binding has no
+    access (``chatgpt_not_connected``).
+    """
+    provider = db.get(ModelProvider, config.provider_id)
+    started = time.perf_counter()
+    result: dict = {
+        "ok": False,
+        "model_id": config.model_id,
+        "provider_id": str(config.provider_id),
+        "config_id": str(config.id),
+        "checked_at": utcnow().isoformat(),
+        "duration_ms": 0,
+        "error_code": None,
+        "error_detail": None,
+    }
+
+    def done(code: str | None, detail: str | None = None) -> dict:
+        result.update(
+            ok=code is None,
+            duration_ms=int(round((time.perf_counter() - started) * 1000)),
+            error_code=code,
+            error_detail=detail,
+        )
+        return result
+
+    try:
+        if provider.kind == plan_chat.KIND:
+            return done(*_check_plan(db, settings, provider, config, transport))
+        target = resolve_egress(provider.base_url, settings)
+        headers = _request_headers(provider, settings)
+        payload = {
+            "model": config.model_id,
+            "messages": CHECK_MESSAGES,
+            "max_tokens": min(CHECK_MAX_TOKENS, effective_max_output(config, provider, settings)),
+        }
+        with _http_client(
+            target,
+            timeout=provider.timeout_seconds,
+            transport=transport,
+            proxy_url=parse_egress_proxy(settings.gateway_egress_proxy),
+        ) as client:
+            path, wire = model_protocol.encode(provider.kind, payload)
+            response = client.post(target.base_url + path, json=wire, headers=headers)
+        if response.status_code in (401, 403):
+            return done("access_denied", _extract_error_detail(response))
+        if response.status_code >= 400:
+            detail = _extract_error_detail(response)
+            if response.status_code == 429:
+                return done("quota_exceeded" if detail in _QUOTA_LABELS else "rate_limited", detail)
+            return done(f"http_{response.status_code}", detail)
+        return done(_answer_error(provider.kind, response))
+    except httpx.TimeoutException as exc:
+        return done("connect_timeout" if isinstance(exc, httpx.ConnectTimeout) else "timeout")
+    except (httpx.HTTPError, SecretCipherError) as exc:
+        return done(transport_reason(exc))
 
 
 # --- Complete --------------------------------------------------------------
@@ -1042,7 +1418,7 @@ def complete(
     revision: ColleagueRevision | None = None
     pinned = snapshot is not None
     binding = db.scalar(select(plan_chat.ChatPlan).where(
-        plan_chat.ChatPlan.colleague_id == colleague_id)) if colleague_id else None
+        plan_chat.ChatPlan.colleague_id == colleague_id, plan_chat.ChatPlan.shared_consent.is_(False))) if colleague_id else None
     if binding and (not pinned or chat_run is None):
         plan_chat.deny("chatgpt_access", 403)
     if colleague_id is not None:
@@ -1088,12 +1464,12 @@ def complete(
             raise _override_mismatch("temperature differs from the run snapshot")
         if (
             max_tokens is not None
-            and int(max_tokens) != int(params.get("max_tokens", max_tokens))
+            and max_tokens != params.get("max_tokens", max_tokens)
         ):
             raise _override_mismatch("max_tokens differs from the run snapshot")
         model_config_id = snapshot_config
         temperature = float(params.get("temperature", 0.7))
-        max_tokens = int(params.get("max_tokens", 0))
+        max_tokens = params.get("max_tokens") or None
     else:
         if revision is not None:
             model_config_id = model_config_id or revision.model_config_id
@@ -1145,7 +1521,8 @@ def complete(
 
     plan = None
     if binding or provider.kind == plan_chat.KIND:
-        if (not binding or provider.kind != plan_chat.KIND or provider.id != binding.provider_id
+        if (not pinned or chat_run is None or provider.kind != plan_chat.KIND
+                or (binding and provider.id != binding.provider_id)
                 or purpose != "chat" or tools or chat_run.colleague_id != colleague_id
                 or chat_run.project_id != project_id or config.model_id != chat_run.requested_model_id
                 or provider.base_url != plan_chat.oauth.RESOURCE or provider.api_key_encrypted
@@ -1158,11 +1535,11 @@ def complete(
     proxy_url = plan_chat.proxy(settings) if plan else parse_egress_proxy(settings.gateway_egress_proxy)
     if temperature is None:
         temperature = 0.7
-    if max_tokens is None:
-        max_tokens = min(provider.max_output_tokens, config.context_window)
-    max_tokens = max(1, min(int(max_tokens), provider.max_output_tokens))
+    max_tokens = effective_max_output(config, provider, settings, max_tokens)
 
     prompt_text = json.dumps(messages, ensure_ascii=False, sort_keys=True)
+    if tools:
+        prompt_text += json.dumps(tools, ensure_ascii=False, sort_keys=True)
     fingerprint = prompt_fingerprint(messages)
     known_cost = not plan and cost_is_known(config)
     if known_cost:
@@ -1297,10 +1674,13 @@ def complete(
                               proxy_url=proxy_url) as client:
                 mark("dispatch", outcome="running")
                 content = plan_chat.request_text(client, token, config.model_id, messages,
-                                                 max_chars=min(20000, max_tokens * 4), metrics=metrics)
+                                                 max_chars=plan_chat.MAX_RESPONSE_CHARS, metrics=metrics,
+                                                 session_id=plan_chat.plan_session_id(plan, chat_run))
             actual_model_id = metrics.get("model", "unknown")
             prompt_tokens = metrics.get("input_tokens")
             completion_tokens = metrics.get("output_tokens")
+            if completion_tokens is not None and completion_tokens > max_tokens:
+                plan_chat.deny("chatgpt_limit")
             latency_ms = int(round((time.perf_counter() - started) * 1000))
         else:
             headers = _request_headers(provider, settings)

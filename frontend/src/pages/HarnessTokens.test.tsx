@@ -214,7 +214,12 @@ describe('HarnessTokens list', () => {
     });
     renderTokens(client);
 
-    const table = await screen.findByRole('table');
+    const tables = await screen.findAllByRole('table');
+    const table = tables[0];
+    const history=screen.getByText(/История токенов/);
+    expect(history.closest('details')).not.toHaveAttribute('open');
+    await userEvent.click(history);
+    expect(history.closest('details')).toHaveAttribute('open');
     expect(
       within(table)
         .getAllByRole('columnheader')
@@ -632,4 +637,18 @@ it('pins only the selected document revision to one assignment', async () => {
   expect(client.createProjectToken).toHaveBeenCalledWith('p1', expect.objectContaining({
     assignment_id: 'a1', document_revision_ids: ['rev5'], repository_fingerprint: 'b'.repeat(64),
   }));
+});
+
+
+it('opens issuance explicitly and previews each separate template',async()=>{
+  const user=userEvent.setup();
+  renderTokens(makeApi({tokenOptions:vi.fn().mockResolvedValue({assignments:[],documents:[]})}));
+  const toggle=await screen.findByText(ru['tokens.issueTitle']);
+  expect(toggle.closest('details')).not.toHaveAttribute('open');
+  await user.click(toggle);
+  const preset=screen.getByLabelText('Шаблон прав');
+  for(const [id,n] of [['worker',5],['review',1],['coordination',1],['lead',1],['custom',0]] as const){
+    await user.selectOptions(preset,id);
+    expect(screen.getAllByRole('checkbox').filter(e=>(e as HTMLInputElement).checked)).toHaveLength(n);
+  }
 });

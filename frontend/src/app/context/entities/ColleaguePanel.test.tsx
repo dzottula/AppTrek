@@ -452,3 +452,14 @@ describe('colleague panel', () => {
     ).toBeInTheDocument();
   });
 });
+
+
+it('suggests a new address without saving or granting a role',async()=>{
+  const user=userEvent.setup();
+  renderColleague(panelClient());
+  const name=await screen.findByLabelText('Имя');
+  await user.clear(name);
+  await user.type(name,'Маша');
+  expect(screen.getByLabelText('Упоминание без @')).toHaveValue('masha');
+  expect(screen.getByRole('switch',{name:'Секретарь'})).not.toBeChecked();
+});

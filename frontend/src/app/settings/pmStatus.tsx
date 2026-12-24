@@ -1,4 +1,4 @@
-import type { ModelConfig, ModelProvider, ModelProviderTestResult } from '../../api/types';
+import type { ModelConfig, ModelProvider, ModelConfigCheckResult, ModelProviderTestResult } from '../../api/types';
 
 export type ProviderTestMap = Record<string, ModelProviderTestResult>;
 export type PillTone = '' | 'good' | 'bad' | 'wait';
@@ -37,7 +37,36 @@ export type ModelStatusKey =
   | 'models.stateProviderOff'
   | 'models.stateActive';
 
-/** Пилюля модели: текущее отключение важнее прежнего результата проверки. */
+export type AvailabilityKey =
+  | 'models.availOk'
+  | 'models.availError'
+  | 'models.availNotChecked';
+
+export type AvailabilityMap = Record<string, ModelConfigCheckResult>;
+
+/**
+ * «Доступность» — только результат проверки сохранённой конфигурации (§7).
+ * Активность остаётся отдельным столбцом и на доступность не влияет:
+ * выключенная модель с успешной проверкой остаётся «Проверена».
+ */
+export function modelAvailability(
+  config: Pick<ModelConfig, 'id'>,
+  results: AvailabilityMap,
+): [PillTone, AvailabilityKey] {
+  const result = results[config.id];
+  if (!result) {
+    return ['wait', 'models.availNotChecked'];
+  }
+  if (result.ok) {
+    return ['good', 'models.availOk'];
+  }
+  return ['bad', 'models.availError'];
+}
+
+/**
+ * Прежний общий статус модели (пилюля в заголовке карточки): текущее
+ * отключение важнее прежнего результата проверки.
+ */
 export function modelStatus(
   config: Pick<ModelConfig, 'id' | 'is_enabled'>,
   providerEnabled: boolean,

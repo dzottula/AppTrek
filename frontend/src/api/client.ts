@@ -45,7 +45,9 @@ import type {
   MessageRevision,
   ModelBudget,
   ModelConfig,
+  ModelConfigCheckResult,
   ModelConfigCreateRequest,
+  ModelConfigPatchRequest,
   ModelProvider,
   ModelProviderCreateRequest,
   ModelProviderDraftTestRequest,
@@ -262,10 +264,8 @@ export interface AppTrekApiClient extends SystemApiClient {
     body: Partial<ModelProviderCreateRequest> & { is_enabled?: boolean },
   ) => Promise<ModelProvider>;
   deleteModelProvider: (providerId: string) => Promise<void>;
-  testModelProvider: (
-    providerId: string,
-    modelId?: string,
-  ) => Promise<ModelProviderTestResult>;
+  /** Saved provider check: connection and authorization only, nothing is generated. */
+  testModelProvider: (providerId: string) => Promise<ModelProviderTestResult>;
   testModelProviderDraft: (
     body: ModelProviderDraftTestRequest,
   ) => Promise<ModelProviderTestResult>;
@@ -279,9 +279,11 @@ export interface AppTrekApiClient extends SystemApiClient {
   ) => Promise<ModelConfig>;
   patchModelConfig: (
     configId: string,
-    body: Partial<ModelConfigCreateRequest> & { is_enabled?: boolean },
+    body: ModelConfigPatchRequest,
   ) => Promise<ModelConfig>;
   deleteModelConfig: (configId: string) => Promise<void>;
+  /** Saved model check: one short generation against the stored configuration. */
+  checkModelConfig: (configId: string) => Promise<ModelConfigCheckResult>;
 
   listJobs: (limit?: number) => Promise<Job[]>;
 
@@ -974,13 +976,10 @@ export const apiClient: AppTrekApiClient = {
       method: 'DELETE',
     }),
 
-  testModelProvider: (providerId, modelId) =>
+  testModelProvider: (providerId) =>
     request<ModelProviderTestResult>(
       `/api/v1/model-providers/${providerId}/test`,
-      {
-        method: 'POST',
-        body: { model_id: modelId ?? null },
-      },
+      { method: 'POST' },
     ),
 
   testModelProviderDraft: (body) =>
@@ -1022,6 +1021,12 @@ export const apiClient: AppTrekApiClient = {
   deleteModelConfig: async (configId) => {
     await request(`/api/v1/model-configs/${configId}`, { method: 'DELETE' });
   },
+
+  checkModelConfig: (configId) =>
+    request<ModelConfigCheckResult>(
+      `/api/v1/model-configs/${configId}/check`,
+      { method: 'POST' },
+    ),
 
   listJobs: async (limit = 20) =>
     unwrap(await request<{ jobs: Job[] }>(`/api/v1/jobs?limit=${limit}`), 'jobs'),
@@ -1251,21 +1256,91 @@ export const apiClient: AppTrekApiClient = {
 };
 
 
+/** State of a device-code sign-in attempt (RFC 8628) as the server reports it. */
+export type ChatPlanLoginState =
+  | 'pending'
+  | 'authorized'
+  | 'denied'
+  | 'expired'
+  | 'cancelled'
+  | 'failed';
+
 export interface ChatPlanStatus {
-  helper?: boolean;
-  provider_id?: string;
+  shared_consent?: boolean;
+  consent_version?: string | null;
+  needs_login?: boolean;
+  enabled: boolean;
+  connected: boolean;
+  provider_id: string | null;
   participant_id: string | null;
   revision: string | null;
   reason: string | null;
-  enabled: boolean;
-  connected: boolean;
   model: string | null;
+  /** Account address shown only for a live binding (never cached). */
+  account_email: string | null;
+  plan_type: string | null;
 }
 
-export function chatPlanRequest<T>(projectId: string,
-  action: 'authorize' | 'callback' | 'disconnect' | 'status' | 'start' | 'finish' | 'models' | 'select' | 'cancel',
-  body?: unknown, operation?: string) {
-  return request<T>(`/api/v1/projects/${projectId}/chatgpt/${action}${operation ? "?operation_id=" + encodeURIComponent(operation) : ""}`, { method: 'POST', body });
+export interface ChatPlanStartResponse {
+  operation_id: string;
+  user_code: string;
+  verification_url: string;
+  interval: number;
+  expires_in: number;
+}
+
+export interface ChatPlanPollResponse {
+  state: ChatPlanLoginState;
+  user_code?: string;
+  remaining_s: number;
+  interval: number;
+  error?: string | null;
+}
+
+export interface ChatPlanModelsResponse {
+  models: string[];
+  names: Record<string, string>;
+}
+
+export interface ChatPlanActionResult {
+  connected?: boolean;
+  revocation_pending?: boolean;
+  model?: string;
+}
+
+export type ChatPlanAction =
+  | 'status'
+  | 'start'
+  | 'poll'
+  | 'cancel'
+  | 'models'
+  | 'select'
+  | 'disconnect';
+
+/**
+ * Device-code sign-in requests: the server shows a one-time code, the owner
+ * approves it in any browser, the server polls the provider for the result.
+ * `models` takes the operation in the query; `poll`/`cancel` take `{operation_id}`.
+ */
+export function chatPlanRequest<T>(
+  projectId: string,
+  action: ChatPlanAction,
+  body?: unknown,
+  operation?: string,
+) {
+  const query = operation ? '?operation_id=' + encodeURIComponent(operation) : '';
+  return request<T>(`/api/v1/projects/${projectId}/chatgpt/${action}${query}`, {
+    method: 'POST',
+    body,
+  });
+}
+
+export function accountRequest<T>(
+  accountId: string,
+  action: 'status' | 'start' | 'poll' | 'cancel' | 'finish' | 'disconnect' | 'confirm-scope',
+  body?: unknown,
+) {
+  return request<T>(`/api/v1/model-accounts/${accountId}/${action}`, { method: 'POST', body });
 }
 
 export interface LogItem {
@@ -1299,3 +1374,18 @@ export async function exportLogs(params: URLSearchParams, format: 'json' | 'csv'
   setTimeout(() => URL.revokeObjectURL(url), 30000);
   return { count: response.headers.get('X-Export-Count'), truncated: response.headers.get('X-Export-Truncated') === 'true' };
 }
+
+
+type Transfer = { previous: string | null; candidate: string; version: number };
+export const assignSecretary = (body: Transfer) =>
+  request<{colleague: Colleague}>('/api/v1/roles/secretary', {method:'PUT', body});
+export const changeIdentity = (id: string, name: string, handle: string, previous: string) =>
+  request<{colleague: Colleague}>(`/api/v1/colleagues/${id}/identity`, {method:'PUT', body:{name, handle, previous}});
+export const assignLead = (id: string, body: Transfer) =>
+  request<{project: Project}>(`/api/v1/projects/${id}/lead`, {method:'PUT', body});
+export const leadCommand = (id: string, version: number, args: Record<string, unknown>) =>
+  request<{task:{number:number;version:number}}>(`/api/v1/projects/${id}/lead/commands?version=${version}`,
+    {method:'POST', body:{...args,project_id:id}});
+
+export const linkIdentity = (id: string) =>
+  request<{participant_id:string}>(`/api/v1/colleagues/${id}/participant`,{method:'POST'});

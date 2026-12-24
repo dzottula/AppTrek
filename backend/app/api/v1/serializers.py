@@ -3,6 +3,7 @@
 from sqlalchemy import select
 
 from app.models.work import Evidence, Submission
+from app.services.gateway import limits_dict
 
 ALTERNATIVE_EVIDENCE_KINDS = frozenset({"manual_check", "url", "document"})
 
@@ -65,6 +66,8 @@ def project_dict(project) -> dict:
     return {
         "id": str(project.id),
         "slug": project.slug,
+        "lead_id": str(project.lead_id) if project.lead_id else None,
+        "lead_version": project.lead_version,
         "name": project.name,
         "description": project.description,
         "owner_participant_id": str(project.owner_participant_id)
@@ -272,6 +275,7 @@ def proposal_dict(proposal) -> dict:
         "message_id": str(proposal.message_id) if proposal.message_id else None,
         "title": proposal.title,
         "body": proposal.body,
+        **({"document_change": proposal.document_change} if proposal.document_change else {}),
         "status": proposal.status,
         "created_by": str(proposal.created_by),
         "created_at": _iso(proposal.created_at),
@@ -338,13 +342,24 @@ def masked_api_key(provider, settings) -> str | None:
     return f"***{plaintext[-4:]}"
 
 
-def model_provider_dict(provider, settings) -> dict:
+AUTH_METHODS = {
+    "openai_compatible": ("none", "api_key"),
+    "openai_responses": ("api_key", "account"),
+    "anthropic_messages": ("api_key",),
+    "chatgpt_plan": ("account", "api_key"),
+}
+
+
+def model_provider_dict(provider, settings, models: tuple[int, int]) -> dict:
+    """The provider record with the authorization methods its kind supports
+    (``models`` = total and enabled model counts)."""
     return {
         "id": str(provider.id),
         "name": provider.name,
         "kind": provider.kind,
         "base_url": provider.base_url,
         "auth_method": provider.auth_method,
+        "auth_methods": list(AUTH_METHODS.get(provider.kind, ())),
         "has_api_key": provider.api_key_encrypted is not None,
         "masked_api_key": masked_api_key(provider, settings),
         "timeout_seconds": provider.timeout_seconds,
@@ -352,6 +367,8 @@ def model_provider_dict(provider, settings) -> dict:
         "is_enabled": provider.is_enabled,
         "allow_unknown_cost": provider.allow_unknown_cost,
         "unknown_cost_reserve": str(provider.unknown_cost_reserve),
+        "models_total": models[0],
+        "models_enabled": models[1],
         "created_at": _iso(provider.created_at),
         "updated_at": _iso(provider.updated_at),
     }
@@ -361,8 +378,12 @@ def _amount(value) -> str | None:
     return str(value) if value is not None else None
 
 
-def model_config_dict(config) -> dict:
-    return {
+def model_config_dict(
+    config, settings=None, provider=None, revision=None
+) -> dict:
+    """The model record; with ``settings`` and ``provider`` it also carries the
+    declared context, the model's answer limit and the computed ``limits``."""
+    payload = {
         "id": str(config.id),
         "provider_id": str(config.provider_id),
         "model_id": config.model_id,
@@ -376,6 +397,15 @@ def model_config_dict(config) -> dict:
         "currency": config.currency,
         "created_at": _iso(config.created_at),
     }
+    if settings is not None and provider is not None:
+        payload["runtime_context"] = config.runtime_context
+        payload["reported_output"] = config.reported_output
+        payload["catalog_present"] = config.catalog_present
+        payload["manual_context"] = config.manual_context
+        payload["context_window_declared"] = config.context_window_declared
+        payload["max_output_tokens"] = config.max_output_tokens
+        payload["limits"] = limits_dict(config, provider, revision, settings)
+    return payload
 
 
 def colleague_dict(colleague, revision=None) -> dict:
@@ -385,6 +415,7 @@ def colleague_dict(colleague, revision=None) -> dict:
         "handle": colleague.handle,
         "portrait_path": colleague.portrait_path,
         "role": colleague.role,
+        "seat_version": colleague.seat_version,
         "status": colleague.status,
         "kind": colleague.kind,
         # The AI participant identity; ``null`` until lazily created.

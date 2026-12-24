@@ -15,6 +15,7 @@ import type {
   ProjectMember,
 } from '../api/types';
 import { useApiClient } from '../auth/AuthProvider';
+import { ProjectLead } from './ProjectLead';
 import { useI18n } from '../i18n';
 import type { TranslationKey } from '../i18n/ru';
 import { useEventReload } from '../app/useEventReload';
@@ -350,6 +351,7 @@ export function ProjectTeam() {
           </p>
         </div>
       </div>
+      {members && <ProjectLead key={project.id} project={project} rows={rows} refresh={loadProject}/>}
       {members && id && <ProjectMatrix key={id + JSON.stringify(members)} projectId={id}
         candidates={availableParticipants} members={members} name={pid => participants?.find(p => p.id === pid)?.display_name ?? shortId(pid)}
         editable={canManage && !project.archived} refresh={reloadAfterAction}/>}

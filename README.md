@@ -148,8 +148,6 @@ directory with nginx; `deploy/nginx/apptrek.conf` is a complete example:
 
 - `root /var/www/apptrek;` — copy `frontend/dist/*` there (or mount it);
 - `try_files $uri $uri/ /index.html;` — SPA fallback for client-side routes;
-- `location = /chatgpt-callback.html` — served with `no-store` / `no-referrer` for the
-  optional personal ChatGPT sign-in flow;
 - `location /api/` — reverse proxy with `proxy_buffering off` and `X-Accel-Buffering: no`
   so server-sent events (SSE) stream without buffering; adjust `proxy_pass` to your API;
 - `location ^~ /internal/ { return 404; }` — the internal chat bridge path is never exposed.
@@ -163,7 +161,7 @@ Put TLS termination in front of nginx in production and set `SESSION_COOKIE_SECU
 
 - `APP_SECRET_KEY` encrypts stored secrets (TOTP secrets, provider keys, repository tokens) and participates in scoped-token and CSRF hashes. To rotate it, set the new key, list old keys in `APP_SECRET_PREVIOUS_KEYS`, restart `api` and `worker`, run `python -m app.cli.rotate_secret --dry-run` and then without the flag, re-issue scoped tokens, and finally remove the old keys.
 - `GATEWAY_EGRESS_ALLOWLIST` lists hosts (optionally `host:port`) allowed for plain HTTP or private-address resolution; `GATEWAY_EGRESS_PROXY` optionally routes provider egress through an HTTP proxy.
-- `CHATGPT_LOCAL_ORIGIN` enables the optional personal "Sign in with ChatGPT" flow through a loopback browser origin (requires an egress proxy and `APP_SECRET_KEY`).
+- Personal ChatGPT plan sign-in runs entirely on the server via a one-time device code: the server shows the code and https://auth.openai.com/codex/device, the user approves it in any browser. Requires `APP_SECRET_KEY` and `GATEWAY_EGRESS_PROXY`; no local helper or loopback origin is used.
 - `HARNESS_CLAIM_TTL_MINUTES`, `PUBLICATION_POLL_*` and `COLLEAGUE_CONTEXT_RESERVE_TOKENS` tune the external harness lease, publication reconciliation and colleague context budget.
 
 ## External bridge and lead scripts

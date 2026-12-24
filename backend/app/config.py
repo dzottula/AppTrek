@@ -109,7 +109,6 @@ class Settings(BaseSettings):
     # Colleague runtime (ТЗ-03 stage 2). The context manifest is bounded by an
     # explicit token budget; the collaboration tool loop is capped so a model
     # cannot run forever. Document bodies are limited to protect the DB.
-    colleague_context_token_limit: int = 24000
     colleague_context_message_limit: int = 50
     # Tokens reserved for the model's answer and for the tool schemas when the
     # per-call context manifest is checked; overflow blocks before the call.

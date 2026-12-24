@@ -223,7 +223,22 @@ TaskCommand = Literal[
 ReviewVerdict = Literal["approve", "request_changes", "reject"]
 
 
+class RoleChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    previous: uuid.UUID | None
+    candidate: uuid.UUID
+    version: int = Field(ge=0, strict=True)
+
+
+class IdentityChange(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=100)
+    handle: Handle
+    previous: Handle
+
+
 class ProjectCreateRequest(BaseModel):
+    lead_id: uuid.UUID | None = None
     slug: Annotated[
         str,
         StringConstraints(pattern=SLUG_PATTERN, min_length=2, max_length=64),
@@ -375,6 +390,7 @@ class ProposalCreateRequest(BaseModel):
 
 
 class DecisionCreateRequest(BaseModel):
+    document_digest: str | None = None
     decision: ProposalDecision
     rationale: Annotated[str, Field(min_length=1, max_length=20000)]
 
@@ -407,14 +423,6 @@ class PlanSetup(BaseModel):
     consent: Literal[True]
 
 
-class PlanCallback(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    state: str = Field(min_length=16, max_length=256, pattern=r"^[a-zA-Z0-9_-]+$")
-    code: str | None = Field(default=None, max_length=4096, repr=False)
-    client_id: str | None = Field(default=None, max_length=256)
-    error: str | None = Field(default=None, max_length=128)
-
-
 class ModelProviderCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -423,12 +431,13 @@ class ModelProviderCreateRequest(BaseModel):
     base_url: Annotated[str, Field(min_length=1, max_length=500)]
     api_key: Annotated[str | None, Field(default=None, max_length=4096)] = None
     timeout_seconds: int = Field(default=30, ge=1, le=600)
-    max_output_tokens: int = Field(default=1024, ge=1, le=200000)
+    max_output_tokens: int | None = Field(default=None, ge=1, le=200000)
     allow_unknown_cost: bool = False
     unknown_cost_reserve: float = Field(default=0, ge=0)
 
 
 class ModelProviderPatchRequest(BaseModel):
+    switch_to_key: bool = False
     kind: ProviderKind | None = None
     model_config = ConfigDict(extra="forbid")
 
@@ -443,9 +452,9 @@ class ModelProviderPatchRequest(BaseModel):
 
 
 class ModelProviderTestRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    """The connection check takes no input: the saved provider is checked as is."""
 
-    model_id: Annotated[str, Field(min_length=1, max_length=255)] | None = None
+    model_config = ConfigDict(extra="forbid")
 
 
 class ModelProviderDraftTestRequest(BaseModel):
@@ -463,9 +472,7 @@ class ModelProviderDraftTestRequest(BaseModel):
     api_key: Annotated[str | None, Field(default=None, max_length=4096)] = None
     timeout_seconds: int = Field(default=30, ge=1, le=600)
     kind: ProviderKind | None = None
-    discover_only: bool = False
     provider_id: uuid.UUID | None = None
-    model_id: Annotated[str, Field(min_length=1, max_length=255)] | None = None
 
 
 class ModelConfigCreateRequest(BaseModel):
@@ -476,6 +483,8 @@ class ModelConfigCreateRequest(BaseModel):
     display_name: Annotated[str, Field(min_length=1, max_length=200)]
     capabilities: dict = Field(default_factory=dict)
     context_window: int = Field(default=8192, ge=1, le=2000000)
+    context_window_declared: int | None = Field(default=None, ge=1, le=2000000)
+    max_output_tokens: int | None = Field(default=None, ge=1, le=200000)
     is_default: bool = False
     cost_input_per_1k: float | None = Field(default=None, ge=0)
     cost_output_per_1k: float | None = Field(default=None, ge=0)
@@ -483,16 +492,26 @@ class ModelConfigCreateRequest(BaseModel):
 
 
 class ModelConfigPatchRequest(BaseModel):
+    """Partial update; an explicit ``null`` clears a declared or output limit."""
+
     model_config = ConfigDict(extra="forbid")
 
     display_name: Annotated[str, Field(min_length=1, max_length=200)] | None = None
     capabilities: dict | None = None
     context_window: int | None = Field(default=None, ge=1, le=2000000)
+    context_window_declared: int | None = Field(default=None, ge=1, le=2000000)
+    max_output_tokens: int | None = Field(default=None, ge=1, le=200000)
     is_default: bool | None = None
     is_enabled: bool | None = None
     cost_input_per_1k: float | None = Field(default=None, ge=0)
     cost_output_per_1k: float | None = Field(default=None, ge=0)
     currency: Annotated[str, Field(min_length=3, max_length=3)] | None = None
+
+
+class ModelConfigCheckRequest(BaseModel):
+    """A model check sends nothing: the saved configuration is checked as it is."""
+
+    model_config = ConfigDict(extra="forbid")
 
 
 ColleagueKind = Literal["internal", "external"]
@@ -511,7 +530,7 @@ class ColleagueCreateRequest(BaseModel):
     persona_text: Annotated[str | None, Field(min_length=1)] = None
     model_config_id: uuid.UUID | None = None
     temperature: float = Field(default=0.7, ge=0, le=2)
-    max_tokens: int = Field(default=1024, ge=1, le=200000)
+    max_tokens: int | None = Field(default=None, ge=1, le=200000)
 
 
 class ColleaguePatchRequest(BaseModel):
@@ -530,7 +549,7 @@ class ColleagueRevisionCreateRequest(BaseModel):
     persona_text: Annotated[str, Field(min_length=1)]
     model_config_id: uuid.UUID | None = None
     temperature: float = Field(default=0.7, ge=0, le=2)
-    max_tokens: int = Field(default=1024, ge=1, le=200000)
+    max_tokens: int | None = Field(default=None, ge=1, le=200000)
 
 
 class CompleteRequest(BaseModel):
@@ -602,6 +621,7 @@ class DocumentUploadRequest(BaseModel):
 
 
 class RepositoryUpsertRequest(BaseModel):
+    replace_token: bool = False
     model_config = ConfigDict(extra="forbid")
 
     owner: Annotated[str, Field(min_length=1, max_length=255)]

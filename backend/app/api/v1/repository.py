@@ -149,10 +149,20 @@ def upsert_repository(
     enforce_scope(principal, "projects:write")
     _require_project_access(db, principal, project_id, write=True)
 
-    binding = _binding_for(db, project_id)
+    binding = db.scalar(select(RepositoryBinding).where(
+        RepositoryBinding.project_id == project_id).with_for_update())
     requested_url = body.api_base_url or settings.github_default_api_base_url
     api_base_url = github.validate_github_base_url(requested_url, settings)
 
+    if binding is not None:
+        if body.token is not None and not body.replace_token:
+            raise DomainError(status_code=422, reason_code="token_confirmation_required",
+                              message="Confirm token replacement first")
+        if binding.token_encrypted and body.token is None and (
+            binding.api_base_url != api_base_url or binding.owner != body.owner or binding.name != body.name
+        ):
+            raise DomainError(status_code=422, reason_code="repository_token_required",
+                              message="A change of repository requires a new token or explicit removal")
     if binding is None:
         binding = RepositoryBinding(
             id=uuid.uuid4(),

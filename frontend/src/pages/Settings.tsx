@@ -26,7 +26,6 @@ export type SettingsSectionId =
   | 'interface'
   | 'account'
   | 'notifications'
-  | 'general'
   | 'models'
   | 'dasha'
   | 'integrations'
@@ -51,7 +50,6 @@ const ADMIN_SECTIONS: Array<{
   id: SettingsSectionId;
   labelKey: TranslationKey;
 }> = [
-  { id: 'general', labelKey: 'settings.group.general' },
   { id: 'models', labelKey: 'settings.group.models' },
   { id: 'dasha', labelKey: 'settings.group.dasha' },
   { id: 'integrations', labelKey: 'settings.group.integrations' },
@@ -210,9 +208,11 @@ function AccountSection() {
           {t('settings.openProfile')}
         </Link>
       </p>
-      <p className="hint" role="status">
-        {t('settings.accountApiMissing')}
-      </p>
+      <nav className="row">
+        <Link className="link" to="/profile?tab=account#sessions">{t('pf.sessions')}</Link>
+        <Link className="link" to="/profile?tab=account#password">{t('pf.passwordChange')}</Link>
+        <Link className="link" to="/profile?tab=account#totp">{t('pf.totp')}</Link>
+      </nav>
     </div>
   );
 }
@@ -222,64 +222,6 @@ function NotificationsSection() {
   return (
     <div className="stack">
       <EmptyState description={t('pf.notificationsMissing')} />
-    </div>
-  );
-}
-
-function GeneralSection() {
-  const { t } = useI18n();
-  const client = useApiClient();
-  const version = useAsyncData(() => client.getVersion(), [client]);
-
-  if (version.loading) {
-    return <LoadingState label={t('common.loading')} />;
-  }
-  if (version.error) {
-    return (
-      <div className="stack">
-        <ErrorState
-          description={t('common.error')}
-          onRetry={version.reload}
-          retryLabel={t('common.retry')}
-        />
-        <p className="hint" role="status">
-          {t('settings.generalNote')}
-        </p>
-      </div>
-    );
-  }
-
-  return (
-    <div className="stack">
-      <div className="setting">
-        <label htmlFor="settings-general-name">
-          <span>{t('settings.instanceName')}</span>
-        </label>
-        <input id="settings-general-name" value={t('app.name')} readOnly />
-      </div>
-      <div className="setting">
-        <label htmlFor="settings-general-version">
-          <span>{t('status.version')}</span>
-        </label>
-        <input
-          id="settings-general-version"
-          value={version.data?.version ?? '—'}
-          readOnly
-        />
-      </div>
-      <div className="setting">
-        <label htmlFor="settings-general-env">
-          <span>{t('settings.environment')}</span>
-        </label>
-        <input
-          id="settings-general-env"
-          value={version.data?.environment ?? '—'}
-          readOnly
-        />
-      </div>
-      <p className="hint" role="status">
-        {t('settings.generalNote')}
-      </p>
     </div>
   );
 }
@@ -299,7 +241,7 @@ function IntegrationsSection() {
         {projects.map((project) => (
           <li key={project.id} className="event-item row-head">
             <span>{project.name}</span>
-            <Link className="link" to={`/projects/${project.id}/settings`}>
+            <Link className="link" to={`/projects/${project.id}/settings?section=integrations`}>
               {t('settings.integrationsOpen')}
             </Link>
           </li>
@@ -364,55 +306,31 @@ function AuditSection() {
 }
 
 function AboutSection() {
-  const { t } = useI18n();
+  const { lang } = useI18n();
   const client = useApiClient();
-  const version = useAsyncData(() => client.getVersion(), [client]);
-
-  return (
-    <div className="stack">
-      <div className="setting">
-        <label htmlFor="settings-about-name">
-          <span>{t('app.name')}</span>
-        </label>
-        <input id="settings-about-name" value={t('app.name')} readOnly />
-      </div>
-      <div className="setting">
-        <label htmlFor="settings-about-version">
-          <span>{t('status.version')}</span>
-        </label>
-        <input
-          id="settings-about-version"
-          value={
-            version.loading
-              ? t('common.loading')
-              : version.error
-                ? t('status.error')
-                : version.data?.version ?? '—'
-          }
-          readOnly
-        />
-      </div>
-      <div className="setting">
-        <label htmlFor="settings-about-env">
-          <span>{t('settings.environment')}</span>
-        </label>
-        <input
-          id="settings-about-env"
-          value={
-            version.loading
-              ? t('common.loading')
-              : version.error
-                ? t('status.error')
-                : version.data?.environment ?? '—'
-          }
-          readOnly
-        />
-      </div>
-      <p className="hint" role="status">
-        {t('settings.aboutNote')}
-      </p>
-    </div>
-  );
+  const { data, error, loading } = useAsyncData(() => client.getVersion(), [client]);
+  const ru = lang === 'ru';
+  const release = data?.version && /^v?\d+\.\d+(?:\.\d+)?(?:[-+].+)?$/.test(data.version) ? data.version : null;
+  return <div className="stack">
+    <section className="card stack"><h3>AppTrek</h3>
+      <p>{ru ? 'Совместная работа людей и ИИ над проектами' : 'Project collaboration for people and AI'}</p>
+      <p>{loading ? '…' : error ? (ru ? 'Версия недоступна' : 'Version unavailable') :
+        release ?? (ru ? 'Номер релиза не указан' : 'No release version specified')}</p>
+      <div className="row"><a className="link" href="https://github.com/dzottula/AppTrek">GitHub</a>
+        <a className="link" href="https://github.com/dzottula/AppTrek/blob/main/LICENSE">MIT License</a></div>
+      <button className="button" disabled>{ru ? 'Проверить обновления' : 'Check for updates'}</button>
+      <small>{ru ? 'Проверка обновлений пока недоступна.' : 'Update checks are not available yet.'}</small>
+    </section>
+    <section className="card stack"><h3>{ru ? 'Этот экземпляр' : 'This instance'}</h3>
+      <p>{window.location.host}</p>
+      <details><summary>{ru ? 'Техническая информация' : 'Technical information'}</summary>
+        <p>{ru ? 'Идентификатор сборки для поддержки' : 'Build identifier for support'}</p>
+        <code id="settings-about-version" style={{overflowWrap:'anywhere'}}>{data?.version ?? '—'}</code>
+        <p id="settings-about-env">{ru ? 'Среда запуска' : 'Runtime environment'} · {data?.environment ?? '—'}</p>
+        <small>{ru ? 'Production означает рабочий режим сервера.' : 'Production means the server is in live mode.'}</small>
+      </details>
+    </section>
+  </div>;
 }
 
 /**
@@ -557,7 +475,7 @@ export function Settings() {
           {active === 'interface' ? <InterfaceSection /> : null}
           {active === 'account' ? <AccountSection /> : null}
           {active === 'notifications' ? <NotificationsSection /> : null}
-          {active === 'general' ? <GeneralSection /> : null}
+
           {active === 'models' ? <ProvidersModelsSection refreshTick={refreshTick} /> : null}
           {active === 'dasha' ? <DashaSection /> : null}
           {active === 'integrations' ? <IntegrationsSection /> : null}

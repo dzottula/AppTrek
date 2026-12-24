@@ -53,6 +53,21 @@ def encode(kind, payload):
     return ("/responses" if responses else "/messages"), body
 
 
+def _answer_parts(responses, body):
+    """``(text, tool_calls)`` of a completed ``responses``/``messages`` body."""
+    text, calls = [], []
+    for block in body["output" if responses else "content"]:
+        if responses and block["type"] == "message":
+            text.extend(p["text"] for p in block["content"] if p["type"] == "output_text")
+        elif not responses and block["type"] == "text":
+            text.append(block["text"])
+        elif block["type"] == ("function_call" if responses else "tool_use"):
+            args = block["arguments"] if responses else json.dumps(block["input"])
+            calls.append(dict(type="function", id=block["call_id" if responses else "id"],
+                              function=dict(name=block["name"], arguments=args)))
+    return "".join(text), calls
+
+
 def decode(kind, response):
     try:
         body = response.json()
@@ -62,21 +77,40 @@ def decode(kind, response):
         responses = kind == "openai_responses"
         if responses and body.get("status") != "completed":
             return None
-        text, calls = [], []
-        for block in body["output" if responses else "content"]:
-            if responses and block["type"] == "message":
-                text.extend(p["text"] for p in block["content"] if p["type"] == "output_text")
-            elif not responses and block["type"] == "text":
-                text.append(block["text"])
-            elif block["type"] == ("function_call" if responses else "tool_use"):
-                args = block["arguments"] if responses else json.dumps(block["input"])
-                calls.append(dict(type="function", id=block["call_id" if responses else "id"],
-                                  function=dict(name=block["name"], arguments=args)))
+        text, calls = _answer_parts(responses, body)
         usage = body.get("usage") or {}
         prompt = usage.get("input_tokens")
         if not responses and prompt is not None:
             prompt += usage.get("cache_read_input_tokens", 0) + usage.get("cache_creation_input_tokens", 0)
-        return dict(model=body.get("model"), choices=[dict(message=dict(content="".join(text), tool_calls=calls))],
+        return dict(model=body.get("model"), choices=[dict(message=dict(content=text, tool_calls=calls))],
                     usage=dict(prompt_tokens=prompt, completion_tokens=usage.get("output_tokens")))
     except (ValueError, KeyError, TypeError, IndexError, AttributeError):
+        return None
+
+
+def read_answer(kind, body):
+    """``(text, finish)`` of one answer body, or ``None`` when it cannot be read.
+
+    ``finish`` is the provider's own stop reason (``stop``, ``length``,
+    ``max_tokens``, ``max_output_tokens``...) or ``None`` when none was
+    reported. A Responses answer that did not complete is read with no text;
+    its reason is returned in place of a stop reason.
+    """
+    try:
+        if kind == "openai_compatible":
+            choice = body["choices"][0]
+            content = choice["message"].get("content")
+            if content is not None and not isinstance(content, str):
+                return None
+            return content or "", choice.get("finish_reason")
+        responses = kind == "openai_responses"
+        if responses:
+            if body.get("status") != "completed":
+                details = body.get("incomplete_details") or {}
+                return "", details.get("reason") or body.get("status")
+            finish = "stop"
+        else:
+            finish = body.get("stop_reason")
+        return _answer_parts(responses, body)[0], finish
+    except (KeyError, TypeError, IndexError, AttributeError):
         return None

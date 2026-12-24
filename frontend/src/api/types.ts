@@ -46,6 +46,9 @@ export type LoginResult =
 export type LoginSuccess = Extract<LoginResult, { totp_required: false }>;
 
 export interface Project {
+  lead_id?: string | null;
+  lead_version?: number;
+  lead_candidates?: {id:string;name:string;kind:string;handle:string;eligible:boolean}[];
   id: string;
   slug: string;
   name: string;
@@ -60,6 +63,7 @@ export interface Project {
 }
 
 export interface ProjectCreateRequest {
+  lead_id?: string;
   name: string;
   slug: string;
   description?: string | null;
@@ -226,6 +230,7 @@ export type ProposalStatus = 'open' | 'accepted' | 'rejected';
 export type ProposalDecision = 'accept' | 'reject';
 
 export interface Proposal {
+  document_change?: {key:string;digest:string;base:string|null};
   id: string;
   discussion_id: string;
   message_id: string | null;
@@ -244,6 +249,7 @@ export interface ProposalCreateRequest {
 }
 
 export interface ProposalDecisionRequest {
+  document_digest?:string;
   decision: ProposalDecision;
   rationale: string;
 }
@@ -461,17 +467,28 @@ export type ColleagueRole = 'system_secretary' | 'developer' | 'reviewer';
 export type ModelRunStatus = 'ok' | 'error' | 'timeout' | 'blocked';
 export type RunPurpose = 'chat' | 'proposal' | 'summary' | 'review';
 
+export type ModelAuthMethod = 'none' | 'api_key' | 'account';
+
 export interface ModelProvider {
+  shared_consent?: boolean;
+  account_connected?: boolean;
   id: string;
   name: string;
   kind: ModelProviderKind;
+  /** Kept for old payloads; the UI reads the supported methods from auth_methods. */
   auth_method?: 'api_key' | 'none' | 'siwc';
+  /** Methods this provider supports: ["none","api_key"], ["api_key"] or ["account"]. */
+  auth_methods: ModelAuthMethod[];
+  /** Total models of the provider (enabled + disabled). */
+  models_total: number;
+  /** Models that are switched on (active when the provider is on too). */
+  models_enabled: number;
   project_id?: string;
   base_url: string;
   has_api_key: boolean;
   masked_api_key: string | null;
   timeout_seconds: number;
-  max_output_tokens: number;
+  max_output_tokens: number | null;
   is_enabled: boolean;
   created_at: string | null;
   updated_at: string | null;
@@ -483,17 +500,20 @@ export interface ModelProviderCreateRequest {
   base_url: string;
   api_key?: string | null;
   timeout_seconds?: number;
-  max_output_tokens?: number;
+  max_output_tokens?: number | null;
 }
 
 export interface ModelProviderTestResult {
-  models?: string[];
   ok: boolean;
+  /** How the connection was checked, e.g. "models_list" (no generation). */
+  method?: string | null;
   latency_ms: number;
   error_code: string | null;
   error_detail?: string | null;
+  /** Number of models the provider catalog returned; null when unknown. */
+  models_discovered?: number | null;
+  checked_at?: string | null;
   operation_id?: string;
-  models_discovered?: number;
 }
 
 export interface ModelProviderRefreshResult {
@@ -503,25 +523,66 @@ export interface ModelProviderRefreshResult {
   error_detail?: string | null;
   models_discovered?: number | null;
   created?: number;
+  checked_at?: string | null;
 }
 
+/** Connection check of unsaved form values; no model is picked or generated. */
 export interface ModelProviderDraftTestRequest {
-  discover_only?: boolean;
   kind?: Exclude<ModelProviderKind, 'chatgpt_plan'>;
   base_url: string;
   api_key?: string | null;
   timeout_seconds?: number;
   provider_id?: string | null;
-  model_id?: string | null;
+}
+
+/** Limits that applied to a saved model check (§8). */
+export interface ModelLimits {
+  declared: number | null;
+  chosen: number;
+  system_limit: number | null;
+  reserve_floor?: number;
+  reserve: number;
+  effective_context: number;
+  effective_prompt: number;
+  limited_by: 'policy' | 'model' | 'declared';
+  max_output: {
+    model: number | null;
+    provider: number | null;
+    colleague: number | null;
+    effective: number;
+  };
+}
+
+/** Result of a saved model check: one short generation, its outcome and limits. */
+export interface ModelConfigCheckResult {
+  ok: boolean;
+  model_id?: string;
+  provider_id?: string;
+  config_id?: string;
+  checked_at?: string;
+  duration_ms?: number;
+  error_code: string | null;
+  error_detail?: string | null;
+  limits?: ModelLimits;
+  operation_id?: string;
 }
 
 export interface ModelConfig {
+  runtime_context?: number | null;
+  reported_output?: number | null;
+  manual_context?: boolean;
+  catalog_present?: boolean | null;
   id: string;
   provider_id: string;
   model_id: string;
   display_name: string;
   capabilities: Record<string, unknown>;
   context_window: number;
+  /** Declared maximum context from the provider; null = unknown. */
+  context_window_declared?: number | null;
+  /** Answer limit of the model; null = the provider limit applies. */
+  max_output_tokens?: number | null;
+  limits?: ModelLimits;
   is_default: boolean;
   is_enabled: boolean;
   /** Decimal string from the API; null = cost unknown. */
@@ -536,6 +597,10 @@ export interface ModelConfigCreateRequest {
   model_id: string;
   display_name: string;
   context_window?: number;
+  /** Declared maximum context; null = unknown. */
+  context_window_declared?: number | null;
+  /** Answer limit of the model; null = the provider limit applies. */
+  max_output_tokens?: number | null;
   capabilities?: Record<string, unknown>;
   is_default?: boolean;
   /** Explicit null clears the stored cost (unknown). */
@@ -543,6 +608,11 @@ export interface ModelConfigCreateRequest {
   cost_output_per_1k?: number | null;
   currency?: string;
 }
+
+/** PATCH: only the fields present are changed; null explicitly clears a value. */
+export type ModelConfigPatchRequest = Partial<ModelConfigCreateRequest> & {
+  is_enabled?: boolean;
+};
 
 export type ColleagueKind = 'internal' | 'external';
 
@@ -553,12 +623,13 @@ export interface ColleagueRevision {
   persona_text: string | null;
   model_config_id: string | null;
   temperature: string;
-  max_tokens: number;
+  max_tokens: number | null;
   created_by: string;
   created_at: string | null;
 }
 
 export interface Colleague {
+  seat_version?: number;
   id: string;
   name: string;
   handle: string;
@@ -579,7 +650,7 @@ export interface ColleagueCreateRequest {
   persona_text: string | null;
   model_config_id: string | null;
   temperature?: number;
-  max_tokens?: number;
+  max_tokens?: number | null;
 }
 
 export interface ColleaguePatchRequest {
@@ -601,7 +672,7 @@ export interface ColleagueRevisionCreateRequest {
   persona_text: string;
   model_config_id?: string | null;
   temperature?: number;
-  max_tokens?: number;
+  max_tokens?: number | null;
 }
 
 export interface CompleteRequest {
@@ -882,6 +953,7 @@ export interface RepositoryBinding {
 }
 
 export interface RepositoryUpsertRequest {
+  replace_token?: boolean;
   owner: string;
   name: string;
   base_branch?: string;

@@ -206,18 +206,16 @@ export function ContextPanelProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    // Query-only changes select the settings section behind the detail panel.
+    if (!isEntityRoute(location.pathname)) {
+      lastSectionRef.current = {pathname: location.pathname, search: location.search};
+    }
     if (lastPath.current === location.pathname) {
       return;
     }
     const previousPath = lastPath.current;
     lastPath.current = location.pathname;
     const currentIsEntityPath = isEntityRoute(location.pathname);
-    if (!currentIsEntityPath) {
-      lastSectionRef.current = {
-        pathname: location.pathname,
-        search: location.search,
-      };
-    }
     // Карточка сущности (по URL или по флагу deep-link-замены): чат и
     // сущность сохраняются как есть.
     if (currentIsEntityPath || hasEntityKeepOpen(location)) {
@@ -240,7 +238,7 @@ export function ContextPanelProvider({ children }: { children: ReactNode }) {
     }
     // Зависимость только по pathname: state учитывается через hasEntityKeepOpen
     // для текущего location на момент эффекта.
-  }, [location.pathname, location.state]);
+  }, [location.pathname, location.search, location.state]);
 
   // Escape closes the active panel: expanded state first, then the entity
   // card, then the visible chat. Карточка закрывается тем же dismissEntity,

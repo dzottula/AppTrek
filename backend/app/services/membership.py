@@ -151,6 +151,9 @@ def upsert_membership(
         scope_id=scope_id,
     )
     if membership is not None:
+        if scope_kind == "project" and role == "viewer":
+            from app.services.project_lead import protect
+            protect(db, participant_id, scope_id)
         membership.role = role
         membership.archived_at = None
         db.flush()
@@ -184,6 +187,9 @@ def archive_membership(
     )
     if membership is None or membership.archived_at is not None:
         return None
+    if scope_kind == "project":
+        from app.services.project_lead import protect
+        protect(db, participant_id, scope_id)
     membership.functions = []
     membership.archived_at = now
     db.flush()

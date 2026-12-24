@@ -32,7 +32,7 @@ class Observation(Base):
 
 
 class PlanLogin(Base):
-    """Pre-binding OAuth registration. Only encrypted credentials during the selection window."""
+    """Device-code login before binding. ``pending`` and ``credentials`` are only ever ciphertext."""
     __tablename__ = "plan_login"
     project_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
     owner_id: Mapped[uuid.UUID]

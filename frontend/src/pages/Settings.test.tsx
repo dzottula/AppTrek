@@ -45,7 +45,6 @@ const ALL_GROUP_KEYS = [
   'settings.group.interface',
   'settings.group.account',
   'settings.group.notifications',
-  'settings.group.general',
   'settings.group.models',
   'settings.group.dasha',
   'settings.group.integrations',
@@ -183,7 +182,10 @@ describe('settings interface', () => {
     expect(
       screen.getByTestId('settings-open-profile'),
     ).toHaveAttribute('href', '/profile');
-    expect(screen.getByText(ru['settings.accountApiMissing'])).toBeInTheDocument();
+    expect(screen.queryByText(ru['settings.accountApiMissing'])).not.toBeInTheDocument();
+    for (const hash of ['sessions','password','totp']) {
+      expect(document.querySelector('a[href="/profile?tab=account#'+hash+'"]')).toBeInTheDocument();
+    }
   });
 });
 
@@ -203,9 +205,24 @@ describe('settings: Dasha', () => {
     expect(within(card).getByText(/@dasha/)).toBeInTheDocument();
     expect(screen.getByTestId('settings-dasha-open')).toHaveAttribute(
       'href',
-      '/colleagues/col1',
+      '/colleagues/col1?tab=config',
     );
     expect(screen.getByText(ru['settings.dashaNote'])).toBeInTheDocument();
+  });
+
+  it('offers Dasha only on explicit request and requires a model before creation', async () => {
+    const user = userEvent.setup();
+    const createColleague = vi.fn();
+    renderAt('/settings?section=dasha', adminClient({listColleagues:async()=>[],
+      listModelConfigs:async()=>[],listModelProviders:async()=>[],createColleague}));
+    await user.click(await screen.findByText('Новый секретарь'));
+    const name=await screen.findByDisplayValue('Даша');
+    await user.clear(name);
+    await user.type(name,'Маша');
+    expect(screen.getByDisplayValue('masha')).toBeInTheDocument();
+    expect(screen.getByText('Создать и назначить')).toBeDisabled();
+    await user.click(screen.getByText('Отмена', {selector:'.stack > button.button:not(.primary):not(:disabled)'}));
+    expect(createColleague).not.toHaveBeenCalled();
   });
 
   it('honestly reports a missing Dasha without a regular creation path', async () => {
@@ -626,16 +643,10 @@ describe('settings: honest read-only groups', () => {
       screen.getByRole('button', { name: ru['settings.group.about'] }),
     );
 
-    await waitFor(() =>
-      expect(
-        (document.getElementById('settings-about-version') as HTMLInputElement)
-          .value,
-      ).toBe('9.9.9'),
-    );
-    expect(
-      (document.getElementById('settings-about-env') as HTMLInputElement).value,
-    ).toBe('test');
-    expect(screen.getByText(ru['settings.aboutNote'])).toBeInTheDocument();
+    await waitFor(()=>expect(document.getElementById('settings-about-version')).toHaveTextContent('9.9.9'));
+    expect(document.getElementById('settings-about-env')).toHaveTextContent('test');
+    expect(document.getElementById('settings-about-version')?.closest('details')).not.toHaveAttribute('open');
+    expect(screen.getByRole('button',{name:'Проверить обновления'})).toBeDisabled();
   });
 });
 
@@ -689,4 +700,22 @@ describe('settings: diagnostics', () => {
       await screen.findByText(ru['settings.jobs.denied']),
     ).toBeInTheDocument();
   });
+});
+
+
+it('opens secretary configuration directly and returns to the same section',async()=>{
+  const user=userEvent.setup();
+  const person=makeColleague({name:'Маша',handle:'masha',role:'system_secretary'});
+  renderAt('/settings?section=dasha', adminClient({
+    listColleagues:vi.fn().mockResolvedValue([person]),
+    getColleague:vi.fn().mockResolvedValue(person),
+    listColleagueRevisions:vi.fn().mockResolvedValue([]),
+    listModelProviders:vi.fn().mockResolvedValue([]),
+    listModelConfigs:vi.fn().mockResolvedValue([]),
+  }));
+  await user.click(await screen.findByTestId('settings-dasha-open'));
+  expect(await screen.findByRole('tab',{name:ru['cp.tabConfig']})).toHaveAttribute('aria-selected','true');
+  await user.keyboard('{Escape}');
+  await waitFor(()=>expect(screen.queryByTestId('entity-drawer')).not.toBeInTheDocument());
+  expect(await screen.findByTestId('settings-dasha-card')).toHaveTextContent('Маша');
 });

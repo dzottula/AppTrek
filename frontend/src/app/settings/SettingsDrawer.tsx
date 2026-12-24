@@ -7,6 +7,7 @@ import {
   IconButton,
 } from '../../shared/ui';
 import { useI18n } from '../../i18n';
+import { useContextPanel } from '../context/ContextPanelProvider';
 
 interface SettingsDrawerProps {
   /** id of the heading element used as the dialog's accessible name. */
@@ -48,6 +49,8 @@ export function SettingsDrawer({
   children,
 }: SettingsDrawerProps) {
   const { t } = useI18n();
+  const { entityBackground } = useContextPanel();
+  const covered = Boolean(entityBackground);
   const panelRef = useRef<HTMLElement>(null);
   const restoreRef = useRef<HTMLElement | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -75,6 +78,7 @@ export function SettingsDrawer({
   }, []);
 
   useEffect(() => {
+    if (covered) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') {
         return;
@@ -88,11 +92,12 @@ export function SettingsDrawer({
     };
     document.addEventListener('keydown', handleKeyDown, true);
     return () => document.removeEventListener('keydown', handleKeyDown, true);
-  }, [requestClose]);
+  }, [requestClose, covered]);
 
   return (
     <div
       className="pm-overlay"
+      style={covered ? { display: 'none' } : undefined}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
           requestClose();

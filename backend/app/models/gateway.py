@@ -80,9 +80,7 @@ class ModelProvider(Base):
     timeout_seconds: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default=text("30")
     )
-    max_output_tokens: Mapped[int] = mapped_column(
-        Integer, nullable=False, server_default=text("1024")
-    )
+    max_output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Unknown pricing never silently becomes zero. A call may proceed only when
     # the provider explicitly allows it, and then reserves this fixed amount.
     allow_unknown_cost: Mapped[bool] = mapped_column(
@@ -118,6 +116,12 @@ class ModelConfig(Base):
             "context_window > 0", name="ck_model_config_context_positive"
         ),
         CheckConstraint(
+            "context_window_declared > 0", name="ck_model_config_context_declared_positive"
+        ),
+        CheckConstraint(
+            "max_output_tokens > 0", name="ck_model_config_max_output_positive"
+        ),
+        CheckConstraint(
             "cost_input_per_1k >= 0",
             name="ck_model_config_cost_input_nonnegative",
         ),
@@ -143,6 +147,12 @@ class ModelConfig(Base):
     context_window: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default=text("8192")
     )
+    runtime_context: Mapped[int | None] = mapped_column(Integer)
+    reported_output: Mapped[int | None] = mapped_column(Integer)
+    catalog_present: Mapped[bool | None] = mapped_column(Boolean)
+    manual_context: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    context_window_declared: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     is_default: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false")
     )
@@ -166,6 +176,8 @@ class ModelConfig(Base):
 
 class Colleague(Base):
     __tablename__ = "colleague"
+    seat_version: Mapped[int] = mapped_column(Integer, deferred=True, nullable=False, server_default=text("1"))
+    prior_role: Mapped[str | None] = mapped_column(String(32), deferred=True)
     __table_args__ = (
         CheckConstraint(
             "role IN ('system_secretary', 'developer', 'reviewer')",
@@ -267,9 +279,7 @@ class ColleagueRevision(Base):
     temperature: Mapped[Decimal] = mapped_column(
         Numeric(4, 3), nullable=False, server_default=text("0.7")
     )
-    max_tokens: Mapped[int] = mapped_column(
-        Integer, nullable=False, server_default=text("1024")
-    )
+    max_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_by: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("participant.id", ondelete="RESTRICT"), nullable=False
     )
@@ -350,12 +360,13 @@ class ChatPlan(Base):
 
     __tablename__ = "chat_plan"
     provider_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("model_provider.id"), primary_key=True)
-    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("project.id"), unique=True)
-    colleague_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleague.id"), unique=True)
+    project_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("project.id"), unique=True)
+    colleague_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("colleague.id"), unique=True)
     owner_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("participant.id"))
     host_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     pending: Mapped[str | None] = mapped_column(Text)
     credentials: Mapped[str | None] = mapped_column(Text)
+    shared_consent: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     consent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 

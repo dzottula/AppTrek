@@ -9,6 +9,10 @@ a local ``httpx.MockTransport`` so no network is used.
 
 import json
 import pathlib
+import socket
+import ssl
+import uuid
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 import httpx
@@ -16,11 +20,12 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.exc import DBAPIError
 
 from app.config import Settings
 from app.main import create_app
+from app.services import gateway as gateway_service
 
 BACKEND_DIR = pathlib.Path(__file__).resolve().parents[1]
 
@@ -45,10 +50,13 @@ class FakeOpenAI:
         *,
         models_status: int = 200,
         models_data: list | None = None,
+        models_body: dict | None = None,
     ) -> None:
         self.calls: list[dict] = []
         self.headers: list[dict] = []
+        self.requests: list[httpx.Request] = []
         self.models_status = models_status
+        self.models_body = models_body
         self.models_data = (
             models_data if models_data is not None else [{"id": MODEL}, {"id": "m2"}]
         )
@@ -57,7 +65,10 @@ class FakeOpenAI:
         self.headers.append(
             {key: value for key, value in request.headers.items()}
         )
+        self.requests.append(request)
         if request.method == "GET":
+            if self.models_body is not None:
+                return httpx.Response(self.models_status, json=self.models_body)
             return httpx.Response(
                 self.models_status, json={"data": self.models_data}
             )
@@ -290,25 +301,183 @@ def test_egress_rejects_unlisted_schemes_and_hosts(client: TestClient, base_url:
     assert response.json()["reason_code"] == "invalid_base_url"
 
 
+CONNECTION_CHECK_KEYS = {
+    "ok", "method", "latency_ms", "error_code", "error_detail",
+    "models_discovered", "checked_at",
+}
+
+
+def _check(client: TestClient, provider: dict, csrf: str, **body) -> dict:
+    response = client.post(
+        f"/api/v1/model-providers/{provider['id']}/test",
+        json=body,
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
 def test_connection_test_does_not_write_a_run(client: TestClient, fake: FakeOpenAI):
     csrf, _ = _bootstrap(client)
     provider = _create_provider(client, csrf)
     _create_config(client, csrf, provider["id"])
 
-    response = client.post(
-        f"/api/v1/model-providers/{provider['id']}/test",
-        json={},
-        headers={"X-CSRF-Token": csrf},
+    body = _check(client, provider, csrf)
+    assert set(body) == CONNECTION_CHECK_KEYS
+    assert (body["ok"], body["method"], body["error_code"], body["error_detail"]) == (
+        True, "models_list", None, None,
     )
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert body["ok"] is True
-    assert body["error_code"] is None
+    assert body["models_discovered"] == 2
     assert body["latency_ms"] >= 0
-    assert fake.calls[0]["max_tokens"] == 128
+    assert datetime.fromisoformat(body["checked_at"]).utcoffset() == timedelta(0)
+
+    # One catalog request even though an enabled model exists: nothing is generated.
+    assert [(r.method, r.url.path) for r in fake.requests] == [("GET", "/v1/models")]
+    assert fake.requests[0].content == b""
+    assert fake.calls == []
 
     runs = client.get("/api/v1/model-runs").json()
     assert runs["total"] == 0
+
+
+@pytest.mark.parametrize(
+    "status, code",
+    [
+        (400, "http_400"),
+        (401, "auth_failed"),
+        (403, "access_denied"),
+        (404, "free_check_unavailable"),
+        (405, "free_check_unavailable"),
+        (501, "free_check_unavailable"),
+        (429, "rate_limited"),
+        (500, "http_500"),
+        (502, "http_502"),
+        (503, "http_503"),
+    ],
+)
+def test_connection_check_classifies_the_catalog_status(
+    client: TestClient, status: int, code: str
+):
+    custom = FakeOpenAI(models_status=status, models_body={"error": {"message": "x" * 500}})
+    client.app.state.gateway_transport = httpx.MockTransport(custom.handler)
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+
+    body = _check(client, provider, csrf)
+
+    assert (body["ok"], body["error_code"]) == (False, code)
+    assert body["error_detail"] is None and body["models_discovered"] is None
+    assert len(custom.requests) == 1 and custom.calls == []
+
+
+@pytest.mark.parametrize(
+    "failure, code",
+    [
+        (httpx.ReadTimeout, "timeout"),
+        (httpx.ConnectTimeout, "connect_timeout"),
+        (httpx.ConnectError, "connection_failed"),
+        (httpx.ProxyError, "proxy_error"),
+    ],
+)
+def test_connection_check_classifies_transport_failures(
+    client: TestClient, failure, code: str
+):
+    def serve(request: httpx.Request) -> httpx.Response:
+        raise failure("synthetic", request=request)
+
+    client.app.state.gateway_transport = httpx.MockTransport(serve)
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+
+    body = _check(client, provider, csrf)
+
+    assert (body["ok"], body["error_code"], body["error_detail"]) == (False, code, None)
+    assert body["models_discovered"] is None and body["method"] == "models_list"
+
+
+@pytest.mark.parametrize(
+    "cause, code",
+    [(ssl.SSLError("synthetic"), "tls_error"), (socket.gaierror(8, "synthetic"), "dns_error")],
+)
+def test_connection_check_names_tls_and_dns_failures(client: TestClient, cause, code: str):
+    def serve(request: httpx.Request) -> httpx.Response:
+        try:
+            raise cause
+        except Exception as exc:
+            raise httpx.ConnectError("synthetic", request=request) from exc
+
+    client.app.state.gateway_transport = httpx.MockTransport(serve)
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+
+    body = _check(client, provider, csrf)
+
+    assert (body["ok"], body["error_code"]) == (False, code)
+
+
+@pytest.mark.parametrize(
+    "catalog, count",
+    [
+        ({"data": [{"id": "a"}, {"id": " a "}, {"id": "b"}, {"slug": "c"}, "junk", 5]}, 3),
+        ({"data": [{"id": ""}, {"id": "x" * 256}, {"id": None}]}, 0),
+        ({"models": [{"slug": "gpt-a", "visibility": "list"}, {"slug": "gpt-b"}]}, 2),
+        ({"data": None, "models": [{"slug": "z"}]}, 1),
+    ],
+)
+def test_connection_check_counts_unique_ids_in_both_catalog_shapes(
+    client: TestClient, catalog: dict, count: int
+):
+    client.app.state.gateway_transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json=catalog)
+    )
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+
+    body = _check(client, provider, csrf)
+
+    assert (body["ok"], body["models_discovered"], body["error_code"]) == (True, count, None)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [b"not json", b"", b'{"object":"list"}', b'{"data":null}', b"[1, 2]", b'{"data": {"id": "x"}}'],
+)
+def test_connection_check_rejects_an_unreadable_catalog(
+    client: TestClient, payload: bytes
+):
+    client.app.state.gateway_transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, content=payload, headers={"content-type": "application/json"})
+    )
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+
+    body = _check(client, provider, csrf)
+
+    assert (body["ok"], body["error_code"], body["models_discovered"]) == (
+        False, "invalid_response", None,
+    )
+
+
+def test_connection_check_refuses_model_selection_in_the_body(
+    client: TestClient, fake: FakeOpenAI
+):
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+    headers = {"X-CSRF-Token": csrf}
+    for body in ({"model_id": MODEL}, {"discover_only": True}):
+        for endpoint in (f"/api/v1/model-providers/{provider['id']}/test",
+                         "/api/v1/model-providers/test"):
+            rejected = client.post(
+                endpoint, json={**body, "base_url": FAKE_BASE_URL}, headers=headers
+            )
+            assert rejected.status_code == 422, rejected.text
+            assert rejected.json() == {"detail": "invalid_request"}
+    assert fake.requests == []
+
+    # An absent body means the same as an empty one.
+    assert client.post(
+        f"/api/v1/model-providers/{provider['id']}/test", headers=headers
+    ).json()["ok"] is True
 
 
 def test_draft_connection_test_uses_form_values_and_saves_nothing(
@@ -330,10 +499,10 @@ def test_draft_connection_test_uses_form_values_and_saves_nothing(
     assert body["error_code"] is None
     assert body["latency_ms"] >= 0
     assert body["models_discovered"] == 2
-    # The draft key reaches the provider; with no saved model config the
-    # probe pings the first model reported by GET /models.
+    # The draft key reaches the provider's catalog; no model is pinged.
     assert fake.headers[0].get("authorization") == "Bearer draft-key-123"
-    assert fake.calls[0]["model"] == MODEL
+    assert [(r.method, r.url.path) for r in fake.requests] == [("GET", "/v1/models")]
+    assert fake.calls == []
     # The draft key leaks neither through the response nor through the audit.
     assert "draft-key-123" not in json.dumps(body)
     with engine.begin() as connection:
@@ -371,6 +540,7 @@ def test_draft_connection_test_with_provider_reuses_saved_key(
     body = response.json()
     assert body["ok"] is True
     assert fake.headers[0].get("authorization") == "Bearer saved-key-xyz"
+    assert [(r.method, r.url.path) for r in fake.requests] == [("GET", "/v1/models")]
     assert "saved-key-xyz" not in json.dumps(body)
     with engine.begin() as connection:
         rows = connection.execute(
@@ -414,100 +584,83 @@ def test_draft_connection_test_requires_csrf(client: TestClient):
 def test_connection_error_detail_is_returned_and_audited(
     client: TestClient, engine
 ):
+    custom = FakeOpenAI(models_status=401, models_body={"error": {
+        "message": "Incorrect API key provided: secret-key-zai",
+        "type": "invalid_request_error", "code": "invalid_api_key"}})
+    client.app.state.gateway_transport = httpx.MockTransport(custom.handler)
     csrf, _ = _bootstrap(client)
     provider = _create_provider(client, csrf, api_key="secret-key-zai")
     response = client.post(
         f"/api/v1/model-providers/{provider['id']}/test",
-        json={"model_id": "unknown-model"},
+        json={},
         headers={"X-CSRF-Token": csrf},
     )
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["ok"] is False
-    assert body["error_code"] == "http_400"
-    assert "Unknown Model" in body["error_detail"]
-    assert "1211" in body["error_detail"]
+    assert body["error_code"] == "auth_failed"
+    assert body["error_detail"] == "Invalid API key"
     op = response.headers["X-Operation-ID"]
     history = client.get("/api/v1/logs?operation="+op)
     assert history.status_code == 200, history.text
-    assert history.json()["items"][0]["code"] == "http_400"
+    assert history.json()["items"][0]["code"] == "auth_failed"
     filtered = client.get("/api/v1/logs", params={"provider": provider["id"], "stage":"provider_test"})
     assert filtered.status_code == 200 and filtered.json()["items"][0]["operation"] == op
-    assert "secret-key-zai" not in history.text and "Unknown Model" not in history.text
+    assert "secret-key-zai" not in history.text and "Invalid API key" not in history.text
     assert len(body["error_detail"]) <= 300
     # The provider key leaks neither through the response nor through the audit.
     assert "secret-key-zai" not in json.dumps(body)
     with engine.begin() as connection:
         rows = connection.execute(
             text(
-                "select details from audit_event "
+                "select result, details from audit_event "
                 "where action = 'model.provider.test'"
             )
         ).fetchall()
     assert rows
-    for (details,) in rows:
-        assert "Unknown Model" in json.dumps(details)
-        assert "1211" in json.dumps(details)
+    for result, details in rows:
+        assert result == "deny"
+        assert set(details) == {"ok", "method", "error_code", "error_detail", "egress_address"}
+        assert (details["ok"], details["method"], details["error_code"]) == (
+            False, "models_list", "auth_failed")
+        assert details["error_detail"] == "Invalid API key"
         assert "secret-key-zai" not in json.dumps(details)
 
 
-def test_ping_uses_first_model_reported_by_models_endpoint(
+def test_ping_picks_no_model_reported_by_models_endpoint(
     client: TestClient, fake: FakeOpenAI
 ):
     csrf, _ = _bootstrap(client)
     provider = _create_provider(client, csrf)
     # No ModelConfig rows exist for this provider.
-    response = client.post(
-        f"/api/v1/model-providers/{provider['id']}/test",
-        json={},
-        headers={"X-CSRF-Token": csrf},
-    )
-    assert response.status_code == 200, response.text
-    body = response.json()
+    body = _check(client, provider, csrf)
     assert body["ok"] is True
     assert body["error_code"] is None
-    # The chat probe pings the first model from /models, not "default".
-    assert fake.calls[0]["model"] == MODEL
-    # The discovered list is reused: the count matches GET /models.
+    # The catalog is read, never used to choose a model for a hidden ping.
+    assert fake.calls == []
     assert body["models_discovered"] == 2
 
 
-def test_ping_requires_model_id_when_models_list_is_empty(
-    client: TestClient, settings: Settings
-):
+def test_connection_check_accepts_an_empty_catalog(client: TestClient):
     custom = FakeOpenAI(models_data=[])
     client.app.state.gateway_transport = httpx.MockTransport(custom.handler)
     csrf, _ = _bootstrap(client)
     provider = _create_provider(client, csrf)
-    response = client.post(
-        f"/api/v1/model-providers/{provider['id']}/test",
-        json={},
-        headers={"X-CSRF-Token": csrf},
-    )
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert body["ok"] is False
-    assert body["error_code"] == "model_id_required"
+    body = _check(client, provider, csrf)
+    assert body["ok"] is True
+    assert body["error_code"] is None
     assert custom.calls == []
     assert body["models_discovered"] == 0
 
 
-def test_ping_requires_model_id_when_models_endpoint_fails(
-    client: TestClient, settings: Settings
-):
+def test_connection_check_reports_the_status_of_a_failing_catalog(client: TestClient):
     custom = FakeOpenAI(models_status=500)
     client.app.state.gateway_transport = httpx.MockTransport(custom.handler)
     csrf, _ = _bootstrap(client)
     provider = _create_provider(client, csrf)
-    response = client.post(
-        f"/api/v1/model-providers/{provider['id']}/test",
-        json={},
-        headers={"X-CSRF-Token": csrf},
-    )
-    assert response.status_code == 200, response.text
-    body = response.json()
+    body = _check(client, provider, csrf)
     assert body["ok"] is False
-    assert body["error_code"] == "model_id_required"
+    assert body["error_code"] == "http_500"
     assert custom.calls == []
     assert body["models_discovered"] is None
 
@@ -515,12 +668,15 @@ def test_ping_requires_model_id_when_models_endpoint_fails(
 def test_draft_connection_test_returns_error_detail_and_audits_it(
     client: TestClient, engine
 ):
+    custom = FakeOpenAI(models_status=403, models_body={"error": {
+        "message": "Permission denied for key fixture-secret"}})
+    client.app.state.gateway_transport = httpx.MockTransport(custom.handler)
     csrf, _ = _bootstrap(client)
     response = client.post(
         "/api/v1/model-providers/test",
         json={
             "base_url": FAKE_BASE_URL,
-            "model_id": "unknown-model",
+            "api_key": "fixture-secret",
             "timeout_seconds": 30,
         },
         headers={"X-CSRF-Token": csrf},
@@ -528,8 +684,9 @@ def test_draft_connection_test_returns_error_detail_and_audits_it(
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["ok"] is False
-    assert body["error_code"] == "http_400"
-    assert "Unknown Model" in body["error_detail"]
+    assert body["error_code"] == "access_denied"
+    assert body["error_detail"] == "Permission denied"
+    assert custom.calls == []
     with engine.begin() as connection:
         rows = connection.execute(
             text(
@@ -539,7 +696,8 @@ def test_draft_connection_test_returns_error_detail_and_audits_it(
         ).fetchall()
     assert rows
     for (details,) in rows:
-        assert "Unknown Model" in json.dumps(details)
+        assert details["error_detail"] == "Permission denied"
+        assert "fixture-secret" not in json.dumps(details)
 
 
 def test_refresh_models_adds_disabled_configs_and_is_idempotent(
@@ -1098,7 +1256,7 @@ def test_https_private_and_metadata_targets_are_rejected_without_allowlist(
 
 
 @pytest.mark.parametrize("kind", ["openai_compatible", "anthropic_messages", "openai_responses"])
-def test_protocol_draft_without_catalog(client, kind):
+def test_protocol_draft_without_catalog_generates_nothing(client, kind):
     csrf, _ = _bootstrap(client)
     url = "/api/v1/model-providers"
     headers = {"X-CSRF-Token": csrf}
@@ -1106,55 +1264,46 @@ def test_protocol_draft_without_catalog(client, kind):
     if kind != "openai_compatible":
         assert client.post(url+"/test", json=body, headers=headers).status_code == 422
         body["api_key"] = "fixture-secret"
-    calls = []
+    seen = []
 
     def serve(request):
-        if request.method == "GET":
-            return httpx.Response(404)
-        calls.append(request.url.path)
-        wire = json.loads(request.content)
-        assert wire["model"] == "manual"
-        if kind == "openai_compatible":
-            assert "authorization" not in request.headers
-            answer = {"choices":[{"message":{"content":"OK"}}]}
-        elif kind == "anthropic_messages":
-            assert "authorization" not in request.headers
-            assert request.headers["x-api-key"] == "fixture-secret"
-            assert request.headers["anthropic-version"] == "2023-06-01"
-            answer = {"content":[{"type":"text","text":"OK"}]}
-        else:
-            assert request.headers["authorization"] == "Bearer fixture-secret"
-            assert wire["store"] is False
-            answer = {"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}]}
-        return httpx.Response(200, json=answer if len(calls) == 1 else {})
+        seen.append(request)
+        return httpx.Response(404)
 
     client.app.state.gateway_transport = httpx.MockTransport(serve)
-    assert not client.post(url+"/test", json={**body,"discover_only":True}, headers=headers).json()["ok"]
-    assert not calls
-    for ok in (True, False):
-        result = client.post(url+"/test", json={**body,"model_id":"manual"}, headers=headers)
-        assert result.json()["ok"] is ok, result.text
-    path = {"openai_compatible":"/chat/completions","openai_responses":"/responses",
-            "anthropic_messages":"/messages"}[kind]
-    assert all(call.endswith(path) for call in calls)
+    result = client.post(url+"/test", json=body, headers=headers)
+    # Without a catalog endpoint the free check is unavailable there; no chat
+    # request is sent to find out, and the protocol's own headers are used.
+    assert result.status_code == 200, result.text
+    assert {k: result.json()[k] for k in ("ok", "error_code", "error_detail", "models_discovered")} == {
+        "ok": False, "error_code": "free_check_unavailable", "error_detail": None, "models_discovered": None}
+    assert [(r.method, r.url.path, r.content) for r in seen] == [("GET", "/v1/models", b"")]
+    if kind == "openai_compatible":
+        assert "authorization" not in seen[0].headers
+    elif kind == "anthropic_messages":
+        assert "authorization" not in seen[0].headers
+        assert seen[0].headers["x-api-key"] == "fixture-secret"
+        assert seen[0].headers["anthropic-version"] == "2023-06-01"
+    else:
+        assert seen[0].headers["authorization"] == "Bearer fixture-secret"
     created = client.post(url, json={**body,"name":"New"}, headers=headers)
     assert created.status_code == 201 and "fixture-secret" not in created.text
     assert created.json()["provider"]["auth_method"] == ("none" if kind == "openai_compatible" else "api_key")
 
 
 @pytest.mark.parametrize("kind", ["openai_compatible", "anthropic_messages", "openai_responses"])
-def test_discovery_errors_are_safe(client, kind):
+def test_catalog_errors_are_safe(client, kind):
     csrf, _ = _bootstrap(client)
-    body = {"kind": kind, "base_url": FAKE_BASE_URL, "api_key": "fixture-secret",
-            "discover_only": True}
-    for status in (401, 429, 503):
+    body = {"kind": kind, "base_url": FAKE_BASE_URL, "api_key": "fixture-secret"}
+    for status, code in ((401, "auth_failed"), (429, "rate_limited"), (503, "http_503")):
         client.app.state.gateway_transport = httpx.MockTransport(
             lambda request: httpx.Response(status, json={"error": {"message": "fixture-secret"}})
         )
         result = client.post("/api/v1/model-providers/test", json=body,
                              headers={"X-CSRF-Token": csrf})
         assert result.status_code == 200
-        assert result.json()["error_code"] == f"http_{status}"
+        assert result.json()["error_code"] == code
+        assert result.json()["error_detail"] is None
         assert "fixture-secret" not in result.text
 
 
@@ -1171,12 +1320,12 @@ def test_provider_lifecycle_preserves_runs_and_identity(client, fake):
     assert changed.status_code == 200 and "fixture-" not in changed.text
     assert changed.json()["provider"]["name"] == "Renamed"
     assert client.post(url+"/refresh-models", headers=headers).json()["ok"]
-    assert client.post(url+"/test", json={"model_id": MODEL}, headers=headers).json()["ok"]
+    assert client.post(url+"/test", json={}, headers=headers).json()["ok"]
     assert fake.headers[-1]["authorization"] == "Bearer fixture-next"
     assert client.patch(url, json={"is_enabled": False}, headers=headers).status_code == 200
     requests = len(fake.headers)
     for endpoint, payload in (
-        (url + "/test", {"model_id": MODEL}),
+        (url + "/test", {}),
         ("/api/v1/model-providers/test", {"provider_id": provider["id"], "base_url": FAKE_BASE_URL}),
     ):
         rejected = client.post(endpoint, headers=headers, json=payload)
@@ -1195,3 +1344,854 @@ def test_provider_lifecycle_preserves_runs_and_identity(client, fake):
     assert resumed["status"] == "ok"
     assert resumed["actual_model_id"] == original["actual_model_id"]
     assert resumed["config_revision_id"] == original["config_revision_id"]
+
+
+# --- Context and answer limits (§8) ----------------------------------------
+
+
+def _patch_config(client: TestClient, csrf: str, config_id: str, **patch) -> dict:
+    response = client.patch(
+        f"/api/v1/model-configs/{config_id}", json=patch, headers={"X-CSRF-Token": csrf}
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["config"]
+
+
+def _colleague_with_limit(
+    client: TestClient, csrf: str, config_id: str, max_tokens: int, handle: str
+) -> dict:
+    response = client.post(
+        "/api/v1/colleagues",
+        json={
+            "name": "Bob",
+            "handle": handle,
+            "role": "developer",
+            "persona_text": "You are Bob.",
+            "model_config_id": config_id,
+            "max_tokens": max_tokens,
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["colleague"]
+
+
+def _wire_limit(client: TestClient, config: dict, colleague: dict | None = None) -> int:
+    """The ``max_tokens`` of the request formed for this saved configuration."""
+    sent: list[dict] = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "model": MODEL,
+                "choices": [
+                    {"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}
+                ],
+                "usage": {"prompt_tokens": 11, "completion_tokens": 2},
+            },
+        )
+
+    with client.app.state.sessionmaker() as db:
+        gateway_service.complete(
+            db,
+            settings=client.app.state.settings,
+            actor_id=None,
+            colleague_id=uuid.UUID(colleague["id"]) if colleague else None,
+            project_id=None,
+            purpose="chat",
+            messages=[{"role": "user", "content": "hi"}],
+            model_config_id=uuid.UUID(config["id"]),
+            transport=httpx.MockTransport(serve),
+        )
+    assert len(sent) == 1
+    return sent[0]["max_tokens"]
+
+
+def _listed_limits(client: TestClient, config_id: str) -> dict:
+    listed = {c["id"]: c for c in client.get("/api/v1/model-configs").json()["configs"]}
+    return listed[config_id]["limits"]
+
+
+def test_model_limits_are_returned_with_their_sources(client: TestClient):
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+    for legacy in [provider]:
+        assert legacy["max_output_tokens"] is None
+        assert client.patch(f"/api/v1/model-providers/{legacy['id']}", json={"max_output_tokens": 1024},
+                            headers={"X-CSRF-Token": csrf}).status_code == 200
+    response = client.post(
+        "/api/v1/model-configs",
+        json={
+            "provider_id": provider["id"],
+            "model_id": "wide",
+            "display_name": "Wide",
+            "context_window": 131072,
+            "context_window_declared": 200000,
+            "max_output_tokens": 4096,
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert response.status_code == 201, response.text
+    config = response.json()["config"]
+    assert (config["context_window"], config["context_window_declared"]) == (131072, 200000)
+    assert config["max_output_tokens"] == 4096
+    # The model sets the window and the full answer ceiling is reserved.
+    assert config["limits"] == {
+        "declared": 200000,
+        "chosen": 131072,
+        "system_limit": None,
+        "reserve_floor": 512,
+        "reserve": 1024,
+        "effective_context": 131072,
+        "effective_prompt": 131072 - 1024,
+        "limited_by": "model",
+        "max_output": {"model": 4096, "provider": 1024, "colleague": None, "effective": 1024},
+    }
+
+    plain = _create_config(client, csrf, provider["id"])
+    # An unknown maximum and an unset answer limit are reported as unknown, never as 8192/1024.
+    assert (plain["context_window_declared"], plain["max_output_tokens"]) == (None, None)
+    assert plain["limits"]["declared"] is None
+    assert plain["limits"]["max_output"] == {
+        "model": None, "provider": 1024, "colleague": None, "effective": 1024,
+    }
+
+    narrow = _patch_config(client, csrf, config["id"], context_window=4096)
+    assert narrow["context_window_declared"] == 200000
+    assert (narrow["limits"]["effective_context"], narrow["limits"]["effective_prompt"]) == (
+        4096, 4096 - 1024,
+    )
+    assert narrow["limits"]["limited_by"] == "model"
+
+    # Any positive integer is kept as is: no rounding to a scale step.
+    exact = _patch_config(client, csrf, config["id"], context_window=100000)
+    assert exact["context_window"] == exact["limits"]["chosen"] == 100000
+    assert _listed_limits(client, config["id"]) == exact["limits"]
+
+    unknown = _patch_config(
+        client, csrf, plain["id"], context_window=272000, context_window_declared=None
+    )
+    assert unknown["limits"]["declared"] is None
+    assert (unknown["limits"]["chosen"], unknown["limits"]["effective_context"]) == (
+        272000, 272000,
+    )
+    assert unknown["limits"]["limited_by"] == "model"
+
+    cleared = _patch_config(
+        client, csrf, config["id"], context_window_declared=None, max_output_tokens=None
+    )
+    assert (cleared["context_window_declared"], cleared["max_output_tokens"]) == (None, None)
+
+    # A window no larger than the reserve leaves no prompt budget, never a negative one.
+    tiny = _patch_config(client, csrf, plain["id"], context_window=512)
+    assert (tiny["limits"]["effective_context"], tiny["limits"]["effective_prompt"]) == (512, 0)
+    tinier = _patch_config(client, csrf, plain["id"], context_window=100)
+    assert (tinier["limits"]["effective_context"], tinier["limits"]["effective_prompt"]) == (
+        100, 0,
+    )
+
+
+def test_catalog_completeness_and_runtime_cap(client):
+    csrf, _ = _bootstrap(client)
+    headers = {"X-CSRF-Token": csrf}
+    provider = _create_provider(client, csrf)
+    url = f"/api/v1/model-providers/{provider['id']}/refresh-models"
+    items = [{"id": str(i)} for i in range(5)]
+    items[0].update(context_length=872000, max_output_tokens=8192)
+
+    def sync(data, **meta):
+        client.app.state.gateway_transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"data": data, **meta}))
+        return client.post(url, headers=headers).json()
+
+    def rows():
+        return {r["model_id"]: r for r in client.get("/api/v1/model-configs").json()["configs"]}
+
+    assert sync(items)["created"] == 5
+    initial = rows()["0"]
+    assert initial["context_window"] == initial["context_window_declared"] == 872000
+    assert initial["limits"]["max_output"]["effective"] == 8192
+    path = "/api/v1/model-configs/" + initial["id"]
+    assert client.patch(path, json={"context_window": 900000}, headers=headers).status_code == 422
+    _patch_config(client, csrf, initial["id"], context_window_declared=900000, is_enabled=True)
+    assert sync(items[:4], has_more=True)["created"] == 0
+    assert rows()["4"]["catalog_present"] is True
+    items[0]["meta"] = {"n_ctx": 65536}
+    for _ in range(2):
+        result = sync(items[:4])
+        assert (result["models_discovered"], result["created"]) == (4, 0)
+    current = rows()
+    assert len(current) == 5 and not current["4"]["catalog_present"]
+    assert current["0"]["is_enabled"] and current["0"]["manual_context"]
+    assert current["0"]["context_window_declared"] == 900000
+    assert current["0"]["context_window"] == 872000
+    assert current["0"]["limits"]["effective_context"] == 65536
+    assert client.patch(path, json={"context_window": 65537}, headers=headers).status_code == 422
+
+
+def test_model_limits_reject_invalid_values(client: TestClient):
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+    headers = {"X-CSRF-Token": csrf}
+    base = {"provider_id": provider["id"], "model_id": "wide", "display_name": "Wide"}
+    url = "/api/v1/model-configs"
+    for field, value in (
+        ("context_window", 0),
+        ("context_window_declared", 0),
+        ("context_window_declared", -1),
+        ("max_output_tokens", 0),
+        ("max_output_tokens", -5),
+    ):
+        created = client.post(url, json={**base, field: value}, headers=headers)
+        assert created.status_code == 422, created.text
+        assert created.json()["detail"][0]["loc"] == ["body", field]
+    exceeds = client.post(
+        url,
+        json={**base, "context_window": 131072, "context_window_declared": 65536},
+        headers=headers,
+    )
+    assert exceeds.status_code == 422, exceeds.text
+    assert exceeds.json()["reason_code"] == "context_exceeds_declared"
+    assert client.get(url).json()["configs"] == []
+
+    config = _create_config(client, csrf, provider["id"], model_id="wide")
+    config_url = f"{url}/{config['id']}"
+    for field, value in (
+        ("context_window", 0),
+        ("context_window_declared", 0),
+        ("max_output_tokens", -5),
+    ):
+        rejected = client.patch(config_url, json={field: value}, headers=headers)
+        assert rejected.status_code == 422, rejected.text
+        assert rejected.json()["detail"][0]["loc"] == ["body", field]
+    _patch_config(
+        client, csrf, config["id"], context_window=65536, context_window_declared=65536
+    )
+    # Raising the chosen window above the declared maximum is refused...
+    rejected = client.patch(config_url, json={"context_window": 65537}, headers=headers)
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["reason_code"] == "context_exceeds_declared"
+    # ...and so is lowering the declared maximum below the chosen window.
+    rejected = client.patch(config_url, json={"context_window_declared": 32768}, headers=headers)
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["reason_code"] == "context_exceeds_declared"
+    current = client.get(url).json()["configs"][0]
+    assert (current["context_window"], current["context_window_declared"]) == (65536, 65536)
+
+    # A patch is judged by its result: both values may move together.
+    moved = _patch_config(
+        client, csrf, config["id"], context_window=100000, context_window_declared=100000
+    )
+    assert (moved["context_window"], moved["context_window_declared"]) == (100000, 100000)
+    moved = _patch_config(
+        client, csrf, config["id"], context_window=1048576, context_window_declared=1048576
+    )
+    assert moved["limits"]["chosen"] == 1048576 and moved["limits"]["limited_by"] == "model"
+
+
+def test_model_limits_follow_the_bound_colleague_without_per_row_queries(
+    client: TestClient,
+):
+    csrf, _ = _bootstrap(client)
+    providers = [_create_provider(client, csrf, name=f"P{index}") for index in range(3)]
+    for legacy in providers:
+        assert legacy["max_output_tokens"] is None
+        assert client.patch(f"/api/v1/model-providers/{legacy['id']}", json={"max_output_tokens": 1024},
+                            headers={"X-CSRF-Token": csrf}).status_code == 200
+    configs = [
+        _create_config(client, csrf, provider["id"], model_id=f"m-{outer}-{inner}")
+        for outer, provider in enumerate(providers)
+        for inner in range(3)
+    ]
+    _create_colleague(client, csrf, configs[0]["id"])
+    _colleague_with_limit(client, csrf, configs[4]["id"], 512, "bob")
+
+    statements: list[str] = []
+    engine = client.app.state.engine
+
+    def record(connection, cursor, statement, parameters, context, many) -> None:
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        response = client.get("/api/v1/model-configs")
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert response.status_code == 200, response.text
+    limits = {config["id"]: config["limits"] for config in response.json()["configs"]}
+
+    assert limits[configs[0]["id"]]["max_output"] == {
+        "model": None, "provider": 1024, "colleague": 64, "effective": 64,
+    }
+    assert limits[configs[4]["id"]]["max_output"] == {
+        "model": None, "provider": 1024, "colleague": 512, "effective": 512,
+    }
+    assert limits[configs[8]["id"]]["max_output"] == {
+        "model": None, "provider": 1024, "colleague": None, "effective": 1024,
+    }
+    # One query per table for the whole list, whatever the number of models.
+    for table in ("model_config", "model_provider", "colleague_revision"):
+        assert sum(f"FROM {table}" in statement for statement in statements) == 1, table
+
+
+def test_request_carries_the_effective_answer_limit(client: TestClient):
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+    config = _create_config(client, csrf, provider["id"])
+    colleague = _colleague_with_limit(client, csrf, config["id"], 512, "bob")
+    provider_url = f"/api/v1/model-providers/{provider['id']}"
+    config_url = f"/api/v1/model-configs/{config['id']}"
+    headers = {"X-CSRF-Token": csrf}
+
+    def provider_cap(value: int) -> None:
+        patched = client.patch(
+            provider_url, json={"max_output_tokens": value}, headers=headers
+        )
+        assert patched.status_code == 200, patched.text
+
+    def model_cap(value: int | None) -> None:
+        assert client.patch(config_url, json={"max_output_tokens": value}, headers=headers).status_code == 200
+
+    def chosen(value: int) -> None:
+        assert client.patch(config_url, json={"context_window": value}, headers=headers).status_code == 200
+
+    assert provider["max_output_tokens"] is None
+    assert _wire_limit(client, config) == 2048
+    model_cap(8192)
+    assert _wire_limit(client, config) == 8192
+    model_cap(None)
+    provider_cap(1024)
+    # provider 1024, model none, colleague none -> 1024
+    assert _wire_limit(client, config) == 1024
+    # model 4096 -> the provider still cuts at 1024
+    model_cap(4096)
+    assert _wire_limit(client, config) == 1024
+    # provider 8192, model 4096 -> 4096
+    provider_cap(8192)
+    assert _wire_limit(client, config) == 4096
+    # the colleague's own limit: 512
+    assert _wire_limit(client, config, colleague) == 512
+    # the chosen window caps the answer as well: 4096 < 8192
+    model_cap(None)
+    chosen(4096)
+    assert _wire_limit(client, config) == 4096
+    assert _wire_limit(client, config, colleague) == 512
+    # a bigger chosen window is bound by the system policy, not by the number entered
+    chosen(272000)
+    assert _listed_limits(client, config["id"])["limited_by"] == "model"
+    assert _wire_limit(client, config) == 8192
+    limits = _listed_limits(client, config["id"])["max_output"]
+    assert limits == {"model": None, "provider": 8192, "colleague": 512, "effective": 512}
+    assert limits["effective"] == _wire_limit(client, config, colleague)
+
+
+def test_refresh_models_fills_the_declared_context_from_provider_metadata(
+    client: TestClient, engine
+):
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+    known = _create_config(client, csrf, provider["id"], model_id="big")
+    _patch_config(client, csrf, known["id"], context_window=65536)
+    catalog = [
+        {"id": "big", "name": "Big", "context_length": 262144},
+        {"id": "both", "context_window": 32768, "max_context_window": 131072},
+        {"id": "small", "context_length": 4096},
+        {"id": "plain"},
+    ]
+    headers = {"X-CSRF-Token": csrf}
+    refresh = f"/api/v1/model-providers/{provider['id']}/refresh-models"
+    client.app.state.gateway_transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"data": catalog})
+    )
+    response = client.post(refresh, headers=headers)
+    assert response.status_code == 200, response.text
+    assert (response.json()["ok"], response.json()["created"]) == (True, 3)
+
+    def by_model() -> dict:
+        return {c["model_id"]: c for c in client.get("/api/v1/model-configs").json()["configs"]}
+
+    listed = by_model()
+    assert (listed["big"]["context_window_declared"], listed["big"]["context_window"]) == (
+        262144, 65536,
+    )
+    assert listed["both"]["context_window_declared"] == 131072
+    assert listed["both"]["runtime_context"] == listed["both"]["context_window"] == 32768
+    assert (listed["small"]["context_window_declared"], listed["small"]["context_window"]) == (
+        4096, 4096,
+    )
+    assert (listed["plain"]["context_window_declared"], listed["plain"]["context_window"]) == (
+        None, 8192,
+    )
+    assert listed["big"]["is_enabled"] is True and listed["big"]["is_default"] is False
+    for model in ("both", "small", "plain"):
+        assert (listed[model]["is_enabled"], listed[model]["is_default"]) == (False, False)
+        assert (listed[model]["cost_input_per_1k"], listed[model]["cost_output_per_1k"]) == (
+            None, None,
+        )
+
+    # The codex catalog shape is read the same way; entries not marked for listing are skipped.
+    codex = _create_provider(client, csrf, name="Codex shape")
+    client.app.state.gateway_transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"models": [
+            {"slug": "gpt-a", "display_name": "GPT A", "visibility": "list",
+             "max_context_window": 272000},
+            {"slug": "gpt-b", "visibility": "hide", "max_context_window": 999999},
+            {"slug": "gpt-c", "visibility": "list"},
+        ]})
+    )
+    response = client.post(f"/api/v1/model-providers/{codex['id']}/refresh-models", headers=headers)
+    body = response.json()
+    assert (body["ok"], body["models_discovered"], body["created"]) == (True, 2, 2)
+    listed = by_model()
+    assert (listed["gpt-a"]["display_name"], listed["gpt-a"]["context_window_declared"]) == (
+        "GPT A", 272000,
+    )
+    assert (listed["gpt-c"]["display_name"], listed["gpt-c"]["context_window_declared"]) == (
+        "gpt-c", None,
+    )
+    assert "gpt-b" not in listed
+
+    # A second refresh creates nothing; only a changed reported maximum updates a row.
+    catalog[0]["context_length"] = 400000
+    client.app.state.gateway_transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"data": catalog})
+    )
+    response = client.post(refresh, headers=headers)
+    assert (response.json()["ok"], response.json()["created"]) == (True, 0)
+    listed = by_model()
+    assert (listed["big"]["context_window_declared"], listed["big"]["context_window"]) == (
+        400000, 65536,
+    )
+    assert listed["big"]["is_enabled"] is True
+    with engine.begin() as connection:
+        assert connection.execute(
+            text("select count(*) from model_config where provider_id = :pid"),
+            {"pid": provider["id"]},
+        ).scalar_one() == 4
+
+
+# --- Model check (§7, №10) --------------------------------------------------
+
+
+MODEL_CHECK_KEYS = {
+    "ok", "model_id", "provider_id", "config_id", "checked_at", "duration_ms",
+    "error_code", "error_detail", "limits",
+}
+CHECK_SECRET = "fixture-secret-000"
+
+
+def _serve(status: int, payload):
+    """A transport answering ``payload`` (bytes, JSON or an exception class to raise)."""
+    def serve(request: httpx.Request) -> httpx.Response:
+        if isinstance(payload, type):
+            raise payload("synthetic", request=request)
+        if isinstance(payload, bytes):
+            return httpx.Response(status, content=payload, headers={"content-type": "text/plain"})
+        return httpx.Response(status, json=payload)
+    return serve
+
+
+def _check_model(client: TestClient, csrf: str, config_id: str) -> dict:
+    response = client.post(
+        f"/api/v1/model-configs/{config_id}/check", json={}, headers={"X-CSRF-Token": csrf}
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _audits(engine, action: str) -> list:
+    with engine.begin() as connection:
+        return connection.execute(
+            text(
+                "select actor_participant_id, target_type, target_id, result, details "
+                "from audit_event where action = :action"
+            ),
+            {"action": action},
+        ).fetchall()
+
+
+@pytest.mark.parametrize(
+    "status, payload, code, detail",
+    [
+        (200, {"choices": [{"message": {"content": "pong"}, "finish_reason": "stop"}]}, None, None),
+        (200, {"choices": [{"message": {"content": "pong"}, "finish_reason": "length"}]}, None, None),
+        (200, {"choices": [{"message": {"content": "   "}, "finish_reason": "length"}]},
+         "limit_exhausted", None),
+        (200, {"choices": [{"message": {"content": None, "reasoning_content": "private reasoning"},
+                            "finish_reason": "length"}]}, "limit_exhausted", None),
+        (200, {"choices": [{"message": {"content": ""}, "finish_reason": "stop"}]}, "empty_response", None),
+        (200, {"choices": [{"message": {"content": None}, "finish_reason": "stop"}]}, "empty_response", None),
+        (200, b"<html>not an answer</html>", "incompatible_format", None),
+        (200, {"object": "list", "data": []}, "incompatible_format", None),
+        (200, {"choices": []}, "incompatible_format", None),
+        (200, {"choices": ["unexpected"]}, "incompatible_format", None),
+        (200, {"choices": [{"text": "no message"}]}, "incompatible_format", None),
+        (200, {"choices": [{"message": {"content": [{"type": "text", "text": "a list"}]},
+                           "finish_reason": "stop"}]}, "incompatible_format", None),
+        (200, {"error": {"message": "private upstream text"}}, "incompatible_format", None),
+        (401, {"error": {"message": "Incorrect API key provided: " + CHECK_SECRET, "code": "invalid_api_key"}},
+         "access_denied", "Invalid API key"),
+        (403, {"error": {"message": "Permission denied for this model"}}, "access_denied", "Permission denied"),
+        (429, {"error": {"message": "You exceeded your current quota", "type": "insufficient_quota",
+                         "code": "insufficient_quota"}}, "quota_exceeded", "Insufficient quota"),
+        (429, {"error": {"code": 1113, "message": "private balance text"}},
+         "quota_exceeded", "Insufficient balance"),
+        (429, {"error": {"message": "Rate limit exceeded"}}, "rate_limited", "Rate limit exceeded"),
+        (429, {"error": {"message": "private throttle text"}}, "rate_limited", None),
+        (500, {"error": {"message": "private server text"}}, "http_500", None),
+        (404, {"error": {"code": "1211", "message": "private model text"}}, "http_404", "Unknown Model"),
+        (503, None, "http_503", None),
+    ],
+)
+def test_model_check_classifies_the_outcome_of_one_request(
+    client: TestClient, engine, status: int, payload, code: str | None, detail: str | None
+):
+    serve = _serve(status, payload)
+    seen: list[httpx.Request] = []
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return serve(request)
+
+    client.app.state.gateway_transport = httpx.MockTransport(transport)
+    csrf, owner = _bootstrap(client)
+    provider = _create_provider(client, csrf, api_key=CHECK_SECRET)
+    for legacy in [provider]:
+        assert legacy["max_output_tokens"] is None
+        assert client.patch(f"/api/v1/model-providers/{legacy['id']}", json={"max_output_tokens": 1024},
+                            headers={"X-CSRF-Token": csrf}).status_code == 200
+    config = _create_config(client, csrf, provider["id"])
+
+    response = client.post(
+        f"/api/v1/model-configs/{config['id']}/check", json={}, headers={"X-CSRF-Token": csrf}
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert set(body) == MODEL_CHECK_KEYS
+    assert body["ok"] is (code is None)
+    assert (body["error_code"], body["error_detail"]) == (code, detail)
+    assert (body["model_id"], body["provider_id"], body["config_id"]) == (
+        MODEL, provider["id"], config["id"],
+    )
+    assert isinstance(body["duration_ms"], int) and body["duration_ms"] >= 0
+    assert datetime.fromisoformat(body["checked_at"]).utcoffset() == timedelta(0)
+    assert body["limits"]["max_output"]["effective"] == 1024
+
+    # Exactly one request whatever happened (no automatic retry): the saved
+    # model, one short message, the fixed answer allowance.
+    assert len(seen) == 1
+    assert (seen[0].method, seen[0].url.path) == ("POST", "/v1/chat/completions")
+    assert json.loads(seen[0].content) == {
+        "model": MODEL, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 128,
+    }
+    # Neither the key nor any provider text (answer, reasoning, error) comes back
+    # or reaches the journals.
+    for private in (CHECK_SECRET, "pong", "private", "a list", "Incorrect API key"):
+        assert private not in response.text
+    for tab in ("models", "audit"):
+        journal = client.get("/api/v1/logs", params={"tab": tab})
+        assert journal.status_code == 200, journal.text
+        for private in (CHECK_SECRET, "pong", "private"):
+            assert private not in journal.text
+
+    audits = _audits(engine, "model.config.check")
+    assert len(audits) == 1
+    actor, target_type, target_id, result, details = audits[0]
+    assert (actor, target_type, target_id) == (uuid.UUID(owner), "model_config", config["id"])
+    assert result == ("allow" if code is None else "deny")
+    assert set(details) == {"ok", "error_code", "duration_ms"}
+    assert (details["ok"], details["error_code"]) == (code is None, code)
+    assert details["duration_ms"] == body["duration_ms"]
+    assert client.get("/api/v1/model-runs").json()["total"] == 0
+
+
+@pytest.mark.parametrize(
+    "failure, code",
+    [
+        (httpx.ReadTimeout, "timeout"),
+        (httpx.ConnectTimeout, "connect_timeout"),
+        (httpx.ConnectError, "connection_failed"),
+        (httpx.ProxyError, "proxy_error"),
+    ],
+)
+def test_model_check_classifies_transport_failures_without_retrying(
+    client: TestClient, engine, failure, code: str
+):
+    seen: list[httpx.Request] = []
+    serve = _serve(0, failure)
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return serve(request)
+
+    client.app.state.gateway_transport = httpx.MockTransport(transport)
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf, api_key=CHECK_SECRET)
+    config = _create_config(client, csrf, provider["id"])
+
+    body = _check_model(client, csrf, config["id"])
+
+    assert (body["ok"], body["error_code"], body["error_detail"]) == (False, code, None)
+    assert len(seen) == 1
+    assert _audits(engine, "model.config.check")[0][3] == "deny"
+
+
+@pytest.mark.parametrize(
+    "kind, path, answered, exhausted, empty, wire_key",
+    [
+        (
+            "openai_responses",
+            "/v1/responses",
+            {"status": "completed",
+             "output": [{"type": "message", "content": [{"type": "output_text", "text": "OK"}]}]},
+            {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}, "output": []},
+            {"status": "completed", "output": [{"type": "reasoning", "summary": []}]},
+            "max_output_tokens",
+        ),
+        (
+            "anthropic_messages",
+            "/v1/messages",
+            {"content": [{"type": "text", "text": "OK"}], "stop_reason": "end_turn"},
+            {"content": [], "stop_reason": "max_tokens"},
+            {"content": [{"type": "thinking", "thinking": "private reasoning"}], "stop_reason": "end_turn"},
+            "max_tokens",
+        ),
+    ],
+)
+def test_model_check_reads_each_protocol(
+    client: TestClient, kind, path, answered, exhausted, empty, wire_key
+):
+    csrf, _ = _bootstrap(client)
+    created = client.post(
+        "/api/v1/model-providers",
+        json={"name": kind, "kind": kind, "base_url": FAKE_BASE_URL, "api_key": CHECK_SECRET},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert created.status_code == 201, created.text
+    provider = created.json()["provider"]
+    config = _create_config(client, csrf, provider["id"])
+    seen: list[httpx.Request] = []
+
+    def transport(answer):
+        serve = _serve(200, answer)
+
+        def handle(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return serve(request)
+
+        client.app.state.gateway_transport = httpx.MockTransport(handle)
+
+    transport(answered)
+    assert _check_model(client, csrf, config["id"])["ok"] is True
+    transport(exhausted)
+    body = _check_model(client, csrf, config["id"])
+    assert (body["ok"], body["error_code"]) == (False, "limit_exhausted")
+    transport(empty)
+    body = _check_model(client, csrf, config["id"])
+    assert (body["ok"], body["error_code"]) == (False, "empty_response")
+
+    assert [(request.method, request.url.path) for request in seen] == [("POST", path)] * 3
+    for request in seen:
+        wire = json.loads(request.content)
+        assert wire["model"] == MODEL and wire[wire_key] == 128
+        assert CHECK_SECRET not in json.dumps(body)
+        if kind == "anthropic_messages":
+            assert "authorization" not in request.headers
+            assert request.headers["x-api-key"] == CHECK_SECRET
+        else:
+            assert request.headers["authorization"] == f"Bearer {CHECK_SECRET}"
+    assert "private reasoning" not in json.dumps(body)
+
+
+def test_model_check_is_an_admin_action_on_the_saved_configuration(
+    client: TestClient, fake: FakeOpenAI
+):
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+    config = _create_config(client, csrf, provider["id"])
+    url = f"/api/v1/model-configs/{config['id']}/check"
+    headers = {"X-CSRF-Token": csrf}
+
+    assert client.post(url).status_code == 403
+    # Nothing in the body can override what is checked.
+    for body in ({"model_id": "other"}, {"provider_id": str(uuid.uuid4())}, {"max_tokens": 4096}):
+        rejected = client.post(url, json=body, headers=headers)
+        assert rejected.status_code == 422, rejected.text
+    assert fake.requests == []
+
+    # An absent body means the same as an empty one.
+    bare = client.post(url, headers=headers)
+    assert bare.status_code == 200, bare.text
+    assert bare.json()["ok"] is True
+    assert len(fake.calls) == 1
+
+    missing = client.post(f"/api/v1/model-configs/{uuid.uuid4()}/check", json={}, headers=headers)
+    assert missing.status_code == 404
+
+    created = client.post(
+        "/api/v1/participants",
+        json={
+            "handle": OTHER_HANDLE,
+            "display_name": "Other",
+            "email": OTHER_EMAIL,
+            "password": OTHER_PASSWORD,
+        },
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    client.cookies.clear()
+    other_csrf = _login(client, email=OTHER_EMAIL, password=OTHER_PASSWORD)
+    denied = client.post(url, json={}, headers={"X-CSRF-Token": other_csrf})
+    assert denied.status_code == 403, denied.text
+    assert len(fake.calls) == 1
+
+
+def test_model_check_sends_nothing_through_a_paused_provider(
+    client: TestClient, fake: FakeOpenAI, engine
+):
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+    config = _create_config(client, csrf, provider["id"])
+    headers = {"X-CSRF-Token": csrf}
+    paused = client.patch(
+        f"/api/v1/model-providers/{provider['id']}", json={"is_enabled": False}, headers=headers
+    )
+    assert paused.status_code == 200, paused.text
+
+    response = client.post(f"/api/v1/model-configs/{config['id']}/check", json={}, headers=headers)
+
+    assert response.status_code == 409, response.text
+    assert response.json()["reason_code"] == "provider_disabled"
+    assert fake.requests == []
+    assert _audits(engine, "model.config.check") == []
+
+    assert client.patch(
+        f"/api/v1/model-providers/{provider['id']}", json={"is_enabled": True}, headers=headers
+    ).status_code == 200
+    assert _check_model(client, csrf, config["id"])["ok"] is True
+
+
+def test_model_check_is_rate_limited_per_model(
+    client: TestClient, fake: FakeOpenAI, engine, settings: Settings
+):
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+    first = _create_config(client, csrf, provider["id"], model_id="one")
+    second = _create_config(client, csrf, provider["id"], model_id="two")
+    headers = {"X-CSRF-Token": csrf}
+
+    for _ in range(settings.gateway_test_rate_limit_max):
+        assert _check_model(client, csrf, first["id"])["ok"] is True
+    limited = client.post(f"/api/v1/model-configs/{first['id']}/check", json={}, headers=headers)
+    assert limited.status_code == 429, limited.text
+    assert limited.json()["reason_code"] == "rate_limited"
+
+    # Each model has its own allowance; a refused check sends nothing.
+    assert _check_model(client, csrf, second["id"])["ok"] is True
+    assert len(fake.calls) == settings.gateway_test_rate_limit_max + 1
+    assert len(_audits(engine, "model.config.check")) == settings.gateway_test_rate_limit_max + 1
+
+
+def test_model_check_respects_the_saved_answer_limit(client: TestClient):
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+    config = _create_config(client, csrf, provider["id"])
+    seen: list[dict] = []
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+        )
+
+    client.app.state.gateway_transport = httpx.MockTransport(transport)
+    assert _check_model(client, csrf, config["id"])["ok"] is True
+    _patch_config(client, csrf, config["id"], max_output_tokens=64)
+    body = _check_model(client, csrf, config["id"])
+    assert body["ok"] is True and body["limits"]["max_output"]["effective"] == 64
+
+    assert [wire["max_tokens"] for wire in seen] == [128, 64]
+
+
+# --- Provider and model listings (§5-§7) ------------------------------------
+
+
+def test_provider_auth_methods_and_model_counts_follow_the_kind(client: TestClient):
+    """Each provider kind lists its authorization methods; the listing and the
+    create/patch answers carry the total and enabled model counts."""
+    csrf, _ = _bootstrap(client)
+    headers = {"X-CSRF-Token": csrf}
+    expected = {
+        "openai_compatible": ["none", "api_key"],
+        "anthropic_messages": ["api_key"],
+        "openai_responses": ["api_key", "account"],
+    }
+    created: dict[str, dict] = {}
+    for kind, methods in expected.items():
+        response = client.post(
+            "/api/v1/model-providers",
+            json={
+                "name": kind,
+                "base_url": FAKE_BASE_URL,
+                "kind": kind,
+                **({} if kind == "openai_compatible" else {"api_key": "fixture-secret"}),
+            },
+            headers=headers,
+        )
+        assert response.status_code == 201, response.text
+        provider = response.json()["provider"]
+        assert provider["auth_methods"] == methods
+        assert provider["auth_method"] == ("none" if kind == "openai_compatible" else "api_key")
+        assert (provider["models_total"], provider["models_enabled"]) == (0, 0)
+        created[kind] = provider
+
+    listed = {p["id"]: p for p in client.get("/api/v1/model-providers").json()["providers"]}
+    for kind, provider in created.items():
+        assert listed[provider["id"]]["auth_methods"] == expected[kind]
+        assert (listed[provider["id"]]["models_total"], listed[provider["id"]]["models_enabled"]) == (
+            0, 0,
+        )
+
+    compatible = created["openai_compatible"]
+    first = _create_config(client, csrf, compatible["id"], model_id="one")
+    second = _create_config(client, csrf, compatible["id"], model_id="two")
+    # A freshly created model is enabled by the column default; one stays off.
+    assert (first["is_enabled"], second["is_enabled"]) == (True, True)
+    off = client.patch(
+        f"/api/v1/model-configs/{second['id']}", json={"is_enabled": False}, headers=headers
+    )
+    assert off.status_code == 200, off.text
+
+    # PATCH of the provider answers the counts too: one of the two is enabled.
+    patched = client.patch(
+        f"/api/v1/model-providers/{compatible['id']}",
+        json={"name": "Renamed"},
+        headers=headers,
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["provider"]["auth_methods"] == ["none", "api_key"]
+    assert (patched.json()["provider"]["models_total"], patched.json()["provider"]["models_enabled"]) == (
+        2, 1,
+    )
+    assert patched.json()["provider"]["name"] == "Renamed"
+
+    listed = {p["id"]: p for p in client.get("/api/v1/model-providers").json()["providers"]}
+    assert (listed[compatible["id"]]["models_total"], listed[compatible["id"]]["models_enabled"]) == (
+        2, 1,
+    )
+    assert listed[compatible["id"]]["name"] == "Renamed"
+    for kind in ("anthropic_messages", "openai_responses"):
+        assert listed[created[kind]["id"]]["models_total"] == 0
+        assert listed[created[kind]["id"]]["models_enabled"] == 0
+
+    # Enabling the second one moves the enabled counter without touching the total.
+    on = client.patch(
+        f"/api/v1/model-configs/{second['id']}", json={"is_enabled": True}, headers=headers
+    )
+    assert on.status_code == 200, on.text
+    listed = {p["id"]: p for p in client.get("/api/v1/model-providers").json()["providers"]}
+    assert (listed[compatible["id"]]["models_total"], listed[compatible["id"]]["models_enabled"]) == (
+        2, 2,
+    )

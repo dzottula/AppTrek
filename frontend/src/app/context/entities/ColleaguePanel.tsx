@@ -13,6 +13,8 @@ import { formatDateTime } from '../../../app/dates';
 import { isModelActive } from '../../settings/pmStatus';
 import { nameFor, useParticipantNames } from '../../../app/participantNames';
 import { ErrorBanner } from '../../../components/ErrorBanner';
+import { SecretaryEditor } from '../../settings/SecretaryEditor';
+import { useLocation } from 'react-router-dom';
 import { useI18n } from '../../../i18n';
 import type { TranslationKey } from '../../../i18n/ru';
 import {
@@ -71,7 +73,8 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
   const { session } = useAuth();
   const names = useParticipantNames();
 
-  const [tab, setTab] = useState<PanelTab>('cp.tabProfile');
+  const location = useLocation();
+  const [tab, setTab] = useState<PanelTab>(location.search.includes('tab=config') ? 'cp.tabConfig' : 'cp.tabProfile');
 
   const [colleague, setColleague] = useState<Colleague | null>(null);
   const [loading, setLoading] = useState(true);
@@ -89,7 +92,7 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
   const [revisionPersona, setRevisionPersona] = useState('');
   const [revisionModel, setRevisionModel] = useState('');
   const [revisionTemperature, setRevisionTemperature] = useState('0.7');
-  const [revisionMaxTokens, setRevisionMaxTokens] = useState('1024');
+  const [revisionMaxTokens, setRevisionMaxTokens] = useState('');
   const [revisionSaving, setRevisionSaving] = useState(false);
   const [revisionError, setRevisionError] = useState<string | null>(null);
   const [revisionSaved, setRevisionSaved] = useState(false);
@@ -124,7 +127,7 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
       return [];
     }
     const enabledProviders = new Set(
-      providers.filter((provider) => provider.is_enabled && provider.kind !== 'chatgpt_plan').map((provider) => provider.id),
+      providers.filter((provider) => provider.is_enabled && (provider.kind !== 'chatgpt_plan' || (provider.shared_consent && provider.account_connected))).map((provider) => provider.id),
     );
     return configs.filter((config) =>
       isModelActive(config, enabledProviders.has(config.provider_id)),
@@ -168,7 +171,7 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
         setRevisions(revisionList);
         const enabledProviderIds = new Set(
           (providerList ?? [])
-            .filter((provider) => provider.is_enabled && provider.kind !== 'chatgpt_plan')
+            .filter((provider) => provider.is_enabled && (provider.kind !== 'chatgpt_plan' || (provider.shared_consent && provider.account_connected)))
             .map((provider) => provider.id),
         );
         const activeModels = (configList ?? []).filter((config) =>
@@ -178,7 +181,7 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
         if (loaded.revision) {
           setRevisionPersona(loaded.revision.persona_text ?? '');
           setRevisionTemperature(temperatureOf(loaded.revision.temperature));
-          setRevisionMaxTokens(String(loaded.revision.max_tokens ?? 1024));
+          setRevisionMaxTokens(String(loaded.revision.max_tokens ?? ''));
         }
         setRevisionModel(
           currentModelId && activeModels.some((config) => config.id === currentModelId)
@@ -294,8 +297,8 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
           : {
               persona_text: revisionPersona.trim(),
               model_config_id: revisionModel,
-              temperature: Number(revisionTemperature) || 0.7,
-              max_tokens: Math.max(1, Math.trunc(Number(revisionMaxTokens) || 1024)),
+              temperature: Number(revisionTemperature),
+              max_tokens: revisionMaxTokens.trim() ? Number(revisionMaxTokens) : null,
             };
       await client.addColleagueRevision(colleagueId, body);
       setRevisionOpen(false);
@@ -385,6 +388,8 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
         </p>
       </div>
 
+      {isAdmin && active && tab === 'cp.tabProfile' &&
+        <SecretaryEditor key={colleague.handle} row={colleague} reload={refreshAll}/>}
       <Tabs
         tabs={TAB_KEYS.map((key) => ({ id: key, label: t(key) }))}
         active={tab}
@@ -428,7 +433,7 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
             ) : (
               <p className="muted">{t('cp.personaEmpty')}</p>
             )}
-            {isAdmin && active ? (
+            {isAdmin && active && colleague.role!=='system_secretary' ? (
               <div className="form-actions">
                 <Button variant="danger" onClick={() => setDisableOpen(true)}>
                   {t('cp.disable')}
@@ -450,12 +455,8 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
             </p>
           ) : (
             <>
-              <p className="muted" role="status">
-                {t('cp.newRevisionNote')}
-              </p>
-              <p className="muted" role="status">
-                {t('cp.runNote')}
-              </p>
+              <p>{t('cp.newRevisionNote')}</p>
+              {colleague.role==='system_secretary' && <p>{lang==='ru'?'Для точных ответов используйте низкую температуру.':'Use a low temperature for precise answers.'}</p>}
             </>
           )}
           <section className="card">
@@ -637,6 +638,9 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
                           label={t('colleagues.temperature')}
                           htmlFor="cp-revision-temperature"
                         >
+                          <input type="range" min="0" max="2" step="0.1" value={revisionTemperature}
+                            aria-label={lang==='ru'?'Температура ответа':'Response temperature'}
+                            onChange={e=>setRevisionTemperature(e.target.value)}/>
                           <input
                             id="cp-revision-temperature"
                             type="number"
@@ -707,6 +711,13 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
                         {t('cp.revisionModel')}: {modelLabel(revision.model_config_id)}
                       </span>
                     </div>
+                    {isAdmin && active && <button className="button" onClick={()=>{
+                      setRevisionPersona(revision.persona_text ?? '');
+                      setRevisionModel(revision.model_config_id ?? '');
+                      setRevisionTemperature(temperatureOf(revision.temperature));
+                      setRevisionMaxTokens(String(revision.max_tokens ?? ''));
+                      setRevisionOpen(true);
+                    }}>{lang==='ru'?'Взять за основу':'Use as a starting point'}</button>}
                     {revision.persona_text ? (
                       <pre className="spec-body">{revision.persona_text}</pre>
                     ) : (

@@ -69,7 +69,7 @@ export function AccountSecurity() {
 
   return (
     <section className="card stack">
-      <h3>{t('pf.passwordChange')}</h3>
+      <h3 id="password">{t('pf.passwordChange')}</h3>
       <form className="stack" onSubmit={submit}>
         <p className="hint">{t('pf.passwordPolicy')}</p>
         {(['current', 'next', 'repeat'] as const).map(name => (
@@ -88,7 +88,7 @@ export function AccountSecurity() {
       {busy && <p role="status">{t('common.loading')}</p>}
       {error && <p role="alert">{error}</p>}
       {message && <p role="status">{message}</p>}
-      <h3>{t('pf.sessions')}</h3>
+      <h3 id="sessions">{t('pf.sessions')}</h3>
       {failed && <p role="alert">{t('pf.loadFailed')}</p>}
       {!rows && !failed && !busy && <p role="status">{t('common.loading')}</p>}
       {rows?.map(row => (

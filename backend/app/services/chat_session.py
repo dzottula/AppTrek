@@ -57,7 +57,7 @@ class Sessions:
                 return True
             if action != "access":
                 oauth.deny()
-            if saved["expires"] < time.time() + 60:
+            if (saved.get("expires") or 0) < time.time() + 60:
                 try:
                     with auth_client(settings) as client:
                         saved = oauth.refresh(client, saved)
@@ -65,7 +65,7 @@ class Sessions:
                     if exc.reason_code != "chatgpt_revoked":
                         raise
                     plan.consent_at = None
-                    saved = {k: saved[k] for k in ("client_id", "sub")}
+                    saved = {k: saved[k] for k in ("client_id", "sub", "account_id") if saved.get(k)}
                 plan.credentials = oauth.seal(settings, saved)
             if plan.consent_at:
                 return saved["access_token"]

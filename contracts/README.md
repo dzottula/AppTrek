@@ -22,3 +22,75 @@ POST /api/v1/auth/password takes current_password and new_password. On success
 other sessions and pending login challenges are invalidated. TOTP remains enabled
 if configured. Both mutations require the current session and CSRF header.
 Never log request bodies or authentication material.
+
+
+## Provider account sign-in
+
+Session administrators manage their own account via POST under
+`/api/v1/model-accounts/{account_id}/`. Use the saved provider UUID or the
+nil UUID to start a new connection. The owner and session come from the
+server. Send the session CSRF header on each request.
+
+- `status` returns the stored connection state and masked account label. It does
+  not test model availability.
+- `start` requires explicit consent. Display the returned device code locally.
+  Send the operation ID to `poll` at the requested interval, or to `cancel`.
+- After approval, send `operation_id`, `name` and `timeout_seconds` to `finish`.
+  Check `catalog_ok` separately. Discovered models start disabled. No project,
+  colleague, model assignment or generation is created by signing in.
+- `disconnect` clears access locally and reports pending remote revocation.
+  Disabling the provider only pauses requests.
+
+The model limits response now returns a null `system_limit`. The chosen size
+is bounded by the reported model maximum. `reserve` includes the full effective
+answer allowance and is at least `reserve_floor`. Prompt sizes are estimates.
+
+## Provider and repository changes
+
+- On the account route, start with explicit consent and optional shared=true.
+  The server binds that choice to the pending operation. An existing Responses
+  connection changes method only after the owner completes finish. The provider
+  UUID and model references remain stable. Status reports shared_consent.
+  Older restricted logins remain restricted by default. To extend consent for
+  an existing session without another login, POST confirm-scope with consent
+  and shared set to true and the consent_version returned by status. A provider list entry
+  can expose account_connected separately from a model test result.
+- To switch back, the signed-in owner sends a provider PATCH with switch_to_key,
+  kind openai_responses, base_url and a fresh api_key. Omitting api_key on an
+  ordinary PATCH retains the key only for the same recipient and protocol.
+  An explicit null selects unauthenticated access on a compatible connection.
+- Refresh accepts the stored provider ID only. catalog_present is nullable.
+  Only a complete response establishes absence. A catalog may report both a
+  maximum and a smaller runtime_context. manual_context protects a saved
+  declaration. reported_output, model and provider max_output_tokens and
+  revision max_tokens are independent nullable ceilings. The smallest known
+  ceiling applies within the window. Without one, reserve one quarter of the
+  context up to 8192 tokens, at least one, subject to the prompt reserve floor.
+  A subscription stream has independent resource bounds. Excess usage, when
+  supplied, prevents publication. This does not cap billing at the provider.
+- On PUT /api/v1/projects/{project_id}/repository, omit token or send null to
+  leave it alone. An existing binding requires replace_token=true to accept
+  a replacement or explicit clearing. A changed destination cannot inherit a key.
+
+## Assignment and identity contracts
+
+All paths below are relative to /api/v1. Use session authentication and the
+normal CSRF protection for changes. IDs refer to UUIDs, never mentions.
+
+- PUT /roles/secretary takes previous and candidate colleague IDs and version
+  (seat_version). PUT /projects/{project_id}/lead uses participant IDs and
+  lead_version instead. For an empty seat send null as previous and 0 as
+  version. On conflict reload before confirming another transfer.
+- GET /projects/{project_id} includes assignment information and exposes
+  lead_candidates to authorized users. Project creation accepts lead_id.
+  POST /projects/{project_id}/lead/commands?version=N takes project_id,
+  action and the task arguments. N is the assignment version. For plan
+  and start send task_id and the task version in the body. Start also
+  needs assignee_id. A lead:manage token is separate from worker scopes
+  and bound to the external lead and assignment version at issue time.
+- PUT /colleagues/{colleague_id}/identity takes previous (current handle),
+  name and handle. Old handles remain reserved. POST
+  /colleagues/{colleague_id}/participant links a colleague to a participant.
+- A document proposal decision requires the matching document_digest for
+  approval. Losing the secretary role or changing the base invalidates
+  application of the proposal. A later transfer back does not revive it.

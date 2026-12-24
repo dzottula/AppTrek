@@ -22,12 +22,12 @@ KIND = "chatgpt_plan"
 deny = oauth.deny
 
 
-def check_member(db, project_id, person_id, *, owner=False):
+def check_member(db, project_id, person_id, *, owner=False, human=False):
     person = db.get(Participant, person_id, populate_existing=True)
     project = db.get(Project, project_id, populate_existing=True)
     member = active_membership(db, participant_id=person_id, scope_kind="project", scope_id=project_id)
     if (not person or person.archived_at or not project or project.status != "active"
-            or not member or person.kind != ("human" if owner else "ai")
+            or not member or person.kind != ("human" if owner or human else "ai")
             or (owner and (member.role != "owner" or project.owner_participant_id != person_id))
             or check_stop(db, project_id=project_id, participant_id=person_id)):
         deny("chatgpt_access", 403)
@@ -58,7 +58,7 @@ def bind(db, project_id, owner_id, setup):
     db.add(provider)
     db.flush()
     config = ModelConfig(id=uuid.uuid4(), provider_id=provider.id, model_id=setup.model_id,
-                         display_name=setup.model_id, capabilities={"streaming": True})
+                         display_name=setup.model_id, capabilities={})
     colleague = Colleague(id=uuid.uuid4(), participant_id=actor.id, handle=actor.handle,
                           name=actor.display_name, created_by=owner_id, role="developer")
     db.add_all([config, colleague])
@@ -77,18 +77,27 @@ def authorize(db, settings, run, provider_id, *, publishing=False):
     if not oauth.enabled(settings) or run is None:
         deny("chatgpt_disabled", 403)
     plan = db.get(ChatPlan, provider_id, populate_existing=True, with_for_update=publishing)
-    if not plan or plan.project_id != run.project_id or plan.colleague_id != run.colleague_id:
+    if not plan or (not plan.shared_consent and (
+            plan.project_id != run.project_id or plan.colleague_id != run.colleague_id)):
         deny("chatgpt_access", 403)
+    provider = db.get(ModelProvider, provider_id, populate_existing=True, with_for_update=publishing)
+    config = db.get(ModelConfig, run.model_config_id, populate_existing=True, with_for_update=publishing)
+    if (not provider or provider.kind != KIND or not provider.is_enabled or not config
+            or config.provider_id != provider_id or not config.is_enabled or config.model_id != run.requested_model_id):
+        deny("config_disabled", 409)
     trigger = db.get(Message, run.trigger_message_id, populate_existing=True)
     thread = db.get(Discussion, run.discussion_id, populate_existing=True)
     colleague = db.get(Colleague, run.colleague_id, populate_existing=True)
-    if (not trigger or trigger.author_participant_id != plan.owner_id or trigger.hidden_at
+    if (not trigger or (not plan.shared_consent and trigger.author_participant_id != plan.owner_id) or trigger.hidden_at
             or trigger.moderated_at or trigger.current_revision_number != 1
-            or not thread or thread.archived_at or thread.project_id != plan.project_id
-            or trigger.discussion_id != thread.id or not colleague or colleague.status != "active"):
+            or not thread or thread.archived_at or thread.project_id != run.project_id
+            or trigger.discussion_id != thread.id or not colleague or colleague.kind != "internal" or colleague.status != "active"):
         deny("chatgpt_access", 403)
-    check_member(db, plan.project_id, plan.owner_id, owner=True)
-    check_member(db, plan.project_id, colleague.participant_id)
+    check_member(db, run.project_id, trigger.author_participant_id, owner=not plan.shared_consent, human=True)
+    check_member(db, run.project_id, colleague.participant_id)
+    sponsor = db.get(Participant, plan.owner_id, populate_existing=True)
+    if not sponsor or sponsor.archived_at or check_stop(db, project_id=run.project_id, participant_id=plan.owner_id):
+        deny("chatgpt_access", 403)
     if not plan.credentials or not plan.consent_at or trigger.created_at < plan.consent_at:
         deny("chatgpt_not_connected")
     chat_session.lookup(settings, plan)
@@ -128,7 +137,7 @@ def _response_lines(response):
         return lines
     if media:
         deny("chatgpt_malformed")
-    # SIWC can omit Content-Type. Only admit an SSE prefix. The regular
+    # A stream can omit Content-Type. Only admit an SSE prefix. The regular
     # parser still requires a matching, complete response before returning.
     for line in itertools.islice(lines, 16):
         if len(line) > 1_000_000:
@@ -142,15 +151,38 @@ def _response_lines(response):
     deny("chatgpt_malformed")
 
 
-def request_text(client, token, model_id, messages, max_chars, *, metrics=None):
+CODEX = oauth.CHATGPT + "/backend-api/codex"
+CODEX_RESPONSES = CODEX + "/responses"
+CODEX_MODELS = CODEX + "/models"
+CODEX_CLIENT_VERSION = "0.155.0"
+
+
+MAX_RESPONSE_CHARS = 4 * 1024 * 1024
+
+
+def plan_session_id(plan, run=None):
+    """Stable ``session_id`` header of a plan."""
+    scope = str(plan.provider_id)
+    if run and plan.shared_consent:
+        scope += f"/{plan.consent_at}/{run.project_id}/{run.colleague_id}/{run.discussion_id}"
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, "apptrek/codex/" + scope))
+
+
+def request_text(client, token, model_id, messages, max_chars, *, metrics=None, session_id=None,
+                 empty="chatgpt_malformed"):
+    """One owner-scoped text turn; ``empty`` is the denial code for an answer without text."""
     stream = parser()
     if [m["role"] for m in messages] != ["system", "user"]:
         deny("chatgpt_input")
     payload = {"model": model_id, "store": False, "stream": True,
                "instructions": messages[0]["content"],
                "input": [{"role": "user", "content": messages[1]["content"]}]}
-    with client.stream("POST", oauth.RESOURCE + "/responses", json=payload,
-                       headers={"Authorization": "Bearer " + token, "Accept": "text/event-stream"}) as response:
+    headers = oauth.codex_headers(token)
+    headers["Accept"] = "text/event-stream"
+    headers["originator"] = "apptrek"
+    headers["session_id"] = session_id or str(uuid.uuid5(uuid.NAMESPACE_URL,
+        "apptrek/account/" + headers["ChatGPT-Account-ID"]))
+    with client.stream("POST", CODEX_RESPONSES, json=payload, headers=headers) as response:
         if metrics is not None:
             metrics["http"] = response.status_code
         if response.status_code != 200:
@@ -168,26 +200,46 @@ def request_text(client, token, model_id, messages, max_chars, *, metrics=None):
         except stream.StreamError as exc:
             code = exc.code if exc.code in {"malformed", "incomplete", "refused", "tool_call",
                 "limit", "provider_error", "quota", "rate_limited", "auth"} else "provider_error"
+            if code == "incomplete" and metrics and metrics.get("output_limited"):
+                deny("chatgpt_limit")
             deny("chatgpt_" + code)
-        if not result.strip() or len(result) > max_chars:
+        if not result.strip():
+            deny(empty)
+        if len(result) > max_chars:
             deny("chatgpt_malformed")
         return result
 
 
-def discover(settings, access):
+class CatalogMetadata(dict):
+    complete = False
+
+
+def discover(settings, access, *, with_meta=False):
     from app.services import gateway
-    target = gateway.resolve_egress(oauth.RESOURCE, settings)
+    target = gateway.resolve_egress(oauth.CHATGPT, settings)
+    headers = oauth.codex_headers(access)
+    headers["Accept"] = "application/json"
+    headers["originator"] = "apptrek"
     with gateway._http_client(target, timeout=12, transport=None,
                               proxy_url=proxy(settings)) as client:
-        response = client.get(oauth.RESOURCE + "/models",
-                              headers={"Authorization": "Bearer " + access})
+        response = client.get(CODEX_MODELS, params={"client_version": CODEX_CLIENT_VERSION},
+                              headers=headers)
     if response.status_code != 200:
         deny(f"http_{response.status_code}")
     try:
-        entries = response.json()["models"]
+        body = response.json()
+        entries = body["models"]
         if not isinstance(entries, list):
             deny("chatgpt_malformed")
         models = {}
+        meta = CatalogMetadata()
+        meta.limits = {}
+        meta.features = {}
+        meta.complete = (not any(body.get(k) for k in ("has_more", "next", "next_page", "next_cursor"))
+                         and body.get("total", len(entries)) == len(entries)
+                         and all(isinstance(item, dict) and isinstance(item.get("slug"), str)
+                                 and re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", item["slug"])
+                                 and item.get("visibility") in ("list", "hide") for item in entries))
         for item in entries:
             if not isinstance(item, dict) or item.get("visibility") != "list":
                 continue
@@ -195,11 +247,19 @@ def discover(settings, access):
             if isinstance(slug, str) and re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", slug):
                 name = item.get("display_name")
                 models[slug] = name[:160] if isinstance(name, str) and name else slug
+                if with_meta:
+                    # ``max_context_window`` is the plan's declared context; an
+                    # entry that only states ``context_window`` still reports one.
+                    if type(item.get("supports_streaming")) is bool:
+                        meta.features[slug] = {"streaming": item["supports_streaming"]}
+                    meta.limits[slug] = gateway.catalog_limits(item)
+                    declared = gateway._declared_context(item)
+                    meta[slug] = {"display_name": models[slug], "context_window_declared": declared}
     except (ValueError, KeyError, TypeError):
         deny("chatgpt_malformed")
     if not models:
         deny("chatgpt_no_models")
-    return models
+    return (models, meta) if with_meta else models
 
 
 def latest(db, plan):
@@ -210,7 +270,7 @@ def latest(db, plan):
 
 def select_model(db, plan, setup):
     colleague = db.get(Colleague, plan.colleague_id, with_for_update=True)
-    if (not colleague or colleague.status != "active"
+    if (not colleague or colleague.kind != "internal" or colleague.status != "active"
             or colleague.participant_id != setup.participant_id):
         deny("chatgpt_binding_conflict")
     check_member(db, plan.project_id, setup.participant_id)
@@ -221,7 +281,7 @@ def select_model(db, plan, setup):
         ModelConfig.provider_id == plan.provider_id, ModelConfig.model_id == setup.model_id))
     if not config:
         config = ModelConfig(provider_id=plan.provider_id, model_id=setup.model_id,
-                             display_name=setup.model_id, capabilities={"streaming": True})
+                             display_name=setup.model_id, capabilities={})
         db.add(config)
         db.flush()
     if not config.is_enabled:

@@ -86,6 +86,17 @@ function ProjectTokens({ projectId }: { projectId: string }) {
   const admin = isProjectAdmin(session?.memberships ?? [], projectId);
   const owner = session?.memberships.some(m => m.scope_kind === 'project'
     && m.scope_id === projectId && m.role === 'owner');
+  const ru=useI18n().lang==='ru';
+  const [template,setTemplate]=useState('custom');
+  const templates:Record<string,[string,HarnessScope[]]>={
+    custom:[ru?'Свой набор':'Custom',[]],
+    worker:[ru?'Исполнитель':'Executor',['assignment:read','assignment:claim','submission:write','blocker:write','review:request']],
+    review:[ru?'Проверяющий · чтение':'Reviewer · read only',['assignment:read']],
+    coordination:[ru?'Координатор':'Coordinator',['coordination:read']],
+    lead:[ru?'Руководитель проекта':'Project lead',['lead:manage']],
+  };
+  const hints=ru?['Просматривать задания','Брать задание в работу','Передавать результат','Сообщать о препятствиях','Передавать на проверку','Читать только сводку','Создавать, планировать и запускать задачи']:
+    ['View assignments','Claim work','Submit results','Report a blocker','Ask for review','Read summary only','Create, plan and start tasks'];
   const titleId = useId();
   const scopesLabelId = useId();
   const rawRef = useRef<HTMLElement>(null);
@@ -193,7 +204,7 @@ function ProjectTokens({ projectId }: { projectId: string }) {
         ...(current ?? []).filter((item) => item.id !== created.token.id),
       ]);
       setName('');
-      setScopes([]);
+      setScopes([]); setTemplate('custom');
       setAssignment('');
       setPinSource(false);
       setGrants([]);
@@ -311,7 +322,11 @@ function ProjectTokens({ projectId }: { projectId: string }) {
       ) : tokens.length === 0 ? (
         <div className="empty">{t('tokens.empty')}</div>
       ) : (
-        <div className="token-table-wrap">
+        <div className="stack">
+          {(['active','history'] as const).map(group=>{
+            const entries=tokens.filter(token=>(tokenStatus(token,Date.now())==='active')===(group==='active'));
+            if(!entries.length)return null;
+            const table=<div className="token-table-wrap">
           <table className="token-table">
             <thead>
               <tr>
@@ -324,7 +339,7 @@ function ProjectTokens({ projectId }: { projectId: string }) {
               </tr>
             </thead>
             <tbody>
-              {tokens.map((token) => {
+              {entries.map((token) => {
                 const status = tokenStatus(token, Date.now());
                 const busy = revokingId !== null;
                 return (
@@ -411,11 +426,15 @@ function ProjectTokens({ projectId }: { projectId: string }) {
                 );
               })}
             </tbody>
-          </table>
+          </table></div>;
+            return group==='active'?<div key={group}>{table}</div>:<details key={group}>
+              <summary>{ru?'История токенов':'Token history'} ({entries.length})</summary>{table}</details>;
+          })}
         </div>
       )}
 
-      <h4>{t('tokens.issueTitle')}</h4>
+      <details className="integration-details">
+      <summary className="button">{t('tokens.issueTitle')}</summary>
       <form className="form" onSubmit={onIssue} noValidate>
         <ErrorBanner message={formError} />
         <label className="field">
@@ -425,6 +444,16 @@ function ProjectTokens({ projectId }: { projectId: string }) {
             onChange={(event) => setName(event.target.value)}
             maxLength={MAX_NAME_LENGTH}
           />
+        </label>
+        <label className="field">
+          <span>{ru?'Шаблон прав':'Permission template'}</span>
+          <select value={template} disabled={creating} onChange={e=>{
+            const key=e.target.value;
+            setTemplate(key);setScopes(templates[key][1]);setAssignment('');setGrants([]);setPinSource(false);
+          }}>
+            {Object.entries(templates).filter(([key])=>owner || key!=='lead').map(([key,[label]])=>
+              <option value={key} key={key}>{label}</option>)}
+          </select>
         </label>
         <label className="field">
           <span>{t('tokens.assignment')}</span>
@@ -472,11 +501,13 @@ function ProjectTokens({ projectId }: { projectId: string }) {
           <span id={scopesLabelId} className="hint">
             {t('tokens.scopes')}
           </span>
-          <div className="chips">
+          <div className="stack">
             {HARNESS_SCOPES.filter(scope => scope !== 'lead:manage' || owner).map((scope) => (
               <label key={scope} className="field checkbox-field">
                 <input
                   type="checkbox"
+                  aria-label={t(SCOPE_LABEL[scope])}
+                  onClick={()=>setTemplate('custom')}
                   checked={scopes.includes(scope)}
                   disabled={scope === 'coordination:read' || scope === 'lead:manage'
                     ? Boolean(assignment || scopes.some(s => s !== scope))
@@ -490,6 +521,7 @@ function ProjectTokens({ projectId }: { projectId: string }) {
                   }
                 />
                 <span>{t(SCOPE_LABEL[scope])}</span>
+                <small className="muted">{hints[HARNESS_SCOPES.indexOf(scope)]}</small>
               </label>
             ))}
           </div>
@@ -507,6 +539,14 @@ function ProjectTokens({ projectId }: { projectId: string }) {
             onChange={(event) => setDays(event.target.value)}
           />
         </label>
+        <div className="card" aria-live="polite">
+          <strong>{ru?'Итоговый доступ':'Effective access'}</strong>
+          <p>{scopes.map(s=>t(SCOPE_LABEL[s])).join(' · ') || '—'}</p>
+          {!scopes.includes('lead:manage') && !scopes.includes('coordination:read') && <>
+            <p>{assignment?options?.assignments.find(a=>a.id===assignment)?.title:t('tokens.projectWide')}</p>
+            <p>{t('tokens.documents')} · {assignment && scopes.includes('assignment:read')?grants.length:0}</p>
+          </>}
+        </div>
         <div className="form-actions">
           <button
             type="submit"
@@ -516,7 +556,7 @@ function ProjectTokens({ projectId }: { projectId: string }) {
             {creating ? t('tokens.issuing') : t('tokens.issue')}
           </button>
         </div>
-      </form>
+      </form></details>
     </>
   );
 

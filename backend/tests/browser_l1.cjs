@@ -39,8 +39,10 @@ async function run() {
     await page.goto(origin + '/projects/' + project + '/settings');
     await button(page, 'Интеграции').click();
     await page.locator('summary').filter({ hasText: /Активных токенов/ }).click();
+    assert.equal(await page.getByLabel('Имя токена').isVisible(), false);
+    await page.locator('summary').filter({ hasText: 'Выпустить токен' }).click();
     await page.getByLabel('Имя токена').fill('test single assignment');
-    await page.getByRole('combobox', { name: 'Назначение', exact: true }).selectOption(assignment);
+    await page.getByRole('combobox', { name: 'Область задач', exact: true }).selectOption(assignment);
     for (const right of ['Чтение назначений', 'Захват назначений', 'Отправка сдачи', 'Запрос ревью']) {
       await page.getByLabel(right, { exact: true }).check();
     }

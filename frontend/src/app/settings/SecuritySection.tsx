@@ -31,7 +31,7 @@ const SCOPE_TEXT: Record<StopScope, TranslationKey> = {
  * the server, including SSE updates.
  */
 export function SecuritySection() {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const client: AppTrekApiClient = useApiClient();
 
   const [stopState, setStopState] = useState<StopState | null>(null);
@@ -171,7 +171,7 @@ export function SecuritySection() {
       ) : null}
 
       <section className="card">
-        <h3>{t('settings.installation')}</h3>
+        <h3>{lang === 'ru' ? 'Управление остановкой' : 'Stop controls'}</h3><h4>{t('settings.installation')}</h4>
         <p className="muted">
           {stopState?.installation.stopped
             ? t('settings.stopped')
@@ -349,7 +349,7 @@ export function SecuritySection() {
       </Dialog>
 
       <p className="hint" role="status">
-        {t('settings.stopNote')} {t('settings.rolesNote')}
+        {t('settings.stopNote')}
       </p>
     </div>
   );

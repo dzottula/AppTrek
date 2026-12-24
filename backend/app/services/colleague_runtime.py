@@ -218,7 +218,11 @@ def ensure_colleague_participant(
     previous_participant_id = colleague.participant_id
     last_conflict: str | None = None
     last_integrity_error: Exception | None = None
+    registry = db.scalar(text("select to_regclass('reserved_mention')"))
     for handle in _handle_candidates(colleague):
+        if registry and db.scalar(text("select 1 from reserved_mention where handle=:h and colleague_id<>:id"),
+                     {"h": handle, "id": colleague.id}):
+            continue
         participant, reason = _adoptable_participant(db, colleague, handle)
         if reason is not None:
             last_conflict = reason
@@ -300,9 +304,14 @@ def schedule_mentions(
         # mention in a discussion must not start an AppTrek LLM turn for them.
         if colleague is None or colleague.kind != "internal":
             continue
+        if not interactive:
+            revision = gateway.active_revision(db, colleague.id)
+            config = db.get(ModelConfig, revision.model_config_id) if revision and revision.model_config_id else None
+            if config and db.get(plan_chat.ChatPlan, config.provider_id):
+                continue
         binding = db.scalar(select(plan_chat.ChatPlan).where(
             plan_chat.ChatPlan.colleague_id == colleague.id))
-        if binding and (not interactive or binding.project_id != discussion.project_id
+        if binding and not binding.shared_consent and (not interactive or binding.project_id != discussion.project_id
                         or binding.owner_id != message.author_participant_id):
             continue
         existing = db.execute(
@@ -313,7 +322,11 @@ def schedule_mentions(
         ).scalar_one_or_none()
         if existing is not None:
             continue
+        project = db.get(Project, discussion.project_id)
         run = ColleagueRun(
+            secretary_version=colleague.seat_version if colleague.role == "system_secretary" else None,
+            lead_version=(project.lead_version if interactive and project.lead_id
+                          and project.lead_id == colleague.participant_id else None),
             id=uuid.uuid4(),
             colleague_id=colleague.id,
             project_id=discussion.project_id,
@@ -566,6 +579,21 @@ class _DocumentArgs(BaseModel):
     key: str = Field(min_length=1, max_length=255)
 
 
+class _DocumentChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    key: str = Field(min_length=1, max_length=255)
+    title: str = Field(min_length=1, max_length=200)
+    content: str = Field(min_length=1, max_length=100000)
+
+
+def available_tools(run):
+    if not run.secretary_version:
+        return TOOL_SPECS
+    return [*TOOL_SPECS, {"type": "function", "function": {
+        "name":"propose_document", "description":"Propose a complete document for human approval.",
+        "parameters":_DocumentChange.model_json_schema()}}]
+
+
 class _ProposeArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -584,6 +612,7 @@ ARG_MODELS: dict[str, type[BaseModel]] = {
     "list_documents": _NoArgs,
     "read_document": _DocumentArgs,
     "read_discussion": _NoArgs,
+    "propose_document": _DocumentChange,
     "propose_task": _ProposeArgs,
 }
 
@@ -741,6 +770,25 @@ def _dispatch(
             None,
         )
 
+    if name == "propose_document":
+        from app.services import collab, project_lead
+        row = db.get(Colleague, run.colleague_id, populate_existing=True, with_for_update={"read":True})
+        if (not row or row.role != "system_secretary" or row.seat_version != run.secretary_version
+                or row.kind != "internal" or row.status != "active" or not row.participant_id):
+            return False, {"error":"secretary_required"}, "secretary_required"
+        project_lead.eligible(db, run.project_id, row.participant_id, "internal")
+        key = documents_service._normalize_key(parsed.key)
+        documents_service._lock_key(db, run.project_id, key)
+        doc = documents_service.get_document_by_key(db, project_id=run.project_id, key=key)
+        base = documents_service.latest_revision(db, doc.id) if doc else None
+        proposal = collab.create_proposal(db, actor_id=row.participant_id, discussion_id=run.discussion_id,
+            message_id=run.trigger_message_id, title=parsed.title, body=parsed.content, now=now, request_id=str(run.id))
+        proposal.document_change = {"key":key, "base":str(base.id) if base else None,
+            "digest":documents_service.sha256_of(parsed.content), "version":row.seat_version,
+            "project":str(run.project_id)}
+        db.flush()
+        return True, {"proposal_id":str(proposal.id)}, None
+
     if name == "propose_task":
         source_refs = list(dict.fromkeys(parsed.source_refs))
         if any(
@@ -819,7 +867,7 @@ def _parse_tool_call(tc: dict) -> tuple[str | None, dict | None, str | None]:
     return name, arguments, None
 
 
-SIDE_EFFECTING_TOOLS = frozenset({"propose_task"})
+SIDE_EFFECTING_TOOLS = frozenset({"propose_task", "propose_document"})
 
 
 @dataclass
@@ -980,6 +1028,7 @@ def _run_loop(
     revision: ColleagueRevision,
     snapshot: dict,
     token_limit: int,
+    answer_reserve: int,
     trigger: Message,
     lease: _JobLease | None = None,
 ) -> None:
@@ -1021,11 +1070,12 @@ def _run_loop(
                 run=run,
                 step=step,
                 messages=messages,
-                tools=TOOL_SPECS,
+                tools=available_tools(run),
                 revision=revision,
                 settings=settings,
                 now=now,
                 token_limit=token_limit,
+                answer_reserve=answer_reserve,
             )
         if overflow:
             _finalize_blocked(
@@ -1048,7 +1098,7 @@ def _run_loop(
             project_id=run.project_id,
             purpose="chat",
             messages=messages,
-            tools=None if use_plan else TOOL_SPECS,
+            tools=None if use_plan else available_tools(run),
             chat_run=run,
             transport=transport,
             snapshot=snapshot,
@@ -1318,7 +1368,7 @@ def execute_run(
         )
         return run
 
-    _, provider, snapshot, snapshot_error = _take_snapshot(
+    config, provider, snapshot, snapshot_error = _take_snapshot(
         db, run=run, revision=revision, now=moment
     )
     if snapshot_error:
@@ -1340,15 +1390,48 @@ def execute_run(
             _finalize_blocked(db, run=run, colleague=colleague, participant=None,
                               code=exc.reason_code, now=moment)
             return run
+    # An explicit command from the project owner. Never interpret model output,
+    # documents, tool results or edits to an earlier message as commands.
+    prefix = f"@{colleague.handle} /lead "
+    if trigger.body.startswith(prefix):
+        from app.api.v1.schemas import LeadCommand
+        from app.services import project_lead as lead
+        try:
+            with db.begin_nested():
+                db.refresh(trigger, with_for_update=True)
+                db.refresh(discussion, with_for_update=True)
+                if (not run.lead_version or trigger.hidden_at or discussion.archived_at
+                        or trigger.discussion_id != discussion.id or discussion.project_id != run.project_id
+                        or colleague.status != "active" or not config.is_enabled or not provider.is_enabled
+                        or db.scalar(select(func.count()).select_from(MessageRevision)
+                                     .where(MessageRevision.message_id == trigger.id)) != 1):
+                    lead.deny()
+                command = LeadCommand.model_validate_json(trigger.body[len(prefix):])
+                if command.project_id != run.project_id:
+                    lead.deny()
+                actor = lead.require_assignment(db, run.project_id, participant.id, run.lead_version, "internal")
+                lead.check_owner(db, run.project_id, trigger.author_participant_id)
+                result = lead.direct(db, actor, command, run.lead_version, moment, str(run.id), None)
+                response = _append_message(db, discussion_id=run.discussion_id, author_id=actor.id,
+                    body=f"#{result['task']['number']} · {result['task']['state']}",
+                    meta={"run_id": str(run.id), "source": "lead"}, now=moment)
+                run.response_message_id = response.id
+                run.status = "completed"
+                run.updated_at = moment
+        except (DomainError, ValidationError) as exc:
+            reason = getattr(exc, "reason_code", "invalid_arguments")
+            _finalize_blocked(db, run=run, colleague=colleague, participant=None, code=reason, now=moment)
+        return run
+
     run.status = "running"
     run.updated_at = moment
     db.flush()
 
-    token_limit = min(
-        settings.colleague_context_token_limit,
-        int(snapshot.get("params", {}).get("context_window") or 0)
-        or settings.colleague_context_token_limit,
-    )
+    assert config is not None and provider is not None
+    params = snapshot.get("params", {})
+    token_limit = min(int(params.get("context_window") or config.context_window),
+                      gateway.context_limit(config))
+    answer_reserve = gateway.effective_max_output(config, provider, settings, params.get("max_tokens"))
     manifest, messages = context_service.build_context(
         db,
         run=run,
@@ -1360,9 +1443,15 @@ def execute_run(
         now=moment,
         step=1,
         token_limit=token_limit,
+        answer_reserve=answer_reserve,
+        tools=None if provider.kind == plan_chat.KIND else available_tools(run),
         persist=True,
         personal_chat=provider.kind == plan_chat.KIND,
     )
+    if manifest and manifest.token_estimate > token_limit:
+        _finalize_blocked(db, run=run, colleague=colleague, participant=None,
+                          code="context_overflow", now=moment)
+        return run
     # The context manifest is written in the handler's transaction. It becomes
     # durable together with the run outcome that the worker commits; a crash
     # rolls it back and the run is retried from scratch.
@@ -1384,6 +1473,7 @@ def execute_run(
             revision=revision,
             snapshot=snapshot,
             token_limit=token_limit,
+            answer_reserve=answer_reserve,
             trigger=trigger,
             lease=lease,
         )

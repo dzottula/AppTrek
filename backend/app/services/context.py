@@ -139,18 +139,31 @@ def build_context(
     now: datetime,
     step: int = 1,
     token_limit: int | None = None,
+    answer_reserve: int | None = None,
+    tools: list[dict] | None = None,
     persist: bool = True,
     personal_chat: bool = False,
 ) -> tuple[ContextManifest | None, list[dict]]:
     """Build a bounded prompt and persist its manifest."""
 
     divisor = max(1, settings.gateway_prompt_chars_per_token)
-    token_limit = token_limit or settings.colleague_context_token_limit
-    budget_chars = max(0, token_limit * divisor - len(POLICY_TEXT) - 500)
+    if token_limit is None:
+        model = db.get(ModelConfig, revision.model_config_id)
+        from app.services.gateway import context_limit
+        token_limit = context_limit(model)
+    reserve = max(settings.colleague_context_reserve_tokens, answer_reserve or 0)
+    schemas = _estimate_tokens(json.dumps(tools, ensure_ascii=False), divisor) if tools else 0
+    budget_chars = max(0, (token_limit - reserve - schemas) * divisor - len(POLICY_TEXT) - 500)
 
     blocks: list[_Block] = []
 
     persona = revision.persona_text
+    if colleague.role == "system_secretary":
+        persona += f"\nCurrent secretary: {colleague.name}. Use only tools supplied for this turn."
+        if any(t.get("function", {}).get("name") == "propose_document" for t in (tools or [])):
+            persona += (" Propose document changes only via propose_document. A trusted service applies "
+                        "the immutable proposal after scope, permission, human approval and base checks.")
+
     blocks.append(
         _Block(
             kind="colleague_persona",
@@ -282,8 +295,8 @@ def build_context(
         handles=handles,
     )
 
-    prompt_chars = len(system_text) + len(user_text)
-    token_estimate = (prompt_chars + divisor - 1) // divisor
+    token_estimate = (_estimate_tokens(system_text, divisor) + _estimate_tokens(user_text, divisor)
+                      + schemas + reserve)
 
     manifest: ContextManifest | None = None
     if persist:
@@ -299,10 +312,10 @@ def build_context(
             step=step,
             breakdown={
                 "system": _estimate_tokens(system_text, divisor),
-                "schemas": 0,
+                "schemas": schemas,
                 "history": _estimate_tokens(user_text, divisor),
                 "tool_outputs": 0,
-                "reserve": settings.colleague_context_reserve_tokens,
+                "reserve": reserve,
             },
             items=[block.item() for block in kept],
             dropped_items=[block.item() for block in dropped],
@@ -336,6 +349,7 @@ def build_step_manifest(
     settings: Settings,
     now: datetime,
     token_limit: int,
+    answer_reserve: int | None = None,
 ) -> tuple[ContextManifest, bool]:
     """Record the manifest for one model call and report context overflow.
 
@@ -369,13 +383,15 @@ def build_step_manifest(
             )
         else:
             history_chars += len(text)
+            if message.get("tool_calls"):
+                history_chars += len(json.dumps(message["tool_calls"], ensure_ascii=False))
     schema_chars = len(json.dumps(tools or [], ensure_ascii=False))
     breakdown = {
         "system": (system_chars + divisor - 1) // divisor,
         "schemas": (schema_chars + divisor - 1) // divisor,
         "history": (history_chars + divisor - 1) // divisor,
         "tool_outputs": (tool_chars + divisor - 1) // divisor,
-        "reserve": settings.colleague_context_reserve_tokens,
+        "reserve": max(settings.colleague_context_reserve_tokens, answer_reserve or 0),
     }
     total = sum(breakdown.values())
     config = db.get(ModelConfig, revision.model_config_id)

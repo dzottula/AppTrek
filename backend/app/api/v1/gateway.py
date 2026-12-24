@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from typing import Literal
 from pydantic import BaseModel
-import secrets
 import time
 import uuid
 
@@ -19,8 +18,8 @@ from decimal import Decimal
 from datetime import timedelta
 from app.models.diagnostics import PlanLogin
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import func, or_, select, text
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -34,13 +33,13 @@ from app.api.deps import (
     require_csrf,
 )
 from app.api.v1.schemas import (
-    PlanCallback,
-    PlanSetup,
+    PlanSetup, RoleChange, IdentityChange,
     BudgetUpsertRequest,
     ColleagueCreateRequest,
     ColleaguePatchRequest,
     ColleagueRevisionCreateRequest,
     CompleteRequest,
+    ModelConfigCheckRequest,
     ModelConfigCreateRequest,
     ModelConfigPatchRequest,
     ModelProviderCreateRequest,
@@ -73,6 +72,8 @@ from app.policy.engine import ADMIN_ROLES, READ_ROLES, WRITE_ROLES
 from app.security.crypto import encrypt_secret
 from app.services import gateway, plan_chat, chat_oauth, colleague_runtime
 from app.services.auth import utcnow
+from app.services import project_lead as lead
+from app.models.participant import Participant
 from app.models.gateway import ChatPlan
 from app.services.audit import record_audit
 from app.services.membership import active_membership, is_instance_admin
@@ -101,6 +102,7 @@ def _audit(
     target_type: str = "model_gateway",
     target_id: str | None = None,
     details: dict | None = None,
+    reason: str | None = None,
 ) -> None:
     record_audit(
         db,
@@ -113,6 +115,7 @@ def _audit(
         request_id=request_id_var.get(),
         ip=client_ip(request),
         details=details,
+        reason=reason,
     )
 
 
@@ -154,7 +157,10 @@ def _require_enabled_config(
 ) -> ModelConfig:
     config = _config_or_404(db, config_id)
     provider = _provider_or_404(db, config.provider_id)
-    _ordinary(provider)
+    if provider.kind == plan_chat.KIND:
+        plan = db.get(ChatPlan, provider.id)
+        if not plan or not plan.shared_consent or not plan.credentials or not plan.consent_at:
+            chat_oauth.deny("chatgpt_access", 403)
     if not config.is_enabled:
         raise DomainError(
             status_code=422,
@@ -291,6 +297,23 @@ def _test_limiter(request: Request, settings: Settings):
 # --- Providers -------------------------------------------------------------
 
 
+def _model_counts(db: Session, provider_ids) -> dict[uuid.UUID, tuple[int, int]]:
+    """``(total, enabled)`` model counts per provider, read in one grouped query."""
+    ids = list(provider_ids)
+    if not ids:
+        return {}
+    rows = db.execute(
+        select(
+            ModelConfig.provider_id,
+            func.count(),
+            func.count().filter(ModelConfig.is_enabled.is_(True)),
+        )
+        .where(ModelConfig.provider_id.in_(ids))
+        .group_by(ModelConfig.provider_id)
+    ).all()
+    return {provider_id: (total, enabled) for provider_id, total, enabled in rows}
+
+
 @router.get("/model-providers")
 def list_model_providers(
     request: Request,
@@ -300,17 +323,20 @@ def list_model_providers(
     enforce_scope(principal, "models:read")
     _require_admin(db, principal)
     settings: Settings = get_settings(request)
-    rows = db.execute(
-        select(ModelProvider).order_by(ModelProvider.created_at)
-    ).scalars()
+    rows = list(
+        db.execute(select(ModelProvider).order_by(ModelProvider.created_at)).scalars()
+    )
+    counts = _model_counts(db, [provider.id for provider in rows])
     providers = []
     for provider in rows:
-        item = model_provider_dict(provider, settings)
+        item = model_provider_dict(provider, settings, counts.get(provider.id, (0, 0)))
         if provider.kind == plan_chat.KIND:
             plan = db.get(ChatPlan, provider.id)
             if not plan or plan.owner_id != principal.participant_id:
                 continue
-            item["project_id"] = str(plan.project_id)
+            item["account_connected"] = bool(plan.credentials and plan.consent_at)
+            item["shared_consent"] = plan.shared_consent
+            item["project_id"] = str(plan.project_id) if plan.project_id else None
         providers.append(item)
     return {"providers": providers}
 
@@ -364,7 +390,16 @@ def create_model_provider(
         details={"egress_address": egress.address},
     )
     _commit(db)
-    return {"provider": model_provider_dict(provider, settings)}
+    return {"provider": model_provider_dict(provider, settings, (0, 0))}
+
+
+# A plan provider (chatgpt_plan) carries no credentials of its own: the account
+# binding holds them. Only the display name, timeout and pause switch may change
+# here; every technical field stays closed (``chatgpt_access``).
+PLAN_PROVIDER_FIELDS = frozenset({"name", "is_enabled", "timeout_seconds"})
+PLAN_CONFIG_FIELDS = frozenset(
+    {"is_enabled", "context_window", "context_window_declared", "max_output_tokens"}
+)
 
 
 @router.patch("/model-providers/{provider_id}")
@@ -379,8 +414,55 @@ def patch_model_provider(
     _require_admin(db, principal)
     settings: Settings = get_settings(request)
     provider = _provider_or_404(db, provider_id)
+    if body.switch_to_key:
+        if (provider.kind != plan_chat.KIND or body.kind != "openai_responses"
+                or not body.api_key or not body.api_key.strip() or not body.base_url
+                or principal.auth_kind != "session"
+                or not body.model_fields_set <= PLAN_PROVIDER_FIELDS | {"switch_to_key", "kind", "api_key", "base_url"}):
+            chat_oauth.deny("api_key_required", 422)
+        plan = _plan_owner(db, principal, provider)
+        for key in (uuid.uuid5(plan.owner_id, "provider-login/" + str(provider.id)), plan.project_id):
+            pending = db.get(PlanLogin, key, with_for_update=True) if key else None
+            if pending:
+                pending.credentials = pending.pending = pending.session_id = pending.expires = None
+        db.delete(plan)
+        provider.kind = body.kind
+        provider.allow_unknown_cost = False
+        provider.unknown_cost_reserve = 0
+    if provider.kind == plan_chat.KIND:
+        plan = _plan_owner(db, principal, provider)
+        if "max_output_tokens" in body.model_fields_set and body.max_output_tokens is None:
+            provider.max_output_tokens = None
+        allowed = PLAN_PROVIDER_FIELDS | ({"max_output_tokens"} if body.max_output_tokens is None else set())
+        if not body.model_fields_set <= allowed:
+            chat_oauth.deny("chatgpt_access", 403)
+        if body.timeout_seconds is not None:
+            provider.timeout_seconds = body.timeout_seconds
+        if body.name is not None:
+            provider.name = body.name
+        if body.is_enabled is not None:
+            provider.is_enabled = body.is_enabled
+        _audit(
+            db,
+            request,
+            action="model.provider.update",
+            result="allow",
+            actor=principal.participant_id,
+            target_type="model_provider",
+            target_id=str(provider.id),
+        )
+        _commit(db)
+        counts = _model_counts(db, [provider.id]).get(provider.id, (0, 0))
+        item = model_provider_dict(provider, settings, counts)
+        item["account_connected"] = bool(plan.credentials and plan.consent_at)
+        item["shared_consent"] = plan.shared_consent
+        item["project_id"] = str(plan.project_id) if plan.project_id else None
+        return {"provider": item}
     _ordinary(provider)
 
+    if (provider.api_key_encrypted and body.kind and body.kind != provider.kind
+            and "api_key" not in body.model_fields_set):
+        chat_oauth.deny("reenter_api_key", 422)
     egress: gateway.EgressTarget | None = None
     if body.name is not None:
         provider.name = body.name
@@ -408,7 +490,7 @@ def patch_model_provider(
         chat_oauth.deny("api_key_required", 422)
     if body.timeout_seconds is not None:
         provider.timeout_seconds = body.timeout_seconds
-    if body.max_output_tokens is not None:
+    if "max_output_tokens" in body.model_fields_set:
         provider.max_output_tokens = body.max_output_tokens
     if body.is_enabled is not None:
         provider.is_enabled = body.is_enabled
@@ -428,7 +510,8 @@ def patch_model_provider(
         details={"egress_address": egress.address} if egress else None,
     )
     _commit(db)
-    return {"provider": model_provider_dict(provider, settings)}
+    counts = _model_counts(db, [provider.id]).get(provider.id, (0, 0))
+    return {"provider": model_provider_dict(provider, settings, counts)}
 
 
 @router.delete("/model-providers/{provider_id}")
@@ -476,6 +559,11 @@ def delete_model_provider(
 
 def _require_testable(provider: ModelProvider) -> None:
     _ordinary(provider)
+    _require_enabled_provider(provider)
+
+
+def _require_enabled_provider(provider: ModelProvider) -> None:
+    """A paused provider sends nothing, diagnostics included (§5)."""
     if not provider.is_enabled:
         raise DomainError(
             status_code=409,
@@ -487,16 +575,18 @@ def _require_testable(provider: ModelProvider) -> None:
 @router.post("/model-providers/{provider_id}/test")
 def test_model_provider(
     provider_id: uuid.UUID,
-    body: ModelProviderTestRequest,
     request: Request,
+    body: ModelProviderTestRequest = ModelProviderTestRequest(),
     principal: Principal = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> dict:
+    """Check the saved provider's connection and authorization; nothing is generated."""
     enforce_scope(principal, "models:write")
     _require_admin(db, principal)
     settings: Settings = get_settings(request)
     provider = _provider_or_404(db, provider_id)
-    _require_testable(provider)
+    plan = _plan_owner(db, principal, provider) if provider.kind == plan_chat.KIND else None
+    _require_enabled_provider(provider)
 
     request.state.diagnostic = ("models", "provider_test", principal.participant_id, None)
     request.state.provider = request.path_params.get("provider_id") or getattr(body, "provider_id", None)
@@ -509,13 +599,17 @@ def test_model_provider(
         )
 
     egress = gateway.resolve_egress(provider.base_url, settings)
-    result = gateway.test_connection(
-        db,
-        settings=settings,
-        provider=provider,
-        model_id=body.model_id,
-        transport=getattr(request.app.state, "gateway_transport", None),
-    )
+    if plan:
+        result = gateway.refresh_plan_models(db, settings=settings, provider=provider,
+                                             plan=plan, save=False)
+        result.update(method="models_list", checked_at=utcnow().isoformat())
+    else:
+        result = gateway.test_connection(
+            db,
+            settings=settings,
+            provider=provider,
+            transport=getattr(request.app.state, "gateway_transport", None),
+        )
     request.state.failure = result["error_code"]
     _audit(
         db,
@@ -527,6 +621,7 @@ def test_model_provider(
         target_id=str(provider.id),
         details={
             "ok": result["ok"],
+            "method": result["method"],
             "error_code": result["error_code"],
             "error_detail": result.get("error_detail"),
             "egress_address": egress.address,
@@ -548,7 +643,12 @@ def refresh_model_provider_models(
     _require_admin(db, principal)
     settings: Settings = get_settings(request)
     provider = _provider_or_404(db, provider_id)
-    _require_testable(provider)
+    plan = None
+    if provider.kind == plan_chat.KIND:
+        plan = _plan_owner(db, principal, provider)
+        _require_enabled_provider(provider)
+    else:
+        _require_testable(provider)
     limiter = _test_limiter(request, settings)
     if not limiter.allow(f"{principal.participant_id}:{provider.id}"):
         raise DomainError(
@@ -558,12 +658,17 @@ def refresh_model_provider_models(
         )
 
     egress = gateway.resolve_egress(provider.base_url, settings)
-    result = gateway.refresh_provider_models(
-        db,
-        settings=settings,
-        provider=provider,
-        transport=getattr(request.app.state, "gateway_transport", None),
-    )
+    if plan is not None:
+        result = gateway.refresh_plan_models(
+            db, settings=settings, provider=provider, plan=plan
+        )
+    else:
+        result = gateway.refresh_provider_models(
+            db,
+            settings=settings,
+            provider=provider,
+            transport=getattr(request.app.state, "gateway_transport", None),
+        )
     _audit(
         db,
         request,
@@ -627,7 +732,7 @@ def test_model_provider_draft(
                 )
             encrypted = encrypt_secret(settings.app_secret_key, body.api_key)
     elif stored is not None:
-        if stored.api_key_encrypted and stored.base_url != egress.base_url:
+        if stored.api_key_encrypted and (stored.base_url != egress.base_url or (body.kind and body.kind != stored.kind)):
             chat_oauth.deny("reenter_api_key", 422)
         encrypted = stored.api_key_encrypted
     kind = body.kind or (stored.kind if stored else "openai_compatible")
@@ -646,8 +751,6 @@ def test_model_provider_draft(
         db,
         settings=settings,
         provider=draft,
-        discover_only=body.discover_only,
-        model_id=body.model_id,
         transport=getattr(request.app.state, "gateway_transport", None),
     )
     request.state.failure = result["error_code"]
@@ -661,6 +764,7 @@ def test_model_provider_draft(
         target_id=str(body.provider_id) if body.provider_id else None,
         details={
             "ok": result["ok"],
+            "method": result["method"],
             "error_code": result["error_code"],
             "error_detail": result.get("error_detail"),
             "egress_address": egress.address,
@@ -673,18 +777,92 @@ def test_model_provider_draft(
 # --- Model configs ---------------------------------------------------------
 
 
+def _check_context_window(config: ModelConfig) -> None:
+    """The chosen window never exceeds the declared maximum (§8)."""
+    declared = min(filter(None, (config.context_window_declared, config.runtime_context)), default=None)
+    if declared is not None and config.context_window > declared:
+        raise DomainError(
+            status_code=422,
+            reason_code="context_exceeds_declared",
+            message="the chosen context window exceeds the declared maximum",
+        )
+
+
+def _latest_revisions(
+    db: Session, config_ids
+) -> dict[uuid.UUID, ColleagueRevision]:
+    """The active revision of the earliest colleague bound to each model, if any.
+
+    One query for the whole list: the limits of a model depend on the
+    ``max_tokens`` of the colleague that uses it.
+    """
+    ids = list(config_ids)
+    if not ids:
+        return {}
+    latest = (
+        select(
+            ColleagueRevision.colleague_id,
+            func.max(ColleagueRevision.revision_number).label("number"),
+        )
+        .group_by(ColleagueRevision.colleague_id)
+        .subquery()
+    )
+    rows = db.execute(
+        select(ColleagueRevision)
+        .join(Colleague, Colleague.id == ColleagueRevision.colleague_id)
+        .join(
+            latest,
+            and_(
+                latest.c.colleague_id == ColleagueRevision.colleague_id,
+                latest.c.number == ColleagueRevision.revision_number,
+            ),
+        )
+        .where(ColleagueRevision.model_config_id.in_(ids))
+        .order_by(Colleague.created_at, Colleague.id)
+    ).scalars()
+    revisions: dict[uuid.UUID, ColleagueRevision] = {}
+    for revision in rows:
+        revisions.setdefault(revision.model_config_id, revision)
+    return revisions
+
+
 @router.get("/model-configs")
 def list_model_configs(
+    request: Request,
     principal: Principal = Depends(get_principal),
     db: Session = Depends(get_db),
 ) -> dict:
     enforce_scope(principal, "models:read")
-    rows = db.execute(
-        select(ModelConfig).outerjoin(ChatPlan, ChatPlan.provider_id == ModelConfig.provider_id)
-        .where(or_(ChatPlan.provider_id.is_(None), ChatPlan.owner_id == principal.participant_id))
-        .order_by(ModelConfig.created_at)
-    ).scalars()
-    return {"configs": [model_config_dict(c) for c in rows]}
+    settings: Settings = get_settings(request)
+    rows = list(
+        db.execute(
+            select(ModelConfig)
+            .outerjoin(ChatPlan, ChatPlan.provider_id == ModelConfig.provider_id)
+            .where(or_(ChatPlan.provider_id.is_(None), ChatPlan.owner_id == principal.participant_id))
+            .order_by(ModelConfig.created_at)
+        ).scalars()
+    )
+    provider_ids = {config.provider_id for config in rows}
+    providers = (
+        {
+            provider.id: provider
+            for provider in db.scalars(
+                select(ModelProvider).where(ModelProvider.id.in_(list(provider_ids)))
+            )
+        }
+        if provider_ids
+        else {}
+    )
+    revisions = _latest_revisions(db, [config.id for config in rows])
+    return {
+        "configs": [
+            model_config_dict(
+                config, settings, providers.get(config.provider_id),
+                revisions.get(config.id),
+            )
+            for config in rows
+        ]
+    }
 
 
 @router.post("/model-configs", status_code=201)
@@ -696,15 +874,24 @@ def create_model_config(
 ) -> dict:
     enforce_scope(principal, "models:write")
     _require_admin(db, principal)
-    _ordinary(_provider_or_404(db, body.provider_id))
+    settings: Settings = get_settings(request)
+    provider = _provider_or_404(db, body.provider_id)
+    _ordinary(provider)
 
+    if "context_window" not in body.model_fields_set and body.context_window_declared:
+        body.context_window = body.context_window_declared
+    if body.context_window_declared and body.context_window > body.context_window_declared:
+        chat_oauth.deny("context_exceeds_declared", 422)
     config = ModelConfig(
         id=uuid.uuid4(),
+        manual_context=body.context_window_declared is not None,
         provider_id=body.provider_id,
         model_id=body.model_id,
         display_name=body.display_name,
         capabilities=body.capabilities,
         context_window=body.context_window,
+        context_window_declared=body.context_window_declared,
+        max_output_tokens=body.max_output_tokens,
         is_default=body.is_default,
         cost_input_per_1k=(
             Decimal(str(body.cost_input_per_1k))
@@ -718,6 +905,7 @@ def create_model_config(
         ),
         currency=body.currency.upper(),
     )
+    _check_context_window(config)
     db.add(config)
     _audit(
         db,
@@ -729,7 +917,7 @@ def create_model_config(
         target_id=str(config.id),
     )
     _commit(db)
-    return {"config": model_config_dict(config)}
+    return {"config": model_config_dict(config, settings, provider)}
 
 
 @router.patch("/model-configs/{config_id}")
@@ -742,8 +930,15 @@ def patch_model_config(
 ) -> dict:
     enforce_scope(principal, "models:write")
     _require_admin(db, principal)
+    settings: Settings = get_settings(request)
     config = _config_or_404(db, config_id)
-    _ordinary(_provider_or_404(db, config.provider_id))
+    provider = _provider_or_404(db, config.provider_id)
+    if provider.kind == plan_chat.KIND:
+        _plan_owner(db, principal, provider)
+        if not set(body.model_fields_set) <= PLAN_CONFIG_FIELDS:
+            chat_oauth.deny("chatgpt_access", 403)
+    else:
+        _ordinary(provider)
 
     if body.display_name is not None:
         config.display_name = body.display_name
@@ -751,6 +946,14 @@ def patch_model_config(
         config.capabilities = body.capabilities
     if body.context_window is not None:
         config.context_window = body.context_window
+    if "context_window_declared" in body.model_fields_set:
+        config.context_window_declared = body.context_window_declared
+        config.manual_context = body.context_window_declared is not None
+    if ({"context_window", "context_window_declared"} & body.model_fields_set
+            and config.context_window_declared and config.context_window > config.context_window_declared):
+        chat_oauth.deny("context_exceeds_declared", 422)
+    if "max_output_tokens" in body.model_fields_set:
+        config.max_output_tokens = body.max_output_tokens
     if body.is_default is not None:
         config.is_default = body.is_default
     if body.is_enabled is not None:
@@ -769,6 +972,7 @@ def patch_model_config(
         )
     if body.currency is not None:
         config.currency = body.currency.upper()
+    _check_context_window(config)
 
     _audit(
         db,
@@ -780,7 +984,8 @@ def patch_model_config(
         target_id=str(config.id),
     )
     _commit(db)
-    return {"config": model_config_dict(config)}
+    revision = _latest_revisions(db, [config.id]).get(config.id)
+    return {"config": model_config_dict(config, settings, provider, revision)}
 
 
 @router.delete("/model-configs/{config_id}")
@@ -821,6 +1026,67 @@ def delete_model_config(
     return {"status": "ok"}
 
 
+@router.post("/model-configs/{config_id}/check")
+def check_saved_model_config(
+    config_id: uuid.UUID,
+    request: Request,
+    body: ModelConfigCheckRequest = ModelConfigCheckRequest(),
+    principal: Principal = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> dict:
+    """One short request against the saved configuration (a real generation).
+
+    Nothing from the request body can override what is checked: the stored
+    model, provider and limits are used as they are. The answer text is not
+    kept; the result carries the outcome, its reason and the limits that
+    applied.
+    """
+    enforce_scope(principal, "models:write")
+    _require_admin(db, principal)
+    settings: Settings = get_settings(request)
+    config = _config_or_404(db, config_id)
+    provider = _provider_or_404(db, config.provider_id)
+    if provider.kind == plan_chat.KIND:
+        plan = db.get(ChatPlan, provider.id)
+        if plan is None or plan.owner_id != principal.participant_id:
+            chat_oauth.deny("chatgpt_access", 403)
+    _require_enabled_provider(provider)
+
+    limiter = _test_limiter(request, settings)
+    if not limiter.allow(f"{principal.participant_id}:{provider.id}:{config.id}"):
+        raise DomainError(
+            status_code=429,
+            reason_code="rate_limited",
+            message="too many model checks; retry later",
+        )
+
+    result = gateway.check_model_config(
+        db,
+        settings=settings,
+        config=config,
+        transport=getattr(request.app.state, "gateway_transport", None),
+    )
+    result["limits"] = gateway.limits_dict(
+        config, provider, _latest_revisions(db, [config.id]).get(config.id), settings
+    )
+    _audit(
+        db,
+        request,
+        action="model.config.check",
+        result="allow" if result["ok"] else "deny",
+        actor=principal.participant_id,
+        target_type="model_config",
+        target_id=str(config.id),
+        details={
+            "ok": result["ok"],
+            "error_code": result["error_code"],
+            "duration_ms": result["duration_ms"],
+        },
+    )
+    _commit(db)
+    return result
+
+
 # --- Colleagues ------------------------------------------------------------
 
 
@@ -849,6 +1115,8 @@ def create_colleague(
 ) -> dict:
     enforce_scope(principal, "colleagues:write")
     _require_admin(db, principal)
+    if db.scalar(text("select 1 from reserved_mention where handle=:h"), {"h": body.handle}):
+        lead.deny("handle_reserved", 409)
     if body.role == "system_secretary":
         try:
             _reject_second_system_secretary(db)
@@ -1000,16 +1268,18 @@ def patch_colleague(
     enforce_scope(principal, "colleagues:write")
     _require_admin(db, principal)
     colleague = _colleague_or_404(db, colleague_id)
+    db.refresh(colleague, with_for_update=True)
     if body.kind is None or body.kind == colleague.kind:
         # Nothing to change: an honest no-op without an audit event.
         revision = gateway.active_revision(db, colleague.id)
         return {"colleague": colleague_dict(colleague, revision)}
+    lead.protect(db, colleague.participant_id)
     if colleague.role == "system_secretary" and body.kind == "external":
         raise _invalid_colleague_config(
             "the system secretary colleague must be internal"
         )
 
-    if db.scalar(select(ChatPlan.provider_id).where(ChatPlan.colleague_id == colleague_id)):
+    if db.scalar(select(ChatPlan.provider_id).where(ChatPlan.colleague_id == colleague_id, ChatPlan.shared_consent.is_(False))):
         chat_oauth.deny("chatgpt_access", 403)
     previous_kind = colleague.kind
     if body.kind == "external":
@@ -1038,7 +1308,7 @@ def patch_colleague(
                 persona_text=persona,
                 model_config_id=config.id,
                 temperature=active.temperature if active else Decimal("0.7"),
-                max_tokens=active.max_tokens if active else 1024,
+                max_tokens=active.max_tokens if active else None,
                 created_by=principal.participant_id,
             )
             db.add(revision)
@@ -1155,7 +1425,7 @@ def append_colleague_revision(
 ) -> dict:
     enforce_scope(principal, "colleagues:write")
     _require_admin(db, principal)
-    if db.scalar(select(ChatPlan.provider_id).where(ChatPlan.colleague_id == colleague_id)):
+    if db.scalar(select(ChatPlan.provider_id).where(ChatPlan.colleague_id == colleague_id, ChatPlan.shared_consent.is_(False))):
         chat_oauth.deny("chatgpt_access", 403)
     colleague = _colleague_or_404(db, colleague_id)
     if colleague.status != "active":
@@ -1213,6 +1483,10 @@ def disable_colleague(
     enforce_scope(principal, "colleagues:write")
     _require_admin(db, principal)
     colleague = _colleague_or_404(db, colleague_id)
+    db.refresh(colleague, with_for_update=True)
+    if colleague.role == "system_secretary":
+        lead.deny("transfer_secretary_first", 409)
+    lead.protect(db, colleague.participant_id)
     colleague.status = "disabled"
     _audit(
         db,
@@ -1539,83 +1813,44 @@ def _ordinary(provider):
         chat_oauth.deny("chatgpt_access", 403)
 
 
-def _local_request(request, settings):
-    return (chat_oauth.enabled(settings)
-            and request.headers.get("origin") == (settings.chatgpt_server_origin or settings.chatgpt_local_origin))
+def _plan_owner(db: Session, principal: Principal, provider: ModelProvider) -> ChatPlan:
+    """A plan provider belongs to its owner only; another admin gets the same refusal."""
+    plan = db.get(ChatPlan, provider.id, with_for_update=True)
+    if plan is None or plan.owner_id != principal.participant_id:
+        chat_oauth.deny("chatgpt_access", 403)
+    return plan
 
 
 def _binding(db, request, project_id, principal, *, disconnect=False):
     settings = get_settings(request)
     if principal.auth_kind != "session" or not principal.session:
         chat_oauth.deny("chatgpt_access", 403)
+    if getattr(request.state, "account_scope", False):
+        # Account routes establish the owner and provider before reusing the device flow.
+        return settings, request.state.account_plan
     stage = request.url.path.rsplit("/", 1)[-1]
     if stage != "status":
         request.state.diagnostic = ("auth", stage, principal.participant_id, project_id)
     if not disconnect:
-        if not _local_request(request, settings):
-            chat_oauth.deny("chatgpt_login_origin", 403)
         plan_chat.proxy(settings)
         _require_admin(db, principal)
         plan_chat.check_member(db, project_id, principal.participant_id, owner=True)
     plan = db.scalar(select(ChatPlan).where(ChatPlan.project_id == project_id).with_for_update())
-    if plan and plan.owner_id != principal.participant_id:
+    if plan and (plan.owner_id != principal.participant_id or (plan.shared_consent and not disconnect)):
         chat_oauth.deny("chatgpt_access", 403)
     return settings, plan
 
 
-def _save_plan(db, request, plan, action, result="allow"):
+def _save_plan(db, request, plan, action, result="allow", reason=None):
+    if getattr(request.state, "account_scope", False):
+        _audit(db, request, action="chatgpt." + action, result=result, actor=plan.owner_id,
+               target_type="model_provider", target_id=str(request.state.account_id), reason=reason)
+        _commit(db)
+        return
     _audit(db, request, action="chatgpt." + action, result=result, actor=plan.owner_id,
-           target_type="project", target_id=str(plan.project_id), project_id=plan.project_id)
+           target_type="project", target_id=str(plan.project_id), project_id=plan.project_id,
+           reason=reason)
     _commit(db)
-
-
-@router.post("/projects/{project_id}/chatgpt/authorize")
-def authorize_plan(project_id: uuid.UUID, body: PlanSetup, request: Request,
-                   principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
-    settings, plan = _binding(db, request, project_id, principal)
-    plan_chat.parser()
-    if settings.chatgpt_server_origin:
-        chat_oauth.deny("helper_required")
-    if not plan:
-        plan = plan_chat.bind(db, project_id, principal.participant_id, body)
-    else:
-        colleague = db.get(Colleague, plan.colleague_id)
-        config = db.get(ModelConfig, plan_chat.latest(db, plan).model_config_id)
-        if (not config or config.model_id != body.model_id or not colleague
-                or colleague.participant_id != body.participant_id or colleague.status != "active"):
-            chat_oauth.deny("chatgpt_binding_conflict")
-        plan_chat.check_member(db, project_id, colleague.participant_id)
-    url = chat_oauth.begin(settings, plan, principal.session.id, request.app.state.chat_sessions.boot)
-    _save_plan(db, request, plan, "authorize")
-    return {"url": url}
-
-
-@router.post("/projects/{project_id}/chatgpt/callback")
-def finish_plan(project_id: uuid.UUID, body: PlanCallback, request: Request,
-                principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
-    settings, plan = _binding(db, request, project_id, principal)
-    if settings.chatgpt_server_origin or not plan or not plan.pending:
-        chat_oauth.deny("chatgpt_state")
-    attempt = chat_oauth.unseal(settings, plan.pending)
-    if (not secrets.compare_digest(attempt["state"], body.state)
-            or attempt.get("boot") != request.app.state.chat_sessions.boot
-            or attempt["session"] != str(principal.session.id)
-            or attempt["redirect_uri"] != settings.chatgpt_local_origin + "/chatgpt-callback.html"):
-        chat_oauth.deny("chatgpt_state")
-    plan.pending = None
-    try:
-        if body.error or not body.code or time.time() >= attempt["expires"]:
-            chat_oauth.deny()
-        plan_chat.parser()
-        with plan_chat.auth_client(settings) as client:
-            credentials = chat_oauth.exchange(client, attempt, body.code, body.client_id)
-        plan.credentials = chat_oauth.seal(settings, credentials)
-        plan.consent_at = utcnow()
-    except (DomainError, httpx.HTTPError):
-        _save_plan(db, request, plan, "connect", "deny")
-        chat_oauth.deny()
-    _save_plan(db, request, plan, "connect")
-    return {"connected": True}
 
 
 @router.post("/projects/{project_id}/chatgpt/disconnect")
@@ -1625,7 +1860,7 @@ def disconnect_plan(project_id: uuid.UUID, request: Request,
     revoked = True
     login = db.get(PlanLogin, project_id, with_for_update=True)
     if login and login.owner_id == principal.participant_id:
-        if login.credentials and login.expires and not login.pending:
+        if login.credentials and login.expires:
             try:
                 revoked = chat_oauth.revoke(settings, chat_oauth.unseal(settings, login.credentials))
             except DomainError:
@@ -1635,6 +1870,11 @@ def disconnect_plan(project_id: uuid.UUID, request: Request,
         if not plan:
             _commit(db)
     if plan:
+        if not getattr(request.state, "account_scope", False):
+            account_key = uuid.uuid5(plan.owner_id, "provider-login/" + str(plan.provider_id))
+            pending = db.get(PlanLogin, account_key, with_for_update=True)
+            if pending and pending.owner_id == plan.owner_id:
+                pending.credentials = pending.pending = pending.session_id = pending.expires = None
         plan.pending = plan.consent_at = None
         # Also remove credentials written by the earlier local-only prototype.
         if plan.credentials:
@@ -1642,10 +1882,12 @@ def disconnect_plan(project_id: uuid.UUID, request: Request,
                 old = chat_oauth.unseal(get_settings(request), plan.credentials)
                 revoked = chat_oauth.revoke(settings, old) and revoked
                 plan.credentials = chat_oauth.seal(get_settings(request),
-                    {"client_id": old["client_id"], "sub": old["sub"]})
+                    {k: old.get(k) for k in ("client_id", "sub", "account_id") if old.get(k)})
             except (DomainError, KeyError, TypeError):
                 revoked = False
                 plan.credentials = None
+        if getattr(request.state, "account_scope", False):
+            plan.credentials = None
         _save_plan(db, request, plan, "disconnect")
     return {"connected": False, **({} if revoked else {"revocation_pending": True})}
 
@@ -1654,11 +1896,21 @@ class PlanPoll(BaseModel):
     operation_id: uuid.UUID
 
 
+def _label(value) -> str | None:
+    """A short printable display value, or ``None``; never a token or free-form body."""
+
+    if isinstance(value, str) and 0 < len(value) <= 254 and value.isprintable() and value == value.strip():
+        return value
+    return None
+
+
 @router.post("/projects/{project_id}/chatgpt/status")
-def plan_status(project_id: uuid.UUID, request: Request, poll: PlanPoll | None = None,
+def plan_status(project_id: uuid.UUID, response: Response, request: Request,
                 principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
     settings, plan = _binding(db, request, project_id, principal, disconnect=True)
-    enabled = bool(_local_request(request, settings))
+    # The account address is display data for the owner only: never cached.
+    response.headers["Cache-Control"] = "no-store"
+    enabled = chat_oauth.enabled(settings)
     if enabled:
         try:
             plan_chat.parser()
@@ -1666,97 +1918,51 @@ def plan_status(project_id: uuid.UUID, request: Request, poll: PlanPoll | None =
             enabled = False
     _require_admin(db, principal)
     plan_chat.check_member(db, project_id, principal.participant_id, owner=True)
-    if poll:
-        login = _login(db, project_id, principal)
-        if login.operation_id != poll.operation_id:
-            chat_oauth.deny("chatgpt_state")
-        return {"ready": not login.pending and bool(login.credentials)}
     from app.models.participant import Participant
     actor = db.scalar(select(Participant.id).join(Membership,
         Membership.participant_id == Participant.id).where(
-        Participant.handle == "codex", Participant.kind == "ai", Participant.archived_at.is_(None),
-        Membership.scope_kind == "project", Membership.scope_id == project_id,
-        Membership.archived_at.is_(None)))
+            Participant.handle == "codex", Participant.kind == "ai", Participant.archived_at.is_(None),
+            Membership.scope_kind == "project", Membership.scope_id == project_id,
+            Membership.archived_at.is_(None)))
     revision = plan_chat.latest(db, plan) if plan else None
     model = db.get(ModelConfig, revision.model_config_id).model_id if revision else None
-    connected = bool(plan and plan.consent_at and plan.credentials and
-                     chat_oauth.unseal(settings, plan.credentials).get("access_token"))
-    return {"helper": bool(settings.chatgpt_server_origin), "provider_id": plan.provider_id if plan else None,
-            "enabled": enabled, "connected": connected, "model": model,
-            "participant_id": actor, "revision": str(revision.id) if revision else None,
+    connected, account_email, plan_type = False, None, None
+    if plan and plan.consent_at and plan.credentials:
+        try:
+            saved = chat_oauth.unseal(settings, plan.credentials)
+            connected = bool(saved.get("access_token"))
+            # The account is shown only for a live binding; tokens never leave.
+            account_email, plan_type = _label(saved.get("email")), _label(saved.get("plan_type"))
+        except DomainError:
+            connected = False
+    return {"provider_id": plan.provider_id if plan else None, "enabled": enabled,
+            "connected": connected, "model": model, "participant_id": actor,
+            "revision": str(revision.id) if revision else None,
             "reason": (None if enabled else "secret_key_missing" if not settings.app_secret_key
                        else "chatgpt_proxy_required" if not settings.gateway_egress_proxy
-                       else "chatgpt_login_origin" if not _local_request(request, settings)
-                       else "chatgpt_stream_unavailable")}
+                       else "chatgpt_stream_unavailable"),
+            "account_email": account_email if connected else None,
+            "plan_type": plan_type if connected else None}
 
 
-# New flow stages registration before selecting a model. No colleague is
-# created on OAuth cancellation or discovery failure.
+# Device-code login (RFC 8628): the server shows a one-time code, the owner
+# approves it in any browser and the server polls for the result. Registration
+# precedes the model selection; no colleague is created on denial or expiry.
+
+STATES = ("pending", "authorized", "denied", "expired", "failed", "cancelled")
+MAX_ERRORS = 6
+MAX_INTERVAL = 60
 
 
 class PlanConsent(BaseModel):
     consent: Literal[True]
+    shared: bool = False
 
 
 class PlanSelection(PlanSetup):
     name: str | None = None
     revision: uuid.UUID | None
     operation_id: uuid.UUID
-
-
-class HelperPacket(BaseModel):
-    operation_id: uuid.UUID
-    host_id: uuid.UUID | None = None
-    client_id: str | None = None
-    grant: dict | None = None
-
-
-@router.post("/chatgpt/helper")
-def helper(packet: HelperPacket, request: Request, db: Session = Depends(get_db)):
-    """Single-use capability issued only after session, CSRF, policy and consent checks."""
-    from app.models.auth import AuthSession
-    from fastapi.responses import JSONResponse
-
-    settings = get_settings(request)
-    if not settings.chatgpt_server_origin or not chat_oauth.enabled(settings):
-        chat_oauth.deny("chatgpt_disabled", 403)
-    login = db.scalar(select(PlanLogin).where(
-        PlanLogin.operation_id == packet.operation_id).with_for_update())
-    if not login or not login.pending or not login.expires or login.expires <= utcnow():
-        chat_oauth.deny("chatgpt_state", 403)
-    pending = chat_oauth.unseal(settings, login.pending)
-    if not secrets.compare_digest(request.headers.get("x-apptrek-ticket", "").encode(),
-                                  pending.get("ticket", "!").encode()) or "ticket" not in pending:
-        chat_oauth.deny("chatgpt_state", 403)
-    session = db.get(AuthSession, login.session_id)
-    if (not session or session.revoked_at or session.expires_at <= utcnow()
-            or session.participant_id != login.owner_id or not is_instance_admin(db, login.owner_id)):
-        chat_oauth.deny("chatgpt_access", 403)
-    plan_chat.check_member(db, login.project_id, login.owner_id, owner=True)
-    request.state.operation = login.operation_id
-    request.state.diagnostic = ("auth", "finish", login.owner_id, login.project_id)
-    if "nonce" not in pending:
-        if not packet.host_id or packet.host_id.version != 4 or packet.grant is not None:
-            chat_oauth.deny("chatgpt_state")
-        url = chat_oauth.begin(settings, login, session.id, "helper", local_host=packet.host_id)
-        pending = chat_oauth.unseal(settings, login.pending)
-        pending["ticket"] = secrets.token_urlsafe(32)
-        login.pending = chat_oauth.seal(settings, pending)
-        _save_plan(db, request, login, "helper")
-        return JSONResponse(dict(url=url, verifier=pending["verifier"], ticket=pending["ticket"]),
-                            headers={"Cache-Control": "no-store"})
-    login.pending = None
-    try:
-        with plan_chat.auth_client(settings) as client:
-            saved = chat_oauth.verify(client, pending, packet.grant or {}, packet.client_id)
-    except (DomainError, httpx.HTTPError):
-        login.credentials = login.session_id = login.expires = None
-        _save_plan(db, request, login, "finish", "deny")
-        chat_oauth.deny()
-    login.credentials = chat_oauth.seal(settings, saved)
-    login.expires = utcnow() + timedelta(minutes=10)
-    _save_plan(db, request, login, "finish")
-    return {"received": True}
 
 
 def _login(db, project_id, principal):
@@ -1768,18 +1974,112 @@ def _login(db, project_id, principal):
     return login
 
 
+def _closed(attempt, state, error):
+    """Forget the device code; only the outcome stays for later polls."""
+    return {"state": state, "shared": attempt.get("shared", False), "operation_id": attempt["operation_id"],
+            "consent_at": attempt.get("consent_at"), "error": error}
+
+
+def _attempt(settings, login, operation_id):
+    try:
+        attempt = chat_oauth.unseal(settings, login.pending) if login.pending else None
+    except DomainError:
+        attempt = None
+    if (not isinstance(attempt, dict) or attempt.get("state") not in STATES
+            or attempt.get("operation_id") != str(operation_id)):
+        chat_oauth.deny("chatgpt_state")
+    return attempt
+
+
+def _waiting(settings, login, session_id):
+    """The attempt this session is still waiting for, so ``start`` stays idempotent."""
+    if (not login or login.session_id != session_id or not login.expires or login.expires <= utcnow()
+            or not login.pending):
+        return None
+    try:
+        attempt = chat_oauth.unseal(settings, login.pending)
+    except DomainError:
+        return None
+    if (isinstance(attempt, dict) and attempt.get("state") == "pending"
+            and isinstance(attempt.get("expires_at"), (int, float)) and attempt["expires_at"] > time.time()):
+        return attempt
+    return None
+
+
+def _reply(login, attempt):
+    """Public state of an attempt: the one-time code only while pending, never a token."""
+    state = attempt["state"]
+    left = attempt["expires_at"] - time.time() if state == "pending" else (
+        (login.expires - utcnow()).total_seconds() if state == "authorized" and login.expires else 0)
+    reply = {"state": state, "remaining_s": max(0, int(left)),
+             "interval": attempt["interval"] if state == "pending" else 0}
+    if state == "pending":
+        reply["user_code"] = attempt["user_code"]
+    if attempt.get("error"):
+        reply["error"] = attempt["error"]
+    return reply
+
+
+def _bound_sub(settings, plan):
+    if not plan or not plan.credentials:
+        return None
+    try:
+        return chat_oauth.unseal(settings, plan.credentials).get("sub")
+    except DomainError:
+        return None
+
+
+def _poll_provider(settings, plan, login, attempt, now):
+    """One provider poll of a live attempt; approval exchanges the code exactly once."""
+    attempt["last_poll_at"] = now
+    attempt["polls"] += 1
+    saved, failure = None, None
+    try:
+        with plan_chat.auth_client(settings) as client:
+            state, approval = chat_oauth.device_poll(client, attempt["device_auth_id"], attempt["user_code"])
+            if state == "approved":
+                saved = chat_oauth.device_exchange(client, approval)
+    except (DomainError, httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
+        state, failure = "failed", getattr(exc, "reason_code", "chatgpt_auth")
+    if state == "failed":
+        return _closed(attempt, "failed", failure)
+    if state == "pending":
+        attempt["consecutive_errors"] = 0
+    elif state == "slow_down":
+        attempt["consecutive_errors"] = 0
+        attempt["interval"] = min(attempt["interval"] + 5, MAX_INTERVAL)
+    elif state == "error":
+        attempt["consecutive_errors"] += 1
+        if attempt["consecutive_errors"] >= MAX_ERRORS:
+            return _closed(attempt, "failed", "chatgpt_provider_error")
+    elif state == "denied":
+        return _closed(attempt, "denied", "chatgpt_denied")
+    elif state == "expired":
+        return _closed(attempt, "expired", "chatgpt_expired")
+    elif _bound_sub(settings, plan) in (None, saved["sub"]):
+        login.credentials = chat_oauth.seal(settings, saved)
+        login.expires = utcnow() + timedelta(minutes=10)
+        return _closed(attempt, "authorized", None)
+    else:
+        return _closed(attempt, "failed", "chatgpt_account_changed")
+    return attempt
+
+
 @router.post("/projects/{project_id}/chatgpt/cancel")
 def cancel_login(project_id: uuid.UUID, body: PlanPoll, request: Request,
                  principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
     settings, _ = _binding(db, request, project_id, principal, disconnect=True)
     login = _login(db, project_id, principal)
-    if body.operation_id != login.operation_id:
-        chat_oauth.deny("chatgpt_state")
+    attempt = _attempt(settings, login, body.operation_id)
     request.state.operation = login.operation_id
     revoked = True
-    if not login.pending and login.credentials:
-        revoked = chat_oauth.revoke(settings, chat_oauth.unseal(settings, login.credentials))
-    login.credentials = login.pending = login.session_id = login.expires = None
+    if login.credentials:
+        try:
+            revoked = chat_oauth.revoke(settings, chat_oauth.unseal(settings, login.credentials))
+        except DomainError:
+            revoked = False
+    login.credentials = None
+    login.pending = chat_oauth.seal(settings, _closed(attempt, "cancelled", "chatgpt_cancelled"))
     _save_plan(db, request, login, "cancel")
     return {"revocation_pending": not revoked}
 
@@ -1787,71 +2087,77 @@ def cancel_login(project_id: uuid.UUID, body: PlanPoll, request: Request,
 @router.post("/projects/{project_id}/chatgpt/start")
 def start_login(project_id: uuid.UUID, body: PlanConsent, request: Request,
                 principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
-    settings, plan = _binding(db, request, project_id, principal)
+    settings, _ = _binding(db, request, project_id, principal)
+    if not chat_oauth.enabled(settings):
+        chat_oauth.deny("chatgpt_disabled", 403)
     plan_chat.parser()
     login = db.get(PlanLogin, project_id, with_for_update=True)
-    vault = request.app.state.chat_sessions
-    if not login:
-        login = PlanLogin(project_id=project_id, owner_id=principal.participant_id,
-                          host_id=plan.host_id if plan else uuid.uuid4())
-        db.add(login)
-    elif login.owner_id != principal.participant_id:
+    if login and login.owner_id != principal.participant_id:
         chat_oauth.deny("chatgpt_access", 403)
-    login.credentials = None
-    if plan and plan.credentials:
-        saved = chat_oauth.unseal(settings, plan.credentials)
-        login.credentials = chat_oauth.seal(settings, {k: saved[k] for k in ("client_id", "sub")})
-    login.operation_id = uuid.uuid4()
-    request.state.operation = login.operation_id
-    login.session_id = principal.session.id
-    login.expires = utcnow() + timedelta(minutes=5)
-    login.host_id = db.scalar(text("SELECT host_id FROM siwc_instance"))
-    if settings.chatgpt_server_origin:
-        ticket = secrets.token_urlsafe(32)
-        login.pending = chat_oauth.seal(settings, {"ticket": ticket})
+    attempt = _waiting(settings, login, principal.session.id)
+    shared = body.shared and getattr(request.state, "account_scope", False)
+    if attempt is None or attempt.get("shared", False) != shared:
+        if not login:
+            login = PlanLogin(project_id=project_id, owner_id=principal.participant_id)
+            db.add(login)
+        login.credentials = login.pending = None
+        login.operation_id = uuid.uuid4()
+        login.session_id = principal.session.id
+        login.host_id = db.scalar(text("SELECT host_id FROM siwc_instance"))
+        request.state.operation = login.operation_id
+        try:
+            with plan_chat.auth_client(settings) as client:
+                code = chat_oauth.device_request(client)
+        except (DomainError, httpx.HTTPError) as exc:
+            login.session_id = login.expires = None
+            reason = getattr(exc, "reason_code", "chatgpt_auth")
+            _save_plan(db, request, login, "start", "deny", reason)
+            chat_oauth.deny(reason)
+        login.expires = utcnow() + timedelta(minutes=15)
+        attempt = dict(code, shared=shared, state="pending", verification_url=chat_oauth.DEVICE_PAGE,
+                       polls=0, last_poll_at=0, consecutive_errors=0,
+                       consent_at=utcnow().isoformat(), operation_id=str(login.operation_id))
+        login.pending = chat_oauth.seal(settings, attempt)
         _save_plan(db, request, login, "start")
-        from fastapi.responses import JSONResponse
-        return JSONResponse({"ticket": ticket, "operation_id": str(login.operation_id)},
-                            headers={"Cache-Control": "no-store"})
-    url = chat_oauth.begin(settings, login, principal.session.id, vault.boot)
-    _save_plan(db, request, login, "start")
-    return {"url": url, "operation_id": login.operation_id}
-
-
-@router.post("/projects/{project_id}/chatgpt/finish")
-def finish_login(project_id: uuid.UUID, body: PlanCallback, request: Request,
-                 principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
-    settings, _ = _binding(db, request, project_id, principal)
-    if settings.chatgpt_server_origin:
-        chat_oauth.deny("helper_required")
-    login = _login(db, project_id, principal)
-    vault = request.app.state.chat_sessions
-    if not login.pending:
-        chat_oauth.deny("chatgpt_state")
-    attempt = chat_oauth.unseal(settings, login.pending)
-    if (not secrets.compare_digest(attempt["state"], body.state)
-            or attempt["session"] != str(principal.session.id)
-            or attempt["boot"] != vault.boot or time.time() >= attempt["expires"]
-            or attempt["redirect_uri"] != settings.chatgpt_local_origin + "/chatgpt-callback.html"):
-        chat_oauth.deny("chatgpt_state")
     request.state.operation = login.operation_id
-    login.pending = None
-    try:
-        if body.error or not body.code:
-            chat_oauth.deny("chatgpt_cancelled" if body.error == "access_denied" else "chatgpt_auth")
-        with plan_chat.auth_client(settings) as client:
-            credentials = chat_oauth.exchange(client, attempt, body.code, body.client_id)
-    except (DomainError, httpx.HTTPError) as exc:
-        _save_plan(db, request, login, "finish", "deny")
-        chat_oauth.deny(getattr(exc, "reason_code", "chatgpt_auth"))
-    login.credentials = chat_oauth.seal(settings, credentials)
-    login.expires = utcnow() + timedelta(minutes=10)
-    _save_plan(db, request, login, "finish")
-    return {"operation_id": login.operation_id}
+    return {"operation_id": login.operation_id, "user_code": attempt["user_code"],
+            "verification_url": chat_oauth.DEVICE_PAGE, "interval": attempt["interval"],
+            "expires_in": max(0, int(attempt["expires_at"] - time.time()))}
+
+
+@router.post("/projects/{project_id}/chatgpt/poll")
+def poll_login(project_id: uuid.UUID, body: PlanPoll, request: Request,
+               principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
+    settings, plan = _binding(db, request, project_id, principal)
+    login = _login(db, project_id, principal)
+    attempt = _attempt(settings, login, body.operation_id)
+    request.state.operation = login.operation_id
+    if attempt["state"] == "pending":
+        now = time.time()
+        update = None
+        if now >= attempt["expires_at"]:
+            update = _closed(attempt, "expired", "chatgpt_expired")
+        elif now >= attempt["last_poll_at"] + attempt["interval"]:
+            # A signed-out legacy connection can still contain the former client's subject.
+            current = plan
+            if getattr(request.state, "account_scope", False) and plan and not plan.consent_at:
+                current = None
+            update = _poll_provider(settings, current, login, attempt, now)
+        if update is not None:
+            attempt = update
+            login.pending = chat_oauth.seal(settings, attempt)
+            if attempt["state"] == "pending":
+                _commit(db)
+            else:
+                _save_plan(db, request, login, "poll", "allow" if attempt["state"] == "authorized"
+                           else "deny", attempt.get("error"))
+    if attempt["state"] not in ("pending", "authorized"):
+        request.state.failure = attempt.get("error")
+    return _reply(login, attempt)
 
 
 def _catalog(request, settings, login, plan):
-    if (login and login.pending) or not (login or plan).credentials:
+    if not (login or plan).credentials:
         chat_oauth.deny("chatgpt_state")
     saved = chat_oauth.unseal(settings, (login or plan).credentials)
     if not saved.get("access_token"):
@@ -1872,8 +2178,15 @@ def plan_models(project_id: uuid.UUID, request: Request, operation_id: uuid.UUID
     if login and login.operation_id != operation_id or not login and not plan:
         chat_oauth.deny("chatgpt_state")
     if login:
+        attempt = _attempt(settings, login, operation_id)
+        if attempt["state"] != "authorized":
+            chat_oauth.deny("chatgpt_state")
         request.state.operation = login.operation_id
     catalog = _catalog(request, settings, login, plan)
+    if login:
+        # The selection reuses this snapshot and does not call the provider again.
+        login.pending = chat_oauth.seal(settings, {**attempt, "catalog": list(catalog)[:500]})
+        _commit(db)
     return {"models": list(catalog), "names": catalog}
 
 
@@ -1882,26 +2195,16 @@ def select_plan(project_id: uuid.UUID, body: PlanSelection, request: Request,
                 principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
     settings, plan = _binding(db, request, project_id, principal)
     login = _login(db, project_id, principal)
-    if login.operation_id != body.operation_id or login.pending or not login.credentials:
+    attempt = _attempt(settings, login, body.operation_id)
+    if attempt["state"] != "authorized" or not login.credentials:
         chat_oauth.deny("chatgpt_state")
     request.state.operation = login.operation_id
     if (plan_chat.latest(db, plan).id if plan else None) != body.revision:
         chat_oauth.deny("chatgpt_binding_conflict")
-    if settings.chatgpt_server_origin:
-        plan_chat.check_member(db, project_id, body.participant_id)
-        if not _test_limiter(request, settings).allow(f"{principal.participant_id}:plan"):
-            chat_oauth.deny("rate_limited", 429)
-        saved = chat_oauth.unseal(settings, login.credentials)
-        target = gateway.resolve_egress(chat_oauth.RESOURCE, settings)
-        try:
-            with gateway._http_client(target, timeout=30, transport=None,
-                                      proxy_url=plan_chat.proxy(settings)) as client:
-                plan_chat.request_text(client, saved["access_token"], body.model_id,
-                    [{"role": "system", "content": "Answer briefly."},
-                     {"role": "user", "content": "Reply OK"}], 256)
-        except httpx.HTTPError:
-            chat_oauth.deny("provider_error")
-    elif body.model_id not in _catalog(request, settings, login, plan):
+    catalog = attempt.get("catalog")
+    if not isinstance(catalog, list):
+        catalog = _catalog(request, settings, login, plan)
+    if body.model_id not in catalog:
         chat_oauth.deny("chatgpt_model_unavailable")
     if not plan:
         plan = plan_chat.bind(db, project_id, principal.participant_id, body)
@@ -1909,10 +2212,278 @@ def select_plan(project_id: uuid.UUID, body: PlanSelection, request: Request,
             db.get(ModelProvider, plan.provider_id).name = body.name.strip()[:200]
     else:
         plan_chat.select_model(db, plan, body)
+    plan.shared_consent = False
     plan.credentials = login.credentials
     login.credentials = None
     plan.host_id = login.host_id
-    plan.pending = login.session_id = login.expires = None
+    login.pending = login.session_id = login.expires = None
     plan.consent_at = utcnow()
     _save_plan(db, request, plan, "select")
     return {"connected": True, "model": body.model_id}
+
+
+# Account credentials belong to the owner. Signing in grants no project access.
+# Use a namespaced staging key, independent of any project or colleague.
+def _account_scope(db, request, principal, account_id, *, outbound=False):
+    enforce_scope(principal, "models:write")
+    _require_admin(db, principal)
+    if principal.auth_kind != "session" or not principal.session:
+        chat_oauth.deny("chatgpt_access", 403)
+    settings = get_settings(request)
+    owner = principal.participant_id
+    plan = None
+    if account_id.int:
+        plan = db.get(ChatPlan, account_id, with_for_update=True)
+        provider = db.get(ModelProvider, account_id, with_for_update=True)
+        if (not provider or (plan and plan.owner_id != owner)
+                or (not plan and (provider.kind != "openai_responses" or provider.created_by != owner))):
+            chat_oauth.deny("chatgpt_access", 403)
+        if outbound:
+            _require_enabled_provider(provider)
+        if plan and plan.project_id and outbound and not plan.shared_consent:
+            plan_chat.check_member(db, plan.project_id, owner, owner=True)
+    if outbound:
+        plan_chat.proxy(settings)
+    stage = request.url.path.rsplit("/", 1)[-1]
+    if stage != "status":
+        request.state.diagnostic = ("auth", stage, owner, None)
+    request.state.account_scope = True
+    request.state.account_plan = plan
+    request.state.account_id = account_id
+    return uuid.uuid5(owner, "provider-login/" + str(account_id))
+
+
+@router.post("/model-accounts/{account_id}/status")
+def account_status(account_id: uuid.UUID, request: Request, response: Response,
+                   principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
+    _account_scope(db, request, principal, account_id)
+    response.headers["Cache-Control"] = "no-store"
+    plan = request.state.account_plan
+    settings = get_settings(request)
+    saved = {}
+    if plan and plan.credentials and plan.consent_at:
+        try:
+            saved = chat_oauth.unseal(settings, plan.credentials)
+        except DomainError:
+            pass
+    email = _label(saved.get("email"))
+    masked = None
+    if email and "@" in email:
+        masked = email[:1] + "***@" + email.rsplit("@", 1)[1]
+    enabled = chat_oauth.enabled(settings)
+    stored = bool(saved.get("access_token"))
+    return {"enabled": enabled, "connected": stored, "shared_consent": bool(plan and plan.shared_consent),
+            "consent_version": plan.consent_at.isoformat() if stored else None,
+            "needs_login": stored and not saved.get("refresh_token") and (saved.get("expires") or 0) <= time.time(),
+            "account_email": masked, "reason": None if enabled else "chatgpt_disabled"}
+
+
+class ConfirmAccountScope(BaseModel):
+    consent: Literal[True]
+    shared: Literal[True]
+    consent_version: str
+
+
+@router.post("/model-accounts/{account_id}/confirm-scope")
+def confirm_account_scope(account_id: uuid.UUID, body: ConfirmAccountScope, request: Request,
+                          principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
+    """Explicit, versioned owner consent. No external login or implicit membership."""
+    _account_scope(db, request, principal, account_id, outbound=True)
+    plan = request.state.account_plan
+    settings = get_settings(request)
+    if not chat_oauth.enabled(settings) or not plan or not plan.consent_at or not plan.credentials:
+        chat_oauth.deny("chatgpt_not_connected", 409)
+    if plan.shared_consent or plan.consent_at.isoformat() != body.consent_version:
+        chat_oauth.deny("chatgpt_state", 409)
+    saved = chat_oauth.unseal(settings, plan.credentials)
+    if not saved.get("access_token") or (not saved.get("refresh_token") and (saved.get("expires") or 0) <= time.time()):
+        chat_oauth.deny("chatgpt_not_connected", 409)
+    plan.shared_consent = True
+    plan.consent_at = utcnow()
+    _save_plan(db, request, plan, "confirm_scope")
+    return {"shared_consent": True}
+
+
+@router.post("/model-accounts/{account_id}/start")
+def account_start(account_id: uuid.UUID, body: PlanConsent, request: Request,
+                  principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
+    key = _account_scope(db, request, principal, account_id, outbound=True)
+    return start_login(key, body, request, principal, db)
+
+
+@router.post("/model-accounts/{account_id}/poll")
+def account_poll(account_id: uuid.UUID, body: PlanPoll, request: Request,
+                 principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
+    key = _account_scope(db, request, principal, account_id, outbound=True)
+    return poll_login(key, body, request, principal, db)
+
+
+@router.post("/model-accounts/{account_id}/cancel")
+def account_cancel(account_id: uuid.UUID, body: PlanPoll, request: Request,
+                   principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
+    key = _account_scope(db, request, principal, account_id)
+    return cancel_login(key, body, request, principal, db)
+
+
+@router.post("/model-accounts/{account_id}/disconnect")
+def account_disconnect(account_id: uuid.UUID, request: Request,
+                       principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
+    key = _account_scope(db, request, principal, account_id)
+    plan = request.state.account_plan
+    if not plan:
+        chat_oauth.deny("chatgpt_state")
+    if plan.project_id:
+        # Invalidate outstanding project logins as well as account logins.
+        pending = db.get(PlanLogin, plan.project_id, with_for_update=True)
+        if pending and pending.owner_id == principal.participant_id:
+            pending.credentials = pending.pending = pending.session_id = pending.expires = None
+    return disconnect_plan(key, request, principal, db)
+
+
+class AccountFinish(PlanPoll):
+    name: str
+    timeout_seconds: int = 30
+
+
+@router.post("/model-accounts/{account_id}/finish")
+def account_finish(account_id: uuid.UUID, body: AccountFinish, request: Request,
+                   principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
+    key = _account_scope(db, request, principal, account_id, outbound=True)
+    settings = get_settings(request)
+    if not chat_oauth.enabled(settings):
+        chat_oauth.deny("chatgpt_disabled", 403)
+    login = _login(db, key, principal)
+    attempt = _attempt(settings, login, body.operation_id)
+    if (attempt["state"] != "authorized" or not login.credentials
+            or login.host_id != db.scalar(text("SELECT host_id FROM siwc_instance"))
+            or not 1 <= body.timeout_seconds <= 600 or not 1 <= len(body.name.strip()) <= 200):
+        chat_oauth.deny("chatgpt_state")
+    plan = request.state.account_plan
+    if not plan and account_id.int:
+        if not attempt.get("shared"):
+            chat_oauth.deny("chatgpt_access", 403)
+        provider = _provider_or_404(db, account_id)
+        provider.kind = plan_chat.KIND
+        provider.api_key_encrypted = None
+        provider.base_url = chat_oauth.RESOURCE
+        provider.allow_unknown_cost = True
+        provider.unknown_cost_reserve = provider.unknown_cost_reserve or 1
+        plan = ChatPlan(provider_id=provider.id, owner_id=login.owner_id, host_id=login.host_id)
+        db.add(plan)
+    elif not plan:
+        provider = ModelProvider(id=uuid.uuid4(), name=body.name.strip(),
+                                 base_url=chat_oauth.RESOURCE, kind=plan_chat.KIND,
+                                 timeout_seconds=body.timeout_seconds, created_by=login.owner_id,
+                                 allow_unknown_cost=True, unknown_cost_reserve=1)
+        db.add(provider)
+        db.flush()
+        plan = ChatPlan(provider_id=provider.id, owner_id=login.owner_id, host_id=login.host_id)
+        db.add(plan)
+    else:
+        provider = _provider_or_404(db, account_id)
+        saved = chat_oauth.unseal(settings, login.credentials)
+        if plan.consent_at and _bound_sub(settings, plan) not in (None, saved["sub"]):
+            chat_oauth.deny("chatgpt_account_changed")
+    request.state.account_id = provider.id
+    request.state.operation = login.operation_id
+    if not attempt.get("shared") and plan.shared_consent:
+        chat_oauth.deny("chatgpt_access", 403)
+    plan.shared_consent = bool(attempt.get("shared"))
+    plan.credentials, plan.host_id, plan.consent_at = login.credentials, login.host_id, utcnow()
+    login.credentials = login.pending = login.session_id = login.expires = None
+    db.flush()
+    # A catalog error must not turn a successful login into a failed login.
+    result = gateway.refresh_plan_models(db, settings=settings, provider=provider, plan=plan)
+    _audit(db, request, action="model.provider.refresh_models",
+           result="allow" if result["ok"] else "deny", actor=principal.participant_id,
+           target_type="model_provider", target_id=str(provider.id),
+           details={"created": result["created"], "error_code": result["error_code"]})
+    _save_plan(db, request, plan, "connect")
+    return {"connected": True, "provider_id": provider.id, "catalog_ok": result["ok"],
+            "catalog_error": result.get("error_code")}
+
+
+@router.put("/roles/secretary")
+def transfer_secretary(body: RoleChange, request: Request,
+                       principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
+    _require_admin(db, principal)
+    if principal.auth_kind != "session":
+        lead.deny()
+    db.execute(text("select pg_advisory_xact_lock(hashtext('secretary-seat'))"))
+    current = db.scalar(select(Colleague).where(Colleague.role == "system_secretary").with_for_update())
+    if ((current.id if current else None) != body.previous
+            or (current.seat_version if current else 0) != body.version):
+        _audit(db, request, action="secretary.transfer", result="deny", actor=principal.participant_id,
+               reason="stale_assignment", details={"version":body.version,"previous":str(body.previous),
+                                                    "candidate":str(body.candidate),"scope":"instance"})
+        db.commit()
+        lead.deny("stale_assignment", 409)
+    new = db.get(Colleague, body.candidate, with_for_update=True)
+    if not new or new == current or new.kind != "internal" or new.status != "active":
+        lead.deny("invalid_candidate", 409)
+    participant = colleague_runtime.ensure_colleague_participant(db, new)
+    from app.models.instance_settings import InstanceSettings
+    if db.scalar(select(InstanceSettings.stopped_all).where(InstanceSettings.id == 1).with_for_update(read=True)):
+        lead.deny("stopped_installation", 409)
+    db.refresh(participant, with_for_update=True)
+    if participant.archived_at or participant.stopped:
+        lead.deny("invalid_candidate", 409)
+    if current:
+        current.role = current.prior_role or "developer"
+        current.prior_role = None
+        db.flush()
+    new.prior_role = new.role
+    new.role = "system_secretary"
+    new.seat_version = body.version + 1
+    _audit(db, request, action="secretary.transfer", result="allow", actor=principal.participant_id,
+           target_type="colleague", target_id=str(new.id),
+           details={"previous": str(body.previous) if current else None, "candidate": str(new.id),
+                    "version": new.seat_version, "scope": "instance"})
+    _commit(db)
+    return {"colleague": colleague_dict(new, gateway.active_revision(db, new.id))}
+
+
+@router.put("/colleagues/{colleague_id}/identity")
+def rename_colleague(colleague_id: uuid.UUID, body: IdentityChange, request: Request,
+                     principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
+    _require_admin(db, principal)
+    if principal.auth_kind != "session":
+        lead.deny()
+    db.execute(text("select pg_advisory_xact_lock(hashtext('mention-registry'))"))
+    row = db.get(Colleague, colleague_id, with_for_update=True)
+    if not row or row.handle != body.previous:
+        lead.deny("stale_identity", 409)
+    actor = colleague_runtime.ensure_colleague_participant(db, row)
+    def taken(h):
+        return (db.scalar(select(Participant.id).where(Participant.handle == h, Participant.id != actor.id))
+                or db.scalar(select(Colleague.id).where(Colleague.handle == h, Colleague.id != row.id))
+                or db.scalar(text("select 1 from reserved_mention where handle=:h and colleague_id<>:id"),
+                             {"h": h, "id": row.id}))
+    if taken(body.handle):
+        suggestion = next(h for i in range(2, 10002) if not taken(h := f"{body.handle[:25]}-{i}"))
+        raise DomainError(status_code=409, reason_code="handle_reserved", message=suggestion)
+    for old in {row.handle, actor.handle} - {body.handle}:
+        db.execute(text("insert into reserved_mention values (:h,:id) on conflict do nothing"),
+                   {"h": old, "id": row.id})
+    row.name = actor.display_name = body.name
+    row.handle = actor.handle = body.handle
+    _audit(db, request, action="colleague.rename", result="allow", actor=principal.participant_id,
+           target_type="colleague", target_id=str(row.id), details={"participant": str(actor.id)})
+    _commit(db)
+    return {"colleague": colleague_dict(row, gateway.active_revision(db, row.id))}
+
+
+@router.post("/colleagues/{colleague_id}/participant")
+def link_identity(colleague_id: uuid.UUID, request: Request,
+                  principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
+    _require_admin(db, principal)
+    if principal.auth_kind != "session":
+        lead.deny()
+    row = db.get(Colleague, colleague_id, with_for_update=True)
+    if not row or row.status != "active":
+        lead.deny("invalid_candidate",409)
+    actor = colleague_runtime.ensure_colleague_participant(db,row)
+    _audit(db, request, action="colleague.link", result="allow", actor=principal.participant_id,
+           target_type="colleague", target_id=str(row.id), details={"participant":str(actor.id)})
+    _commit(db)
+    return {"participant_id":str(actor.id)}

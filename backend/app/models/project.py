@@ -27,6 +27,8 @@ PROJECT_STATUSES = ("active", "archived")
 
 class Project(UuidPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "project"
+    lead_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("participant.id"))
+    lead_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
     __table_args__ = (
         CheckConstraint(
             "status IN ('active', 'archived')",
