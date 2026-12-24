@@ -178,7 +178,9 @@ def _claims(token, keys, audience):
         kid = jwt.get_unverified_header(token)["kid"]
         key, = [k for k in keys if isinstance(k, dict) and k.get("kid") == kid and k.get("kty") == "RSA"
                 and k.get("use", "sig") == "sig" and k.get("alg", "RS256") == "RS256"]
-        if audience and "aud" not in jwt.decode(token, options={"verify_signature": False}):
+        # Only the provider's access token may omit its resource audience.
+        # An ID token must always identify this client.
+        if audience == RESOURCE and "aud" not in jwt.decode(token, options={"verify_signature": False}):
             audience = None
         claims = jwt.decode(token, jwt.PyJWK.from_dict(key).key, algorithms=["RS256"], issuer=ISSUER,
                             audience=audience, leeway=LEEWAY,

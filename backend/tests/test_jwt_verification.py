@@ -27,7 +27,7 @@ def _rsa_pair():
 
 @pytest.mark.parametrize(
     "variant",
-    ["valid", "wrong_signature", "algorithm_confusion", "wrong_issuer", "wrong_audience", "wrong_subject", "expired"],
+    ["valid", "wrong_signature", "algorithm_confusion", "wrong_issuer", "wrong_audience", "missing_audience", "wrong_subject", "expired"],
 )
 def test_exchange_rejects_invalid_id_token(variant: str) -> None:
     key, public = _rsa_pair()
@@ -48,6 +48,8 @@ def test_exchange_rejects_invalid_id_token(variant: str) -> None:
         claims["iss"] = "https://issuer.invalid"
     elif variant == "wrong_audience":
         claims["aud"] = "other-client"
+    elif variant == "missing_audience":
+        del claims["aud"]
     elif variant == "wrong_subject":
         claims["sub"] = "another-user"
     elif variant == "expired":
