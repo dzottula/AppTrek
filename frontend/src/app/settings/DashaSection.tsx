@@ -8,6 +8,7 @@ import { useApiClient } from '../../auth/AuthProvider';
 import { useAsyncData } from '../useAsyncData';
 import { useI18n } from '../../i18n';
 import { Avatar, Badge, EmptyState, ErrorState, LoadingState } from '../../shared/ui';
+import { portraitForColleague } from '../../shared/ui/portraits';
 
 export function DashaSection() {
   const { t } = useI18n();
@@ -37,7 +38,7 @@ export function DashaSection() {
       {dasha ? (
         <div className="card row-head" data-testid="settings-dasha-card">
           <div className="row">
-            <Avatar name={dasha.name} />
+            <Avatar name={dasha.name} portrait={portraitForColleague(dasha)} />
             <div>
               <h3>{dasha.name}</h3>
               <p className="muted">

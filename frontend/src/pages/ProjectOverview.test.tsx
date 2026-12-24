@@ -8,12 +8,15 @@ import { ThemeProvider } from '../theme/ThemeProvider';
 import { ru } from '../i18n/ru';
 import {
   makeApi,
+  makeColleague,
   makeDocument,
   makeProject,
   makeTask,
   testMe,
   testParticipant,
 } from '../test-utils';
+import type { Participant } from '../api/types';
+import { DASHA_PORTRAIT } from '../shared/ui/portraits';
 
 function renderAt(path: string, client: ReturnType<typeof makeApi>) {
   return render(
@@ -127,6 +130,67 @@ describe('project overview', () => {
     expect(
       screen.getByRole('link', { name: ru['po.allTeam'] }).getAttribute('href'),
     ).toBe('/projects/p1/team');
+  });
+
+  it('gives the AI participant in the compact team its colleague portrait', async () => {
+    const dashaParticipant: Participant = {
+      id: 'p-dasha',
+      handle: 'dasha',
+      kind: 'ai',
+      display_name: 'Даша',
+      archived: false,
+    };
+    renderAt(
+      '/projects/p1/overview',
+      overviewClient({
+        listProjectMembers: vi.fn().mockResolvedValue([
+          {
+            participant_id: testParticipant.id,
+            scope_kind: 'project',
+            scope_id: 'p1',
+            role: 'owner',
+            archived: false,
+            created_at: '2026-01-01T00:00:00+00:00',
+          },
+          {
+            participant_id: 'p-dasha',
+            scope_kind: 'project',
+            scope_id: 'p1',
+            role: 'member',
+            archived: false,
+            created_at: '2026-01-01T00:00:00+00:00',
+          },
+        ]),
+        listParticipants: vi
+          .fn()
+          .mockResolvedValue([testParticipant, dashaParticipant]),
+        listColleagues: vi.fn().mockResolvedValue([
+          makeColleague({
+            id: 'col-dasha',
+            name: 'Даша',
+            handle: 'dasha',
+            role: 'system_secretary',
+            participant_id: 'p-dasha',
+          }),
+        ]),
+      }),
+    );
+
+    await screen.findByText(ru['po.allTeam']);
+    const teamPanels = screen
+      .getAllByText(ru['nav.projectTeam'])
+      .map((node) => node.closest('.panel'))
+      .filter((node): node is HTMLElement => node !== null);
+    const compact = teamPanels[0].querySelector('.compact-team') as HTMLElement;
+    await waitFor(() =>
+      expect(within(compact).getByText('Даша')).toBeInTheDocument(),
+    );
+
+    // ИИ-участник — постоянный портрет Даши, человек — монограмма.
+    const dashaAvatar = within(compact).getByRole('img', { name: 'Даша' });
+    expect(dashaAvatar.querySelector('img')).toHaveAttribute('src', DASHA_PORTRAIT);
+    const ownerAvatar = within(compact).getByRole('img', { name: 'Owner' });
+    expect(ownerAvatar.querySelector('img')).toBeNull();
   });
 
   it('lists at most the three standard documents', async () => {

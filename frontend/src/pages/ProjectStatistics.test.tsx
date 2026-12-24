@@ -9,12 +9,15 @@ import { ThemeProvider } from '../theme/ThemeProvider';
 import { ru } from '../i18n/ru';
 import {
   makeApi,
+  makeColleague,
   makeProject,
   makeProjectBudget,
   makeRun,
   makeTask,
   testParticipant,
 } from '../test-utils';
+import type { Participant } from '../api/types';
+import { DASHA_PORTRAIT } from '../shared/ui/portraits';
 
 function renderAt(path: string, client: ReturnType<typeof makeApi>) {
   return render(
@@ -190,6 +193,62 @@ describe('project statistics', () => {
     expect(
       screen.queryByText(ru['ps.runsOk']),
     ).not.toBeInTheDocument();
+  });
+
+  it('shows the permanent Dasha portrait for the AI participant of the secretary', async () => {
+    const user = userEvent.setup();
+    const dashaParticipant: Participant = {
+      id: 'p-dasha',
+      handle: 'dasha',
+      kind: 'ai',
+      display_name: 'Даша',
+      archived: false,
+    };
+    renderAt(
+      '/projects/p1/statistics',
+      statsClient({
+        listProjectMembers: vi.fn().mockResolvedValue([
+          {
+            participant_id: testParticipant.id,
+            scope_kind: 'project',
+            scope_id: 'p1',
+            role: 'owner',
+            archived: false,
+            created_at: '2026-01-01T00:00:00+00:00',
+          },
+          {
+            participant_id: 'p-dasha',
+            scope_kind: 'project',
+            scope_id: 'p1',
+            role: 'member',
+            archived: false,
+            created_at: '2026-01-01T00:00:00+00:00',
+          },
+        ]),
+        listParticipants: vi
+          .fn()
+          .mockResolvedValue([testParticipant, dashaParticipant]),
+        listColleagues: vi.fn().mockResolvedValue([
+          makeColleague({
+            id: 'col-dasha',
+            name: 'Даша',
+            handle: 'dasha',
+            role: 'system_secretary',
+            participant_id: 'p-dasha',
+          }),
+        ]),
+      }),
+    );
+
+    await screen.findByText(ru['ps.metricTotal']);
+    await user.click(screen.getByRole('tab', { name: ru['ps.tabColleagues'] }));
+
+    const table = await screen.findByRole('table', { name: ru['ps.tabColleagues'] });
+    const dashaAvatar = within(table).getByRole('img', { name: 'Даша' });
+    expect(dashaAvatar.querySelector('img')).toHaveAttribute('src', DASHA_PORTRAIT);
+    // Человек — монограмма.
+    const ownerAvatar = within(table).getByRole('img', { name: 'Owner' });
+    expect(ownerAvatar.querySelector('img')).toBeNull();
   });
 
   it('sums only the known run costs of this project', async () => {

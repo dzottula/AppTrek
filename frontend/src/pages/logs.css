@@ -1,14 +1,13 @@
 .log-view { min-width:0; }
 .log-tools { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:8px 0; }
 .log-tools h1,.log-tools strong { margin-right:auto; }
-.log-card { border:1px solid var(--line); background:var(--surface); padding:16px; border-radius:14px; overflow-wrap:anywhere; min-width:0; }
+.log-card { border:1px solid var(--line); background:var(--surface); padding:16px; border-radius:9px; overflow-wrap:anywhere; min-width:0; }
 .log-tools :is(button,input,select),.log-card button,.log-view section>button {
-  background:var(--bg); color:var(--ink); border:1px solid var(--line); border-radius:8px;
-  padding:8px 12px; font:inherit; max-width:100%;
+  background:var(--bg); border-radius:7px; padding:8px 12px; max-width:100%;
 }
 .log-tools input[type=search] { flex:1; min-width:160px; }
 .log-tools button,.log-card button,.log-view button { cursor:pointer; }
-.log-tools button:disabled,.log-card button:disabled { opacity:.55; cursor:default; }
+.log-tools button:disabled,.log-card button:disabled { cursor:default; }
 .log-tools button[aria-pressed=true],.log-view .log-row[aria-pressed=true],
 .log-tools button:hover:not(:disabled),.log-view .log-row:hover { background:var(--sel); border-color:var(--accent); color:var(--accent); }
 .log-grid { display:grid; grid-template-columns:minmax(0, 3fr) minmax(270px, 2fr); gap:16px; align-items:start; }

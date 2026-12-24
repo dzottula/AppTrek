@@ -8,11 +8,13 @@ import { ThemeProvider } from '../theme/ThemeProvider';
 import { ru } from '../i18n/ru';
 import {
   makeApi,
+  makeColleague,
   makeProject,
   testMe,
   testParticipant,
 } from '../test-utils';
 import type { Participant } from '../api/types';
+import { DASHA_PORTRAIT } from '../shared/ui/portraits';
 
 function renderAt(path: string, client: ReturnType<typeof makeApi>) {
   return render(
@@ -142,6 +144,87 @@ describe('project team view', () => {
     expect(
       screen.queryByRole('tab', { name: ru['pt.filterAi'] }),
     ).not.toBeInTheDocument();
+  });
+});
+
+describe('project team portraits', () => {
+  it('gives AI members their colleague portrait and keeps humans as monograms', async () => {
+    const dashaMember = {
+      participant_id: 'p-dasha',
+      scope_kind: 'project',
+      scope_id: 'p1',
+      role: 'member',
+      archived: false,
+      created_at: '2026-01-01T00:00:00+00:00',
+    };
+    const dashaParticipant: Participant = {
+      id: 'p-dasha',
+      handle: 'dasha',
+      kind: 'ai',
+      display_name: 'Даша',
+      archived: false,
+    };
+    renderAt(
+      '/projects/p1/team',
+      teamClient({
+        listProjectMembers: vi
+          .fn()
+          .mockResolvedValue([ownerMember, memberMember, dashaMember]),
+        listParticipants: vi
+          .fn()
+          .mockResolvedValue([testParticipant, humanPeer, dashaParticipant]),
+        listColleagues: vi.fn().mockResolvedValue([
+          makeColleague({
+            id: 'col-dasha',
+            name: 'Даша',
+            handle: 'dasha',
+            role: 'system_secretary',
+            participant_id: 'p-dasha',
+          }),
+        ]),
+      }),
+    );
+
+    const cards = await screen.findByTestId('team-cards');
+
+    // Даша-участник получает постоянный портрет, а не библиотечный хэш.
+    const dashaAvatar = within(cards).getByRole('img', { name: 'Даша' });
+    expect(dashaAvatar.querySelector('img')).toHaveAttribute(
+      'src',
+      DASHA_PORTRAIT,
+    );
+
+    // Люди остаются монограммами.
+    const maxAvatar = within(cards).getByRole('img', { name: 'Max' });
+    expect(maxAvatar.querySelector('img')).toBeNull();
+  });
+
+  it('keeps the page working when the colleague list fails to load', async () => {
+    const aiMember = {
+      participant_id: aiCandidate.id,
+      scope_kind: 'project',
+      scope_id: 'p1',
+      role: 'member',
+      archived: false,
+      created_at: '2026-01-01T00:00:00+00:00',
+    };
+    renderAt(
+      '/projects/p1/team',
+      teamClient({
+        listProjectMembers: vi
+          .fn()
+          .mockResolvedValue([ownerMember, memberMember, aiMember]),
+        listColleagues: vi.fn().mockRejectedValue(new Error('boom')),
+      }),
+    );
+
+    const cards = await screen.findByTestId('team-cards');
+    // Отказ коллег не ломает страницу: ИИ-участник получает резервный
+    // детерминированный портрет, люди — монограммы.
+    const aliceAvatar = within(cards).getByRole('img', { name: 'Alice' });
+    expect(aliceAvatar.querySelector('img')).toHaveAttribute('src');
+    const maxAvatar = within(cards).getByRole('img', { name: 'Max' });
+    expect(maxAvatar.querySelector('img')).toBeNull();
   });
 });
 
