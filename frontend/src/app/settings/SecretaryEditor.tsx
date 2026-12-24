@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ApiError, assignSecretary, changeIdentity, linkIdentity } from '../../api/client';
+import { assignSecretary, linkIdentity } from '../../api/client';
 import type { Colleague } from '../../api/types';
 import { useApiClient } from '../../auth/AuthProvider';
 import { useI18n } from '../../i18n';
@@ -10,39 +10,33 @@ export function mention(name: string) {
     .join('').replace(/[^a-z0-9._-]+/g,'-').slice(0,32);
 }
 
+/**
+ * Служебные действия с карточкой: связь с участником для легаси-коллег и
+ * передача роли системного секретаря. Имя, handle и роль редактируются
+ * штатной формой карточки (PATCH).
+ */
 export function SecretaryEditor({row, reload}:{row:Colleague; reload:()=>Promise<void>}) {
   const ru = useI18n().lang === 'ru';
   const client = useApiClient();
-  const [name,setName] = useState(row.name);
-  const [handle,setHandle] = useState(row.handle);
   const [all,setAll] = useState<Colleague[]>();
   const [next,setNext] = useState('');
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
   const current = all?.find(c => c.role === 'system_secretary');
   const assigned = row.role === 'system_secretary';
+  if (row.participant_id && row.kind !== 'internal') {
+    return null;
+  }
   async function act(job:()=>Promise<void>) {
     setBusy(true); setError('');
     try { await job(); }
-    catch (e) {
-      if (e instanceof ApiError && e.reason_code === 'handle_reserved') {
-        setError((ru ? 'Адрес занят. Вариант — @' : 'Handle taken. Try @')+e.detail);
-      } else setError(ru ? 'Проверьте права и обновите данные карточки.' : 'Check permissions and reload the profile.');
-    } finally {setBusy(false);}
+    catch { setError(ru ? 'Проверьте права и обновите данные карточки.' : 'Check permissions and reload the profile.'); }
+    finally {setBusy(false);}
   }
   return <section className="card stack">
     {!row.participant_id && <button className="button" disabled={busy} onClick={()=>void act(async()=>{
       await linkIdentity(row.id); await reload();
     })}>{ru?'Сделать доступным для добавления в проекты':'Make available for project teams'}</button>}
-    <label className="field">{ru?'Имя':'Name'}<input value={name} maxLength={100}
-      onChange={e=>{setName(e.target.value); setHandle(mention(e.target.value));}}/></label>
-    <label className="field">{ru?'Упоминание без @':'Handle without @'}<input value={handle}
-      maxLength={32} onChange={e=>setHandle(e.target.value)}/></label>
-    <button className="button" disabled={busy || !name.trim() || !/^[a-z0-9_.-]{3,32}$/.test(handle) ||
-      (row.name===name && row.handle===handle)} onClick={()=>void act(async()=>{
-        await changeIdentity(row.id,name,handle,row.handle); await reload();
-        window.dispatchEvent(new Event('secretary-updated'));
-      })}>{ru?'Сохранить имя и упоминание':'Save name and handle'}</button>
     {row.kind==='internal' && <label className="row"><input type="checkbox" role="switch" checked={assigned}
       disabled={busy} onChange={()=>void act(async()=>{setAll(await client.listColleagues());setNext(assigned?'':row.id);})}/>
       {ru?'Секретарь':'Secretary'}</label>}

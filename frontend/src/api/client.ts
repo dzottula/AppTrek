@@ -1426,8 +1426,6 @@ export async function exportLogs(params: URLSearchParams, format: 'json' | 'csv'
 type Transfer = { previous: string | null; candidate: string; version: number };
 export const assignSecretary = (body: Transfer) =>
   request<{colleague: Colleague}>('/api/v1/roles/secretary', {method:'PUT', body});
-export const changeIdentity = (id: string, name: string, handle: string, previous: string) =>
-  request<{colleague: Colleague}>(`/api/v1/colleagues/${id}/identity`, {method:'PUT', body:{name, handle, previous}});
 export const assignLead = (id: string, body: Transfer) =>
   request<{project: Project}>(`/api/v1/projects/${id}/lead`, {method:'PUT', body});
 export const leadCommand = (id: string, version: number, args: Record<string, unknown>) =>

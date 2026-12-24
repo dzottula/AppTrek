@@ -21,7 +21,19 @@ import type {
 } from '../api/types';
 import { useApiClient, useAuth } from '../auth/AuthProvider';
 import { useProjects } from '../app/ProjectsProvider';
-import { isModelActive } from '../app/settings/pmStatus';
+import { COLLEAGUE_STATUS_KEY } from '../app/colleagueStatus';
+import {
+  describeHandleError,
+  handleFieldNotes,
+  useHandleCheck,
+  type HandleServerError,
+} from '../app/colleagueHandle';
+import { ModelConfigSelect } from '../app/settings/ModelConfigSelect';
+import {
+  availableModelConfigs,
+  defaultModelId,
+  modelOptionsAvailability,
+} from '../app/settings/modelAvailability';
 import {
   generatePersona,
   type GeneratedPersona,
@@ -41,6 +53,7 @@ import {
   LoadingState,
   SearchInput,
   Tabs,
+  cx,
 } from '../shared/ui';
 import {
   buildColleagueIndex,
@@ -118,6 +131,8 @@ interface PersonaFormState {
   modelConfigId: string;
   temperature: string;
   maxTokens: string;
+  externalModel: string;
+  externalHarness: string;
 }
 
 function formFromPersona(
@@ -135,6 +150,8 @@ function formFromPersona(
     modelConfigId,
     temperature: '0.7',
     maxTokens: '',
+    externalModel: '',
+    externalHarness: '',
   };
 }
 
@@ -152,6 +169,7 @@ export function Team() {
   const [configs, setConfigs] = useState<ModelConfig[] | null>(null);
   const [providers, setProviders] = useState<ModelProvider[] | null>(null);
   const [configsError, setConfigsError] = useState<string | null>(null);
+  const [providersError, setProvidersError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const reloadRef = useRef(0);
 
@@ -169,6 +187,13 @@ export function Team() {
   const [genderNote, setGenderNote] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [createHandleError, setCreateHandleError] =
+    useState<HandleServerError | null>(null);
+  const handleCheck = useHandleCheck(createOpen && form !== null);
+
+  const [repairing, setRepairing] = useState(false);
+  const [repairError, setRepairError] = useState<string | null>(null);
+  const [repaired, setRepaired] = useState<number | null>(null);
 
   const isAdmin = useMemo(
     () =>
@@ -179,19 +204,17 @@ export function Team() {
     [session?.memberships],
   );
 
-  // Для ИИ-коллеги выбираем только активные модели (включена модель и её
-  // провайдер): неактивные модели скрыты, чтобы список оставался коротким.
-  const activeConfigs = useMemo(() => {
-    if (!configs || !providers) {
-      return [];
-    }
-    const enabledProviders = new Set(
-      providers.filter((provider) => provider.is_enabled && (provider.kind !== 'chatgpt_plan' || (provider.shared_consent && provider.account_connected))).map((provider) => provider.id),
-    );
-    return configs.filter((config) =>
-      isModelActive(config, enabledProviders.has(config.provider_id)),
-    );
-  }, [configs, providers]);
+  // Доступность моделей определяется по правилам modelOptionsAvailability:
+  // все настроенные модели видны, недоступные заблокированы с причиной.
+  const availability = useMemo(
+    () => modelOptionsAvailability(configs ?? [], providers),
+    [configs, providers],
+  );
+
+  const availableConfigs = useMemo(
+    () => availableModelConfigs(configs ?? [], availability),
+    [configs, availability],
+  );
 
   const load = useCallback(async () => {
     const attempt = ++reloadRef.current;
@@ -219,22 +242,21 @@ export function Team() {
       setParticipants(null);
       setParticipantsDenied(true);
     }
-    // Активную модель определяет пара «включённая модель + включённый
-    // провайдер»: без списка провайдеров выбрать модель для коллеги нельзя.
-    if (configsRes.status === 'fulfilled' && providersRes.status === 'fulfilled') {
+    // Конфиги и провайдеры загружаются независимо: отказ провайдеров не
+    // превращается в пустой список моделей — они блокируются с причиной.
+    if (configsRes.status === 'fulfilled') {
       setConfigs(configsRes.value);
-      setProviders(providersRes.value);
       setConfigsError(null);
     } else {
       setConfigs(null);
+      setConfigsError(describeApiError(configsRes.reason, t).message);
+    }
+    if (providersRes.status === 'fulfilled') {
+      setProviders(providersRes.value);
+      setProvidersError(null);
+    } else {
       setProviders(null);
-      const failure =
-        configsRes.status === 'rejected'
-          ? configsRes.reason
-          : providersRes.status === 'rejected'
-            ? providersRes.reason
-            : null;
-      setConfigsError(describeApiError(failure, t).message);
+      setProvidersError(describeApiError(providersRes.reason, t).message);
     }
     setLoading(false);
   }, [client, t]);
@@ -296,14 +318,28 @@ export function Team() {
 
   const rows = useMemo<TeamRow[]>(() => {
     const result: TeamRow[] = [];
+    const colleagueIds = new Set((colleagues ?? []).map((colleague) => colleague.id));
     (colleagues ?? []).forEach((colleague) =>
       result.push({ kind: 'colleague', colleague }),
     );
-    (participants ?? []).forEach((participant) =>
-      result.push({ kind: 'person', participant }),
-    );
+    (participants ?? []).forEach((participant) => {
+      // Участник с явной связью colleague_id — тот же коллега, что уже показан
+      // строкой colleague: дубля в списке нет. Объединение только по связи,
+      // никогда по имени или handle.
+      const linked = participant.colleague_id ?? null;
+      if (linked !== null && colleagueIds.has(linked)) {
+        return;
+      }
+      result.push({ kind: 'person', participant });
+    });
     return result;
   }, [colleagues, participants]);
+
+  // Коллеги без участника: админ может восстановить связи одной командой.
+  const unlinkedColleagues = useMemo(
+    () => (colleagues ?? []).filter((colleague) => !colleague.participant_id),
+    [colleagues],
+  );
 
   // Индекс «participant_id → коллега» строится один раз: строка списка
   // не пересобирает Map на каждый рендер (инвариант портретов UX-01.1).
@@ -315,22 +351,30 @@ export function Team() {
   const visibleRows = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return rows.filter((row) => {
+      const archived =
+        row.kind === 'colleague'
+          ? row.colleague.status === 'archived'
+          : row.participant.archived;
       if (tab === 'human') {
-        if (row.kind !== 'person' || row.participant.kind !== 'human' || row.participant.archived) {
+        if (
+          row.kind !== 'person' ||
+          row.participant.kind !== 'human' ||
+          archived
+        ) {
           return false;
         }
       } else if (tab === 'ai') {
-        if (row.kind !== 'colleague') {
+        // Неархивные коллеги: и активные, и отключённые.
+        if (row.kind !== 'colleague' || archived) {
           return false;
         }
       } else if (tab === 'archive') {
-        const archived =
-          row.kind === 'colleague'
-            ? row.colleague.status === 'disabled'
-            : row.participant.archived;
         if (!archived) {
           return false;
         }
+      } else if (archived) {
+        // «Все»: неархивные коллеги и люди; архив — отдельная вкладка.
+        return false;
       }
       if (!needle) {
         return true;
@@ -365,22 +409,25 @@ export function Team() {
     [t],
   );
 
+  // Три состояния коллеги: активен, отключён (обратимая пауза), архивный.
   const statusOf = useCallback(
     (row: TeamRow) => {
       if (row.kind === 'colleague') {
-        return row.colleague.status === 'active'
-          ? t('cp.statusActive')
-          : t('cp.statusDisabled');
+        return t(COLLEAGUE_STATUS_KEY[row.colleague.status]);
       }
       return row.participant.archived ? t('pt.archived') : t('pset.active');
     },
     [t],
   );
 
+  // Членства коллеги ищутся по его участнику (participant_id): без участника
+  // проектов нет честно.
   const rowProjects = useCallback(
     (row: TeamRow): ProjectAssignment[] | null =>
       assignments.get(
-        row.kind === 'colleague' ? row.colleague.id : row.participant.id,
+        row.kind === 'colleague'
+          ? (row.colleague.participant_id ?? '')
+          : row.participant.id,
       ) ?? null,
     [assignments],
   );
@@ -399,12 +446,17 @@ export function Team() {
 
   const startCreate = useCallback(() => {
     setCreateError(null);
+    setCreateHandleError(null);
+    handleCheck.reset();
     setGenderNote(false);
     setForm(
-      formFromPersona(generatePersona(takenHandles), activeConfigs[0]?.id ?? ''),
+      formFromPersona(
+        generatePersona(takenHandles),
+        defaultModelId(configs ?? [], availability, null),
+      ),
     );
     setCreateOpen(true);
-  }, [activeConfigs, takenHandles]);
+  }, [availability, configs, handleCheck, takenHandles]);
 
   // Повторная генерация сохраняет выбранный род: имя не меняет пол (CR-05).
   const regenerate = useCallback(() => {
@@ -448,8 +500,12 @@ export function Team() {
     }
     setCreating(true);
     setCreateError(null);
+    setCreateHandleError(null);
     // Внешнему коллеге модель и персона не передаются: подключение к
-    // провайдеру AppTrek для него запрещено (ADR-057).
+    // провайдеру AppTrek для него запрещено (ADR-057). Внешняя модель и
+    // harness — справочные поля, уходят только если заполнены.
+    const externalModel = form.externalModel.trim();
+    const externalHarness = form.externalHarness.trim();
     const body: ColleagueCreateRequest =
       form.kind === 'internal'
         ? {
@@ -469,6 +525,8 @@ export function Team() {
             kind: 'external',
             persona_text: null,
             model_config_id: null,
+            ...(externalModel ? { external_model: externalModel } : {}),
+            ...(externalHarness ? { external_harness: externalHarness } : {}),
           };
     try {
       const created = await client.createColleague(body);
@@ -477,11 +535,55 @@ export function Team() {
       await load();
       navigate(`/colleagues/${created.id}`);
     } catch (err) {
-      setCreateError(describeApiError(err, t).message);
+      // Конфликт handle показывается у поля, а не общим баннером.
+      const fieldError = describeHandleError(err, form.handle.trim(), t);
+      if (fieldError) {
+        setCreateHandleError(fieldError);
+      } else {
+        setCreateError(describeApiError(err, t).message);
+      }
     } finally {
       setCreating(false);
     }
   }
+
+  async function onRepair() {
+    setRepairing(true);
+    setRepairError(null);
+    try {
+      const result = await client.repairColleagueParticipants();
+      setRepaired(result.linked_count);
+      await load();
+    } catch (err) {
+      setRepairError(describeApiError(err, t).message);
+    } finally {
+      setRepairing(false);
+    }
+  }
+
+  // Сообщения под полем handle относятся к показанному значению: ответ о
+  // прежнем handle после правки не выводится.
+  const currentCheck =
+    form && handleCheck.check?.handle === form.handle.trim()
+      ? handleCheck.check
+      : null;
+  const handleNotes = handleFieldNotes({
+    check: currentCheck,
+    serverError: createHandleError,
+    onApply: (suggestion) => {
+      setCreateHandleError(null);
+      setForm((current) => (current ? { ...current, handle: suggestion } : current));
+      handleCheck.run(suggestion);
+    },
+    t,
+  });
+
+  const closeCreate = () => {
+    setCreateOpen(false);
+    setForm(null);
+    setCreateHandleError(null);
+    handleCheck.reset();
+  };
 
   if (loading) {
     return <LoadingState label={t('common.loading')} />;
@@ -536,7 +638,7 @@ export function Team() {
       render: (row: TeamRow) => {
         const list = rowProjects(row);
         if (!list || list.length === 0) {
-          return t('tg.projectsNone');
+          return t('tg.noProjects');
         }
         return list
           .map(
@@ -587,10 +689,15 @@ export function Team() {
                 {t('tg.noModels')}
                 <div className="muted">{t('tg.noModelsNote')}</div>
               </div>
-            ) : configs !== null && activeConfigs.length === 0 ? (
+            ) : configs !== null && availableConfigs.length === 0 ? (
               <div className="notice" role="status" data-testid="tg-no-active-models">
                 {t('tg.noActiveModels')}
               </div>
+            ) : null}
+            {providersError ? (
+              <p className="error-banner" role="alert" data-testid="tg-providers-error">
+                {t('models.providersLoadError')} {providersError}
+              </p>
             ) : null}
             <div className="row-head">
               <span />
@@ -603,6 +710,28 @@ export function Team() {
       ) : (
         <p className="hint">{t('tg.createAiDenied')}</p>
       )}
+
+      {isAdmin && unlinkedColleagues.length > 0 ? (
+        <div className="row wrap" data-testid="tg-repair">
+          <Button
+            variant="ghost"
+            onClick={() => void onRepair()}
+            pending={repairing}
+          >
+            {t('tg.repairLinks')}
+          </Button>
+        </div>
+      ) : null}
+      {repaired !== null ? (
+        <p className="hint" role="status" data-testid="tg-repair-done">
+          {t('tg.repairDone')} {repaired}
+        </p>
+      ) : null}
+      {repairError ? (
+        <p className="error-banner" role="alert">
+          {repairError}
+        </p>
+      ) : null}
 
       <div className="row wrap">
         <SearchInput
@@ -683,6 +812,20 @@ export function Team() {
                     <p className="muted project-description">
                       {shortPersona(row.colleague.revision?.persona_text)}
                     </p>
+                    {row.colleague.kind === 'external' &&
+                    (row.colleague.external_model || row.colleague.external_harness) ? (
+                      <p
+                        className="muted project-description"
+                        data-testid="colleague-external-info"
+                      >
+                        {[
+                          row.colleague.external_model,
+                          row.colleague.external_harness,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
+                    ) : null}
                     <div className="chips">
                       <Badge tone="accent">{t(COLLEAGUE_ROLE[row.colleague.role])}</Badge>
                       <span
@@ -693,10 +836,14 @@ export function Team() {
                           ? t('tg.kindBadgeInternal')
                           : t('tg.kindBadgeExternal')}
                       </span>
-                      <span className="chip">
-                        {row.colleague.status === 'active'
-                          ? t('cp.statusActive')
-                          : t('cp.statusDisabled')}
+                      <span
+                        className={cx(
+                          'chip',
+                          row.colleague.status !== 'active' && 'chip-warn',
+                        )}
+                        data-testid="colleague-status"
+                      >
+                        {statusOf(row)}
                       </span>
                     </div>
                   </>
@@ -729,7 +876,7 @@ export function Team() {
                       </span>
                     ))
                   ) : (
-                    <span className="chip">{t('tg.projectsNone')}</span>
+                    <span className="chip">{t('tg.noProjects')}</span>
                   )}
                 </div>
               </li>
@@ -756,10 +903,7 @@ export function Team() {
 
       <Dialog
         open={createOpen && form !== null}
-        onClose={() => {
-          setCreateOpen(false);
-          setForm(null);
-        }}
+        onClose={closeCreate}
         title={t('tg.createTitle')}
       >
         {form ? (
@@ -803,14 +947,24 @@ export function Team() {
                 required
               />
             </FormField>
-            <FormField label={t('colleagues.handle')} htmlFor="tg-handle">
+            <FormField
+              label={t('colleagues.handle')}
+              htmlFor="tg-handle"
+              error={handleNotes.error}
+              hint={handleNotes.hint}
+            >
               <input
                 id="tg-handle"
                 value={form.handle}
-                onChange={(event) =>
-                  setForm({ ...form, handle: event.target.value })
-                }
+                onChange={(event) => {
+                  setCreateHandleError(null);
+                  const handle = event.target.value;
+                  setForm({ ...form, handle });
+                  handleCheck.schedule(handle);
+                }}
+                onBlur={() => handleCheck.run(form.handle)}
                 pattern="[a-z0-9_.-]{3,32}"
+                maxLength={32}
                 required
               />
             </FormField>
@@ -859,29 +1013,60 @@ export function Team() {
                 ))}
               </select>
             </FormField>
+            {form.kind === 'external' ? (
+              <>
+                <p className="muted">{t('colleagues.externalFieldsHint')}</p>
+                <FormField
+                  label={t('colleagues.externalModel')}
+                  htmlFor="tg-external-model"
+                >
+                  <input
+                    id="tg-external-model"
+                    value={form.externalModel}
+                    maxLength={200}
+                    onChange={(event) =>
+                      setForm({ ...form, externalModel: event.target.value })
+                    }
+                  />
+                </FormField>
+                <FormField
+                  label={t('colleagues.externalHarness')}
+                  htmlFor="tg-external-harness"
+                >
+                  <input
+                    id="tg-external-harness"
+                    value={form.externalHarness}
+                    maxLength={200}
+                    onChange={(event) =>
+                      setForm({ ...form, externalHarness: event.target.value })
+                    }
+                  />
+                </FormField>
+              </>
+            ) : null}
             {form.kind === 'internal' ? (
               <>
                 <FormField
                   label={t('colleagues.model')}
                   htmlFor="tg-model"
                   hint={
-                    activeConfigs.length ? undefined : t(configs?.length ? 'tg.noActiveModels' : 'tg.noModels')
+                    providersError
+                      ? `${t('models.providersLoadError')} ${providersError}`
+                      : availableConfigs.length
+                        ? undefined
+                        : t(configs?.length ? 'tg.noActiveModels' : 'tg.noModels')
                   }
                 >
-                  <select
+                  <ModelConfigSelect
                     id="tg-model"
                     value={form.modelConfigId}
-                    onChange={(event) =>
-                      setForm({ ...form, modelConfigId: event.target.value })
+                    onChange={(modelConfigId) =>
+                      setForm({ ...form, modelConfigId })
                     }
+                    configs={configs ?? []}
+                    availability={availability}
                     required
-                  >
-                    {activeConfigs.map((config) => (
-                      <option key={config.id} value={config.id}>
-                        {config.display_name} ({config.model_id})
-                      </option>
-                    ))}
-                  </select>
+                  />
                 </FormField>
                 <FormField
                   label={t('tg.legend')}
@@ -954,18 +1139,11 @@ export function Team() {
                 type="submit"
                 variant="primary"
                 pending={creating}
-                disabled={form.kind === 'internal' && (!form.modelConfigId || !activeConfigs.length)}
+                disabled={form.kind === 'internal' && (!form.modelConfigId || !availableConfigs.length)}
               >
                 {creating ? t('common.creating') : t('common.create')}
               </Button>
-              <Button
-                onClick={() => {
-                  setCreateOpen(false);
-                  setForm(null);
-                }}
-              >
-                {t('common.cancel')}
-              </Button>
+              <Button onClick={closeCreate}>{t('common.cancel')}</Button>
             </div>
           </form>
         ) : null}
