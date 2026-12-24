@@ -116,7 +116,7 @@ function formFromPersona(
     traits: persona.traits,
     modelConfigId,
     temperature: '0.7',
-    maxTokens: '1024',
+    maxTokens: '',
   };
 }
 
@@ -168,7 +168,7 @@ export function Team() {
       return [];
     }
     const enabledProviders = new Set(
-      providers.filter((provider) => provider.is_enabled && provider.kind !== 'chatgpt_plan').map((provider) => provider.id),
+      providers.filter((provider) => provider.is_enabled && (provider.kind !== 'chatgpt_plan' || (provider.shared_consent && provider.account_connected))).map((provider) => provider.id),
     );
     return configs.filter((config) =>
       isModelActive(config, enabledProviders.has(config.provider_id)),
@@ -435,7 +435,7 @@ export function Team() {
             persona_text: personaText(form.legend, form.traits, t),
             model_config_id: form.modelConfigId,
             temperature: Number(form.temperature) || 0.7,
-            max_tokens: Math.max(1, Math.trunc(Number(form.maxTokens) || 1024)),
+            max_tokens: form.maxTokens.trim() ? Number(form.maxTokens) : null,
           }
         : {
             name: form.name.trim(),

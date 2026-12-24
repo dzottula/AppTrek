@@ -396,7 +396,8 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
                       className="pm-provider-list-status"
                       data-testid={`provider-state-${provider.id}`}
                     >
-                      <StatusPill tone={pill[0]} label={t(pill[1])} />
+                      <StatusPill tone={provider.account_connected === false ? 'wait' : pill[0]}
+                        label={provider.account_connected === false ? (lang === 'ru' ? 'Требуется авторизация' : 'Sign in required') : t(pill[1])} />
                       <LastCheck result={providerTests[provider.id]} />
                     </span>
                   </button>
@@ -486,7 +487,9 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
                         {pending ? (
                           <StatusPill tone="wait" label={t('models.testingModel')} />
                         ) : (
-                          <StatusPill tone={tone} label={t(label)} />
+                          <><StatusPill tone={provider?.account_connected === false ? 'wait' : tone}
+                            label={provider?.account_connected === false ? (lang === 'ru' ? 'Требуется авторизация' : 'Sign in required') : t(label)} />
+                            {config.catalog_present === false && <small>{lang === 'ru' ? 'Нет в последнем каталоге' : 'Missing from latest catalog'}</small>}</>
                         )}
                         {code && !pending ? (
                           <p className="pm-avail-reason" data-testid={`config-reason-${config.id}`}>
@@ -538,7 +541,7 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
 
       {drawer?.kind === 'provider' ? (
         <ProviderDrawer
-          key={drawer.providerId ?? 'new-provider'}
+          key={(drawer.providerId ?? 'new-provider') + drawerProvider?.kind}
           provider={drawerProvider}
           configs={configs ?? []}
           initialModels={returnProvider === drawer.providerId && !!returnProvider}

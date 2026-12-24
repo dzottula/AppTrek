@@ -89,7 +89,7 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
   const [revisionPersona, setRevisionPersona] = useState('');
   const [revisionModel, setRevisionModel] = useState('');
   const [revisionTemperature, setRevisionTemperature] = useState('0.7');
-  const [revisionMaxTokens, setRevisionMaxTokens] = useState('1024');
+  const [revisionMaxTokens, setRevisionMaxTokens] = useState('');
   const [revisionSaving, setRevisionSaving] = useState(false);
   const [revisionError, setRevisionError] = useState<string | null>(null);
   const [revisionSaved, setRevisionSaved] = useState(false);
@@ -124,7 +124,7 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
       return [];
     }
     const enabledProviders = new Set(
-      providers.filter((provider) => provider.is_enabled && provider.kind !== 'chatgpt_plan').map((provider) => provider.id),
+      providers.filter((provider) => provider.is_enabled && (provider.kind !== 'chatgpt_plan' || (provider.shared_consent && provider.account_connected))).map((provider) => provider.id),
     );
     return configs.filter((config) =>
       isModelActive(config, enabledProviders.has(config.provider_id)),
@@ -168,7 +168,7 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
         setRevisions(revisionList);
         const enabledProviderIds = new Set(
           (providerList ?? [])
-            .filter((provider) => provider.is_enabled && provider.kind !== 'chatgpt_plan')
+            .filter((provider) => provider.is_enabled && (provider.kind !== 'chatgpt_plan' || (provider.shared_consent && provider.account_connected)))
             .map((provider) => provider.id),
         );
         const activeModels = (configList ?? []).filter((config) =>
@@ -178,7 +178,7 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
         if (loaded.revision) {
           setRevisionPersona(loaded.revision.persona_text ?? '');
           setRevisionTemperature(temperatureOf(loaded.revision.temperature));
-          setRevisionMaxTokens(String(loaded.revision.max_tokens ?? 1024));
+          setRevisionMaxTokens(String(loaded.revision.max_tokens ?? ''));
         }
         setRevisionModel(
           currentModelId && activeModels.some((config) => config.id === currentModelId)
@@ -295,7 +295,7 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
               persona_text: revisionPersona.trim(),
               model_config_id: revisionModel,
               temperature: Number(revisionTemperature) || 0.7,
-              max_tokens: Math.max(1, Math.trunc(Number(revisionMaxTokens) || 1024)),
+              max_tokens: revisionMaxTokens.trim() ? Number(revisionMaxTokens) : null,
             };
       await client.addColleagueRevision(colleagueId, body);
       setRevisionOpen(false);

@@ -50,21 +50,23 @@ export function previewLimits(input: {
   declared: number | null;
   chosen: number;
   maxOutput: number | null;
-  providerMaxOutput: number;
+  providerMaxOutput: number | null;
+  runtime?: number | null;
+  reportedOutput?: number | null;
   colleagueMaxTokens: number | null;
   systemLimit?: number;
   reserve?: number;
 }): ModelLimits {
-  const context = Math.min(input.chosen, input.declared ?? input.chosen);
+  const context = Math.min(input.chosen, input.declared ?? input.chosen, input.runtime ?? input.chosen);
   const colleague = input.colleagueMaxTokens;
-  const ceilings = [input.providerMaxOutput, context];
+  const ceilings = [input.providerMaxOutput, input.reportedOutput].filter((v): v is number => !!v);
   if (input.maxOutput) {
     ceilings.push(input.maxOutput);
   }
   if (colleague) {
     ceilings.push(colleague);
   }
-  const output = Math.max(1, Math.min(...ceilings));
+  const output = Math.max(1, Math.min(context, ...(ceilings.length ? ceilings : [8192, Math.floor(context / 4)])));
   const reserve = Math.max(input.reserve ?? DEFAULT_CONTEXT_RESERVE, output);
   return {
     declared: input.declared,

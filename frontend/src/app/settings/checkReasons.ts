@@ -7,6 +7,8 @@ import type { TranslationKey } from '../../i18n/ru';
  * exhausted quota, rate limit and network errors each have their own text.
  */
 export const CHECK_REASON_KEYS: Record<string, TranslationKey> = {
+  output_limit: 'models.reason.output_limit',
+  chatgpt_incomplete: 'models.reason.incomplete',
   limit_exhausted: 'models.reason.limit_exhausted',
   empty_response: 'models.reason.empty_response',
   incompatible_format: 'models.reason.incompatible_format',

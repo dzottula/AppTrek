@@ -23,6 +23,12 @@ function isProjectAdmin(
 }
 
 export function RepositoryPanel({ projectId }: { projectId: string }) {
+  return <RepositoryEditor key={projectId} projectId={projectId} />;
+}
+
+function RepositoryEditor({ projectId }: { projectId: string }) {
+  const [replace, setReplace] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const { t } = useI18n();
   const client = useApiClient();
   const { session } = useAuth();
@@ -45,6 +51,9 @@ export function RepositoryPanel({ projectId }: { projectId: string }) {
 
   const applyBinding = useCallback((value: RepositoryBinding | null) => {
     setBinding(value);
+    setLoaded(true);
+    setReplace(false);
+    setToken('');
     if (value) {
       setOwner(value.owner);
       setName(value.name);
@@ -89,7 +98,8 @@ export function RepositoryPanel({ projectId }: { projectId: string }) {
         owner: owner.trim(),
         name: name.trim(),
         base_branch: baseBranch.trim() || 'main',
-        token: token === '' ? null : token,
+        token: (!binding || replace) && token.trim() ? token.trim() : null,
+        ...(binding && replace && token.trim() ? { replace_token: true } : {}),
         api_base_url: apiBaseUrl.trim() || null,
         is_enabled: enabled,
       });
@@ -214,16 +224,22 @@ export function RepositoryPanel({ projectId }: { projectId: string }) {
                 />
               </label>
             </div>
-            <label className="field">
+            {binding && (
+              <button type="button" className="btn btn-secondary" disabled={saving}
+                onClick={() => { setToken(''); setReplace(!replace); }}>
+                {t(replace ? 'repository.cancelReplace' : 'repository.replace')}
+              </button>
+            )}
+            {loaded && (!binding || replace) && <label className="field">
               <span>{t('repository.token')}</span>
               <input
                 type="password"
                 value={token}
                 onChange={(event) => setToken(event.target.value)}
-                autoComplete="off"
+                autoComplete="new-password"
               />
-              <span className="muted">{t('repository.tokenHint')}</span>
-            </label>
+              {binding && <span className="muted">{t('repository.tokenHint')}</span>}
+            </label>}
             <label className="checkbox">
               <input
                 type="checkbox"

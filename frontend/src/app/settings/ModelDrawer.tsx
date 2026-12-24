@@ -31,7 +31,6 @@ import {
   CONTEXT_STOPS,
   MAX_OUTPUT_MAX,
   MAX_OUTPUT_MIN,
-  nearestStop,
   previewLimits,
 } from './modelLimits';
 import { modelStatus, StatusPill, type ProviderTestMap } from './pmStatus';
@@ -247,11 +246,8 @@ export function ModelDrawer({
     Number.isInteger(chosenValue) &&
     chosenValue >= CONTEXT_MIN &&
     chosenValue <= CONTEXT_MAX;
-  const contextExceedsDeclared =
-    declaredValid &&
-    declaredValue !== null &&
-    Number.isFinite(chosenValue) &&
-    chosenValue > declaredValue;
+  const ceiling = Math.min(declaredValid && declaredValue ? declaredValue : Infinity, config?.runtime_context ?? Infinity);
+  const contextExceedsDeclared = contextValid && chosenValue > ceiling;
   const maxOutputValid =
     maxOutput.trim() === '' ||
     (Number.isInteger(Number(maxOutput)) &&
@@ -296,12 +292,15 @@ export function ModelDrawer({
       declared: declaredValid ? declaredValue : base?.declared ?? null,
       chosen: contextValid ? chosenValue : base?.chosen ?? 8192,
       maxOutput: maxOutput.trim() === '' || !maxOutputValid ? null : Number(maxOutput),
-      providerMaxOutput: provider?.max_output_tokens ?? base?.max_output.provider ?? 1024,
+      providerMaxOutput: provider?.max_output_tokens ?? base?.max_output.provider ?? null,
+      runtime: config?.runtime_context,
+      reportedOutput: config?.reported_output,
       colleagueMaxTokens: revisionMaxTokens,
       reserve: base?.reserve_floor,
     });
   }, [
     serverConfig,
+    config,
     dirty,
     declaredValid,
     declaredValue,
@@ -312,6 +311,17 @@ export function ModelDrawer({
     provider,
     revisionMaxTokens,
   ]);
+
+  const answer = limits.max_output;
+  const outputSources = [
+    [answer.provider, t('models.limitMaxOutputProvider')],
+    [answer.model, t('models.limitMaxOutputModel')],
+    [answer.colleague, t('models.limitMaxOutputColleague')],
+    [config?.reported_output, lang === 'ru' ? 'Предел из каталога' : 'Catalog output limit'],
+    [limits.effective_context, t('models.limitEffectiveContext')],
+  ].filter(([value]) => value === answer.effective).map(([, label]) => label);
+  const outputSource = outputSources.join(', ') || (lang === 'ru'
+    ? 'Расчётное значение до уточнения предела' : 'Estimated until an output limit is available');
 
   function validate(): string | null {
     if (!displayName.trim()) {
@@ -326,10 +336,10 @@ export function ModelDrawer({
     if (!declaredValid) {
       return t('models.errDeclared');
     }
-    if (contextExceedsDeclared && declaredValue !== null) {
+    if (contextExceedsDeclared) {
       return t('models.errContextExceedsDeclared').replace(
         '{declared}',
-        formatNumber(declaredValue, lang),
+        formatNumber(ceiling, lang),
       );
     }
     if (!maxOutputValid) {
@@ -545,26 +555,15 @@ export function ModelDrawer({
       : t('models.tabColleagues'),
   };
 
-  const sliderIndex = nearestStop(Number.isFinite(chosenValue) ? chosenValue : 8192);
-  const capped = declaredValid && declaredValue !== null;
-  const firstStopAbove = CONTEXT_STOPS.findIndex(
-    (stop) => stop > (declaredValue ?? Infinity),
-  );
-  const sliderLimit = capped
-    ? firstStopAbove === -1
-      ? CONTEXT_STOPS.length - 1
-      : firstStopAbove - 1
-    : CONTEXT_STOPS.length - 1;
-  const stopIndexes = CONTEXT_STOPS.map((_, index) => index).filter(
-    (index) => index <= sliderLimit,
-  );
+  const capped = Number.isFinite(ceiling);
+  const stops = CONTEXT_STOPS.filter(value => value < ceiling);
+  if (capped) stops.push(ceiling);
+  const sliderLimit = stops.length - 1;
+  const sliderIndex = Math.max(0, stops.filter(value => value <= chosenValue).length - 1);
+  const stopIndexes = stops.map((_, index) => index);
 
   function onSlider(index: number) {
-    const value = CONTEXT_STOPS[index];
-    if (capped && value > (declaredValue as number)) {
-      // Бегунок не завышает доступный максимум: значение остаётся прежним.
-      return;
-    }
+    const value = stops[index];
     setContextWindow(String(value));
   }
 
@@ -610,6 +609,7 @@ export function ModelDrawer({
       }
       onSave={() => void save()}
       savePending={saving}
+      saveDisabled={contextExceedsDeclared || !contextValid || !declaredValid || !maxOutputValid}
       dirty={dirty}
       error={error}
       onClose={onClose}
@@ -743,7 +743,11 @@ export function ModelDrawer({
                 step={1}
                 value={declaredWindow}
                 placeholder={t('models.declaredUnknown')}
-                onChange={(event) => setDeclaredWindow(event.target.value)}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  if (!config && (contextWindow === (declaredWindow || '8192'))) setContextWindow(value || '8192');
+                  setDeclaredWindow(value);
+                }}
                 data-testid="pm-model-declared"
                 aria-invalid={!declaredValid}
               />
@@ -778,7 +782,7 @@ export function ModelDrawer({
                 id="pm-model-context-field"
                 type="number"
                 min={CONTEXT_MIN}
-                max={capped && declaredValue !== null ? declaredValue : CONTEXT_MAX}
+                max={capped ? ceiling : CONTEXT_MAX}
                 step={1}
                 value={contextWindow}
                 onChange={(event) => setContextWindow(event.target.value)}
@@ -798,10 +802,10 @@ export function ModelDrawer({
               />
               <div className="pm-slider-ticks" aria-hidden="true">
                 {stopIndexes.map((index) => (
-                  <span key={CONTEXT_STOPS[index]} className="pm-slider-tick">
-                    {CONTEXT_STOPS[index] >= 1048576
-                      ? `${CONTEXT_STOPS[index] / 1048576}${lang === 'ru' ? 'М' : 'M'}`
-                      : `${CONTEXT_STOPS[index] / 1024}${lang === 'ru' ? 'К' : 'K'}`}
+                  <span key={stops[index]} className="pm-slider-tick">
+                    {capped && index === sliderLimit ? (lang === 'ru' ? 'Макс.' : 'Max') : stops[index] >= 1048576
+                      ? `${stops[index] / 1048576}${lang === 'ru' ? 'М' : 'M'}`
+                      : `${stops[index] / 1024}${lang === 'ru' ? 'К' : 'K'}`}
                   </span>
                 ))}
               </div>
@@ -820,7 +824,7 @@ export function ModelDrawer({
               >
                 {t('models.errContextExceedsDeclared').replace(
                   '{declared}',
-                  formatNumber(declaredValue!, lang),
+                  formatNumber(ceiling, lang),
                 )}
               </p>
             ) : null}
@@ -831,13 +835,18 @@ export function ModelDrawer({
                 <dt>{t('models.limitMaxOutputEffective')}</dt>
                 <dd>{formatNumber(limits.max_output.effective, lang)}</dd>
               </dl>
+              <small>{outputSource}</small>
               <details><summary>{lang === 'ru' ? 'Подробная информация' : 'Details'}</summary>
               <dl className="pm-limits-grid">
+                {config?.runtime_context && <><dt>{lang === 'ru' ? 'Предел подключения' : 'Runtime context'}</dt><dd>{formatNumber(config.runtime_context, lang)}</dd></>}
+                {config?.reported_output && <><dt>{lang === 'ru' ? 'Предел ответа по каталогу' : 'Catalog output limit'}</dt><dd>{formatNumber(config.reported_output, lang)}</dd></>}
                 <dt>{t('models.limitDeclared')}</dt>
                 <dd data-testid="limit-declared">
                   {limits.declared === null
                     ? t('models.limitUnknown')
                     : formatNumber(limits.declared, lang)}
+                  {limits.declared !== null && <small>{(config?.manual_context || declaredValue !== config?.context_window_declared)
+                    ? (lang === 'ru' ? ' · вручную' : ' · manual') : (lang === 'ru' ? ' · каталог' : ' · catalog')}</small>}
                 </dd>
                 <dt>{t('models.limitChosen')}</dt>
                 <dd data-testid="limit-chosen">{formatNumber(limits.chosen, lang)}</dd>
@@ -847,13 +856,15 @@ export function ModelDrawer({
                 <dd data-testid="limit-effective-context">
                   {formatNumber(limits.effective_context, lang)}
                 </dd>
-                <dt>{t('models.limitEffectivePrompt')}</dt>
+                <dt>{t('models.limitEffectivePrompt')} ({lang === 'ru' ? 'оценка' : 'estimate'})</dt>
                 <dd data-testid="limit-effective-prompt">
                   {formatNumber(limits.effective_prompt, lang)}
                 </dd>
                 <dt>{t('models.limitLimitedBy')}</dt>
                 <dd data-testid="limit-limited-by">
-                  {limits.limited_by === 'policy'
+                  {config?.runtime_context === limits.effective_context && limits.chosen > limits.effective_context
+                    ? (lang === 'ru' ? 'Подключение' : 'Connection')
+                    : limits.limited_by === 'policy'
                     ? t('models.limitByPolicy')
                     : limits.declared === null
                       ? t('models.limitByManual')
@@ -867,7 +878,7 @@ export function ModelDrawer({
                 </dd>
                 <dt>{t('models.limitMaxOutputProvider')}</dt>
                 <dd data-testid="limit-max-output-provider">
-                  {formatNumber(limits.max_output.provider, lang)}
+                  {limits.max_output.provider == null ? '—' : formatNumber(limits.max_output.provider, lang)}
                 </dd>
                 <dt>{t('models.limitMaxOutputColleague')}</dt>
                 <dd data-testid="limit-max-output-colleague">

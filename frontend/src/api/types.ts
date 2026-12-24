@@ -464,6 +464,8 @@ export type RunPurpose = 'chat' | 'proposal' | 'summary' | 'review';
 export type ModelAuthMethod = 'none' | 'api_key' | 'account';
 
 export interface ModelProvider {
+  shared_consent?: boolean;
+  account_connected?: boolean;
   id: string;
   name: string;
   kind: ModelProviderKind;
@@ -480,7 +482,7 @@ export interface ModelProvider {
   has_api_key: boolean;
   masked_api_key: string | null;
   timeout_seconds: number;
-  max_output_tokens: number;
+  max_output_tokens: number | null;
   is_enabled: boolean;
   created_at: string | null;
   updated_at: string | null;
@@ -492,7 +494,7 @@ export interface ModelProviderCreateRequest {
   base_url: string;
   api_key?: string | null;
   timeout_seconds?: number;
-  max_output_tokens?: number;
+  max_output_tokens?: number | null;
 }
 
 export interface ModelProviderTestResult {
@@ -539,7 +541,7 @@ export interface ModelLimits {
   limited_by: 'policy' | 'model' | 'declared';
   max_output: {
     model: number | null;
-    provider: number;
+    provider: number | null;
     colleague: number | null;
     effective: number;
   };
@@ -560,6 +562,10 @@ export interface ModelConfigCheckResult {
 }
 
 export interface ModelConfig {
+  runtime_context?: number | null;
+  reported_output?: number | null;
+  manual_context?: boolean;
+  catalog_present?: boolean | null;
   id: string;
   provider_id: string;
   model_id: string;
@@ -611,7 +617,7 @@ export interface ColleagueRevision {
   persona_text: string | null;
   model_config_id: string | null;
   temperature: string;
-  max_tokens: number;
+  max_tokens: number | null;
   created_by: string;
   created_at: string | null;
 }
@@ -637,7 +643,7 @@ export interface ColleagueCreateRequest {
   persona_text: string | null;
   model_config_id: string | null;
   temperature?: number;
-  max_tokens?: number;
+  max_tokens?: number | null;
 }
 
 export interface ColleaguePatchRequest {
@@ -659,7 +665,7 @@ export interface ColleagueRevisionCreateRequest {
   persona_text: string;
   model_config_id?: string | null;
   temperature?: number;
-  max_tokens?: number;
+  max_tokens?: number | null;
 }
 
 export interface CompleteRequest {
@@ -940,6 +946,7 @@ export interface RepositoryBinding {
 }
 
 export interface RepositoryUpsertRequest {
+  replace_token?: boolean;
   owner: string;
   name: string;
   base_branch?: string;

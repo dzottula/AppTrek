@@ -10,7 +10,7 @@ import {
 } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { explain } from '../../pages/logReasons';
-import { Button, ConfirmDialog } from '../../shared/ui';
+import { Button, Dialog, ConfirmDialog } from '../../shared/ui';
 
 /** Default page when the server response is not yet known. */
 export const CHATGPT_DEVICE_PAGE = 'https://auth.openai.com/codex/device';
@@ -308,13 +308,14 @@ export function ChatPlanFields({ accountId, enabled, name, timeout, lock, onSave
 
   function start() {
     if (!consent) return;
+    setConfirmLogin(false);
     setError('');
     setNotice('');
     setBusy(true);
     void (async () => {
       try {
         const started = await accountRequest<ChatPlanStartResponse>(account, 'start', {
-          consent: true,
+          consent: true, shared: true,
         });
         if (!aliveRef.current) return;
         operationRef.current = started.operation_id;
@@ -352,6 +353,7 @@ export function ChatPlanFields({ accountId, enabled, name, timeout, lock, onSave
         // Отмена — локальное действие: исходное состояние показываем всегда.
       }
       setStep({ kind: 'idle' });
+      setConsent(false);
       setCopied(false);
     },
     [clearOperation, account, stopTimers],
@@ -382,6 +384,21 @@ export function ChatPlanFields({ accountId, enabled, name, timeout, lock, onSave
 
   const blockedReason = error || status?.reason;
   const isConnected = Boolean(status?.connected);
+  const upgrade = isConnected && !status?.needs_login && status?.shared_consent === false && !!status.consent_version;
+  async function confirmScope() {
+    if (!upgrade || !consent || busy) return;
+    dismissConsent();
+    await perform(async () => {
+      await accountRequest(account, 'confirm-scope', {consent: true, shared: true, consent_version: status.consent_version});
+      await refresh();
+      await onSaved();
+    });
+  }
+  const canLogin = !isConnected || status?.needs_login || status?.shared_consent === false;
+  function dismissConsent() {
+    setConfirmLogin(false);
+    setConsent(false);
+  }
   return (
     <div className="pm-field" data-testid="chatplan-card">
       {blockedReason && (
@@ -404,27 +421,32 @@ export function ChatPlanFields({ accountId, enabled, name, timeout, lock, onSave
         <details>
           <summary>{t('chatplan.account')} · {status?.needs_login
             ? (ru ? 'Требуется новый вход' : 'Sign in again')
-            : (ru ? 'Доступ сохранён' : 'Access saved')}</summary>
+            : (ru ? 'Вход выполнен' : 'Signed in')}</summary>
           <p>{status?.account_email || (ru ? 'Адрес аккаунта недоступен' : 'Account email unavailable')}</p>
           <Button variant="danger" disabled={busy} onClick={() => setConfirmDisconnect(true)}
             data-testid="chatplan-disconnect">{t('chatplan.disconnect')}</Button>
         </details>
       )}
-      {step.kind === 'idle' && status?.enabled && !isConnected && !confirmLogin && (
+      {step.kind === 'idle' && status?.enabled && canLogin && !confirmLogin && (
         <Button onClick={() => setConfirmLogin(true)} disabled={!enabled || !name || busy || !Number.isInteger(timeout) || timeout < 1 || timeout > 600}
-          data-testid="chatplan-authorize">{t('chatplan.authorize')}</Button>
+          data-testid="chatplan-authorize">{isConnected && !status?.needs_login
+            ? (ru ? 'Разрешить использование коллегами' : 'Allow colleagues to use this account') : t('chatplan.authorize')}</Button>
       )}
-      {((step.kind === 'idle' && confirmLogin && !isConnected) || step.kind === 'ended') && (
-        <>
+      <Dialog open={step.kind === 'idle' && confirmLogin} onClose={dismissConsent} title={t('chatplan.authorize')}>
+          {upgrade ? <p>{ru
+            ? 'Внутренние коллеги с назначенной моделью смогут расходовать лимит этой подписки во всех проектах, где у них есть доступ. Права участников сохранятся.'
+            : 'Internal colleagues assigned this model can use your subscription quota in projects they can access. Memberships stay unchanged.'}</p> : <p>{ru
+            ? 'На странице подтверждения вы увидите Codex CLI. Вводите только код, полученный вами в AppTrek. После входа назначенные внутренние коллеги смогут расходовать лимит вашей подписки во всех доступных им проектах. Вход заменит прежний способ подключения.'
+            : 'The confirmation page identifies Codex CLI. Only enter the code you requested here. Assigned internal colleagues can use your subscription quota across their permitted projects. Signing in replaces the previous connection method.'}</p>}
           <label className="pm-chatplan-consent">
             <input type="checkbox" checked={consent} disabled={busy} onChange={(e) => setConsent(e.target.checked)} />
             <span>{t('chatplan.consent')}</span>
           </label>
-          {step.kind === 'idle' && <Button data-testid="chatplan-start" disabled={!enabled || !consent || busy} onClick={start}>
-            {ru ? 'Получить код' : 'Get code'}
+          {step.kind === 'idle' && <Button data-testid="chatplan-start" disabled={!enabled || !consent || busy} onClick={upgrade ? () => void confirmScope() : start}>
+            {upgrade ? (ru ? 'Подтвердить' : 'Confirm') : ru ? 'Получить код' : 'Get code'}
           </Button>}
-        </>
-      )}
+          <Button onClick={dismissConsent}>{t('common.cancel')}</Button>
+      </Dialog>
 
       {step.kind === 'waiting' && (
         <div className="pm-chatplan-waiting" data-testid="chatplan-waiting">
@@ -433,16 +455,14 @@ export function ChatPlanFields({ accountId, enabled, name, timeout, lock, onSave
               <p className="muted">{t('chatplan.codeHint')}</p>
               <p className="pm-chatplan-code" data-testid="chatplan-code">
                 {step.attempt.user_code}
+                <Button onClick={() => copyCode(step.attempt.user_code)} data-testid="chatplan-copy"
+                  aria-label={t('chatplan.copyCode')} title={t('chatplan.copyCode')}>
+                  {copied ? t('chatplan.copied') : <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M5 16H3V3h13v2"/></svg>}
+                </Button>
               </p>
               <div className="log-tools">
-                <Button
-                  onClick={() => copyCode(step.attempt.user_code)}
-                  data-testid="chatplan-copy"
-                >
-                  {copied ? t('chatplan.copied') : t('chatplan.copyCode')}
-                </Button>
                 <a
-                  className="btn"
+                  className="btn primary"
                   href={step.attempt.verification_url}
                   target="_blank"
                   rel="noopener noreferrer"

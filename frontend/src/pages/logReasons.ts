@@ -16,6 +16,7 @@ const reasons: Record<string, [string,string]> = {
   codex_delegation_active: ['У @codex активно делегирование. Владелец должен проверить полномочия.', 'An active delegation needs owner review.'],
   chatgpt_no_models: ['Нет доступных моделей. Проверьте разрешения аккаунта.', 'No models available. Check account permissions.'],
   chatgpt_account_changed: ['Выберите исходный аккаунт ChatGPT.', 'Choose the original ChatGPT account.'],
+  chatgpt_limit: ['Достигнут предел ответа. Частичный ответ не опубликован.', 'Output limit reached. No partial reply published.'],
   chatgpt_incomplete: ['Поток оборвался. Ответ не опубликован. Перед повтором уточните расход.', 'Stream interrupted. No reply published. Check usage before retrying.'],
   chatgpt_quota: ['Лимит подписки исчерпан. Проверьте использование в ChatGPT.', 'Plan limit reached. Check usage in ChatGPT.'],
   chatgpt_rate_limited: ['Слишком частые обращения. Подождите перед повтором.', 'Rate limited. Wait before retrying.'],

@@ -177,11 +177,11 @@ describe('settings: providers and models', () => {
 
     await user.click(screen.getByTestId('pm-provider-test'));
     expect(
-      await screen.findByText(`${ru['models.testPassed']} · 12 ms`),
+      await screen.findByText(`${ru['models.testPassed']} · 12 мс`),
     ).toBeInTheDocument();
     // «Найдено N …» идёт второй строкой отдельным элементом меньшего шрифта.
     expect(
-      await screen.findByText(ru['models.modelsFoundMany'].replace('{count}', '3')),
+      await screen.findByText('Найдено 3 модели'),
     ).toHaveClass('toast-detail');
     // Saved provider: the check takes no model and no form values.
     expect(api.testModelProvider).toHaveBeenCalledWith('prov1');
@@ -189,7 +189,7 @@ describe('settings: providers and models', () => {
 
     await user.click(screen.getByTestId('pm-provider-test'));
     const secondLine = await screen.findByText(
-      `${ru['models.testPassed']} · 34 ms`,
+      `${ru['models.testPassed']} · 34 мс`,
     );
     // Без models_discovered второй строки нет.
     const secondToast = secondLine.closest('.toast');
@@ -285,7 +285,7 @@ describe('settings: providers and models', () => {
     // The success toast contains no journal link.
     await user.click(screen.getByTestId('pm-provider-test'));
     const successLine = await screen.findByText(
-      `${ru['models.testPassed']} · 20 ms`,
+      `${ru['models.testPassed']} · 20 мс`,
     );
     const successToast = successLine.closest('.toast');
     expect(successToast).not.toBeNull();
@@ -445,10 +445,11 @@ describe('settings: providers and models', () => {
     expect(api.refreshProviderModels).toHaveBeenCalledWith('prov1');
   });
 
-  it('blocks refresh while the connection form has unsaved changes', async () => {
+  it('refreshes only the saved provider without sending, saving or losing the draft', async () => {
     const api = adminClient({
       listModelProviders: vi.fn().mockResolvedValue([makeProvider()]),
-      refreshProviderModels: vi.fn(),
+      refreshProviderModels: vi.fn().mockResolvedValue({ ok: true, created: 0, models_discovered: 4 }),
+      patchModelProvider: vi.fn(),
     });
     const user = userEvent.setup();
     renderAt('/settings?section=models', api);
@@ -461,10 +462,10 @@ describe('settings: providers and models', () => {
     await user.click(screen.getByTestId('pm-provider-tab-models'));
     await user.click(screen.getByTestId('pm-refresh-models'));
 
-    expect(api.refreshProviderModels).not.toHaveBeenCalled();
-    expect(
-      await screen.findByText(ru['models.refreshSaveFirst']),
-    ).toBeInTheDocument();
+    expect(api.refreshProviderModels).toHaveBeenCalledExactlyOnceWith('prov1');
+    expect(api.patchModelProvider).not.toHaveBeenCalled();
+    await user.click(screen.getByTestId('pm-provider-tab-settings'));
+    expect(screen.getByLabelText(ru['models.baseUrl'])).toHaveValue('http://127.0.0.1:8787/v1');
   });
 
   it('tests a new provider connection from the draft without saving it', async () => {
@@ -507,7 +508,7 @@ describe('settings: providers and models', () => {
     await user.click(testButton);
 
     expect(
-      await screen.findByText(`${ru['models.testPassed']} · 21 ms`),
+      await screen.findByText(`${ru['models.testPassed']} · 21 мс`),
     ).toBeInTheDocument();
     expect(
       await screen.findByText(ru['models.modelsFoundMany'].replace('{count}', '5')),
@@ -1733,9 +1734,10 @@ describe('settings: FIN-01.3 C2 — model catalog and model card', () => {
 
     expect(screen.getByTestId('pm-model-declared')).toHaveValue(10000);
     const slider = screen.getByTestId('pm-model-context-slider');
-    // Stops above 10000 (16K…) are not available: max is the last stop ≤ declared (8K = index 0).
+    // The last stop is the exact non-binary maximum.
     const ticks = Array.from(document.querySelectorAll('.pm-slider-tick')).map((n) => n.textContent);
-    expect(ticks).toEqual(['8К']);
+    expect(ticks).toEqual(['8К', 'Макс.']);
+    expect(slider).toHaveAttribute('max', '1');
 
     // Typing above the declared maximum shows a message and does not save.
     await user.clear(screen.getByTestId('pm-model-context'));
@@ -1746,9 +1748,11 @@ describe('settings: FIN-01.3 C2 — model catalog and model card', () => {
     );
     await user.click(screen.getByRole('button', { name: ru['gateway.save'] }));
     expect(api.patchModelConfig).not.toHaveBeenCalled();
-    // The slider cannot increase above the declared maximum.
-    fireEvent.change(slider, { target: { value: '7' } });
-    expect(screen.getByTestId('pm-model-context')).toHaveValue(16000);
+    expect(screen.getByRole('button', { name: ru['gateway.save'] })).toBeDisabled();
+    fireEvent.change(slider, { target: { value: '0' } });
+    fireEvent.change(slider, { target: { value: '1' } });
+    expect(screen.getByTestId('pm-model-context')).toHaveValue(10000);
+    expect(screen.getByRole('button', { name: ru['gateway.save'] })).toBeEnabled();
   });
 
   it('shows «заявленный максимум неизвестен» when declared is empty and does not substitute 8192 as characteristic', async () => {
@@ -1904,6 +1908,45 @@ describe('settings: ChatGPT plan device-code sign-in', () => {
     });
   }
 
+  it('shows a blank API key for an account connection without changing it on cancel', async () => {
+    const user = userEvent.setup();
+    const api = deviceApi();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({enabled:true, connected:true}))));
+    renderAt('/settings?section=models', api);
+    await user.click(await screen.findByTestId('provider-row-plan1'));
+    const method = screen.getByLabelText(ru['models.authLabel']);
+    await user.selectOptions(method, 'api_key');
+    expect(screen.getByLabelText(ru['models.apiKey'])).toHaveValue('');
+    expect(screen.getByRole('button', {name: ru['gateway.save']})).toBeDisabled();
+    await user.type(screen.getByLabelText(ru['models.apiKey']), 'temporary');
+    await user.selectOptions(method, 'account');
+    expect(screen.queryByLabelText(ru['models.apiKey'])).not.toBeInTheDocument();
+    await user.selectOptions(method, 'api_key');
+    expect(screen.getByLabelText(ru['models.apiKey'])).toHaveValue('');
+    expect(api.patchModelProvider).not.toHaveBeenCalled();
+  });
+
+  it('confirms the saved account scope once without requesting a device code', async () => {
+    const user = userEvent.setup();
+    let shared = false;
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith('/confirm-scope')) {
+        expect(JSON.parse(String(init.body))).toEqual({consent: true, shared: true, consent_version: 'version-one'});
+        shared = true;
+      }
+      return new Response(JSON.stringify({enabled:true, connected:true, shared_consent:shared, consent_version:'version-one'}));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    renderAt('/settings?section=models', deviceApi());
+    await user.click(await screen.findByTestId('provider-row-plan1'));
+    await user.click(await screen.findByTestId('chatplan-authorize'));
+    expect(screen.getByTestId('chatplan-start')).toBeDisabled();
+    await user.click(screen.getByRole('checkbox', {name: ru['chatplan.consent']}));
+    await user.click(screen.getByTestId('chatplan-start'));
+    await waitFor(() => expect(shared).toBe(true));
+    expect(fetchMock.mock.calls.every(([url]) => url.endsWith('/status') || url.endsWith('/confirm-scope'))).toBe(true);
+  });
+
   it('offers sign-in in the shared Responses form without requiring a project', async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({enabled:true, connected:false})));
@@ -2008,7 +2051,7 @@ describe('settings: ChatGPT plan device-code sign-in', () => {
     await user.click(await screen.findByTestId('chatplan-authorize'));
     await user.click(screen.getByRole('checkbox', { name: ru['chatplan.consent'] }));
     await user.click(screen.getByTestId('chatplan-start'));
-    const details = (await screen.findByText(/Аккаунт · Доступ сохранён/, {}, {timeout: 5000})).closest('details');
+    const details = (await screen.findByText(/Аккаунт · Вход выполнен/, {}, {timeout: 5000})).closest('details');
     expect(details).not.toHaveAttribute('open');
     expect(details).toHaveTextContent('owner@example.com');
     expect(screen.queryByText(ru['chatplan.toDiscussions'])).not.toBeInTheDocument();
@@ -2089,7 +2132,8 @@ describe('settings: ChatGPT plan device-code sign-in', () => {
       expect(screen.queryByTestId('chatplan-waiting')).not.toBeInTheDocument(),
     );
     expect(sessionStorage.getItem('provider_op:plan1')).toBeNull();
-    // Back to the initial state: the start button is available again.
+    expect(screen.queryByTestId('chatplan-start')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('chatplan-authorize'));
     expect(screen.getByTestId('chatplan-start')).toBeInTheDocument();
     expect(await screen.findByTestId('chatplan-revocation-pending')).toHaveTextContent(
       ru['chatplan.revocationPending'],
@@ -2119,7 +2163,7 @@ describe('settings: ChatGPT plan device-code sign-in', () => {
 
     await user.click(await screen.findByTestId('provider-row-plan1'));
     await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
-    await user.click(await screen.findByText(/Аккаунт · Доступ сохранён/));
+    await user.click(await screen.findByText(/Аккаунт · Вход выполнен/));
     await user.click(await screen.findByTestId('chatplan-disconnect'));
     const dialog = await screen.findByRole('dialog', {
       name: ru['chatplan.disconnectTitle'],

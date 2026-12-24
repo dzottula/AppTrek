@@ -113,7 +113,7 @@ export function ProviderDrawer({
   const [current, setCurrent] = useState<ModelProvider | null>(provider);
   const [tab, setTab] = useState<Tab>(initialModels ? 'models' : 'settings');
   const [name, setName] = useState(provider?.name ?? '');
-  const [baseUrl, setBaseUrl] = useState(provider?.base_url ?? '');
+  const [baseUrl, setBaseUrl] = useState(personal ? 'https://api.openai.com/v1' : provider?.base_url ?? '');
   const [kind, setKind] = useState<string>(
     personal ? 'openai_responses' : provider?.kind ?? 'openai_compatible',
   );
@@ -140,25 +140,24 @@ export function ProviderDrawer({
   const [pendingNav, setPendingNav] = useState<(() => void) | null>(null);
 
   const enabled = provider ? (current?.is_enabled ?? false) : newEnabled;
-  const supportedMethods = provider && provider.kind === kind && provider.auth_methods?.length
-    ? provider.auth_methods
-    : authMethodsForKind(kind);
+  const supportedMethods = authMethodsForKind(kind);
   const effectiveAuth = supportedMethods.includes(authMethod) ? authMethod : supportedMethods[0];
   const isAccount = effectiveAuth === 'account';
   const needsKey = effectiveAuth === 'api_key';
   // Do not silently transfer credentials or project grants across protocols.
-  const requiresNew = !!provider && isAccount !== personal;
+  const switching = !!provider && isAccount !== personal;
 
+  const [inheritLimit, setInheritLimit] = useState(false);
   const timeoutValue = Number(timeoutSeconds);
   const timeoutValid =
     Number.isInteger(timeoutValue) && timeoutValue >= 1 && timeoutValue <= 600;
-  const draftTestReady = !requiresNew && (isAccount ? !!provider : isValidBaseUrl(baseUrl.trim())) && timeoutValid;
+  const draftTestReady = !switching && (isAccount ? !!provider : isValidBaseUrl(baseUrl.trim())) && timeoutValid;
 
   const dirty = provider
-    ? (!personal && kind !== provider.kind) ||
+    ? switching || inheritLimit || (!personal && kind !== provider.kind) ||
       (!personal && effectiveAuth !== initialAuthMethod(provider)) ||
       name !== provider.name ||
-      baseUrl !== provider.base_url ||
+      (!isAccount && baseUrl !== provider.base_url) ||
       timeoutSeconds !== String(provider.timeout_seconds) ||
       apiKey.trim() !== ''
     : name !== '' ||
@@ -208,7 +207,7 @@ export function ProviderDrawer({
 
   /** The base address changed but no new key was entered: the key is not reused. */
   const baseUrlChangedWithKey =
-    !!provider && provider.has_api_key && baseUrl.trim() !== provider.base_url && !apiKey.trim();
+    !!provider && provider.has_api_key && (baseUrl.trim() !== provider.base_url || provider.kind !== kind) && !apiKey.trim();
 
   async function save() {
     const validationError = validate();
@@ -221,9 +220,16 @@ export function ProviderDrawer({
     try {
       if (provider) {
         const patch: Record<string, unknown> = {};
+        if (inheritLimit) patch.max_output_tokens = null;
+        if (personal && !isAccount) {
+          patch.switch_to_key = true;
+          patch.kind = kind;
+          patch.base_url = baseUrl.trim();
+        }
+        if (effectiveAuth === 'none' && provider.has_api_key) patch.api_key = null;
         if (!personal && kind !== provider.kind) patch.kind = kind as ModelProviderCreateRequest['kind'];
         if (name.trim() !== provider.name) patch.name = name.trim();
-        if (baseUrl.trim() !== provider.base_url) patch.base_url = baseUrl.trim();
+        if (!isAccount && baseUrl.trim() !== provider.base_url) patch.base_url = baseUrl.trim();
         if (Number(timeoutSeconds) !== provider.timeout_seconds) {
           patch.timeout_seconds = Number(timeoutSeconds);
         }
@@ -303,9 +309,11 @@ export function ProviderDrawer({
       base_url: baseUrl.trim(),
       timeout_seconds: timeout,
     };
-    if (apiKey.trim()) {
+    if (effectiveAuth === 'none' && provider?.has_api_key) {
+      body.api_key = null;
+    } else if (apiKey.trim()) {
       body.api_key = apiKey.trim();
-    } else if (provider && baseUrl.trim() !== provider.base_url) {
+    } else if (provider?.has_api_key && baseUrl.trim() !== provider.base_url) {
       // Never send the old key to a new recipient.
       setError(t('models.reenterKey'));
       return;
@@ -335,17 +343,23 @@ export function ProviderDrawer({
     }
   }
 
+  function found(count: number) {
+    if (lang !== 'ru') return count + (count === 1 ? ' model found' : ' models found');
+    const noun = {one: 'модель', few: 'модели', many: 'моделей', other: 'моделей', zero: 'моделей', two: 'модели'}[new Intl.PluralRules('ru').select(count)];
+    return 'Найдено ' + count + ' ' + noun;
+  }
+
   function showProviderTestResult(result: ModelProviderTestResult) {
     if (result.ok) {
       const discovered = result.models_discovered;
       notify(
         <>
           <span className="toast-line">
-            {`${t('models.testPassed')} · ${result.latency_ms} ms`}
+            {`${t('models.testPassed')} · ${result.latency_ms.toLocaleString(lang, {maximumFractionDigits: 2})} ${lang === 'ru' ? 'мс' : 'ms'}`}
           </span>
           {typeof discovered === 'number' ? (
             <span className="toast-detail">
-              {t('models.modelsFoundMany').replace('{count}', String(discovered))}
+              {found(discovered)}
             </span>
           ) : null}
         </>,
@@ -405,20 +419,6 @@ export function ProviderDrawer({
 
   /** Refresh the provider catalog: new models land in the list disabled. */
   async function runRefreshModels() {
-    if (provider) {
-      const connectionChanged =
-        kind !== current?.kind ||
-        baseUrl.trim() !== current?.base_url ||
-        Number(timeoutSeconds) !== current?.timeout_seconds ||
-        apiKey.trim() !== '';
-      if (connectionChanged) {
-        notify(
-          <span className="toast-line">{t('models.refreshSaveFirst')}</span>,
-          { timeout: 5000 },
-        );
-        return;
-      }
-    }
     if (!current || !current.is_enabled) return;
     setRefreshing(true);
     try {
@@ -429,6 +429,7 @@ export function ProviderDrawer({
         notify(
           <>
             <span className="toast-line">{t('models.refreshDone')}</span>
+            {result.models_discovered != null && <span>{found(result.models_discovered)}</span>}
             {created > 0 ? (
               <span className="toast-detail">{refreshAddedText(created, lang, t)}</span>
             ) : (
@@ -513,13 +514,15 @@ export function ProviderDrawer({
         provider ? <span>{provider.name}</span> : <span>{t('models.providerSubtitle')}</span>
       }
       statusPill={
-        pill && current ? <StatusPill tone={pill[0]} label={t(pill[1])} /> : null
+        provider?.account_connected === false
+          ? <StatusPill tone="wait" label={lang === 'ru' ? 'Требуется авторизация' : 'Sign in required'} />
+          : pill && current ? <StatusPill tone={pill[0]} label={t(pill[1])} /> : null
       }
       leftActions={
         <>
           <Button
             onClick={() => void runTest()}
-            disabled={locked || testing || (provider ? !enabled : false) || !draftTestReady || (personal && dirty)}
+            disabled={locked || provider?.account_connected === false || testing || (provider ? !enabled : false) || !draftTestReady || (personal && dirty)}
             data-testid="pm-provider-test"
           >
             {testing ? t('models.testing') : t('models.test')}
@@ -537,7 +540,7 @@ export function ProviderDrawer({
       }
       onSave={() => void save()}
       savePending={saving}
-      saveDisabled={locked || requiresNew || (isAccount && !provider)}
+      saveDisabled={locked || (isAccount && !personal) || (switching && (!needsKey || !apiKey.trim())) || (needsKey && !provider?.has_api_key && !apiKey.trim())}
       dirty={dirty && !locked}
       error={error}
       onClose={onClose}
@@ -612,10 +615,11 @@ export function ProviderDrawer({
             <select
               id="pm-provider-kind"
               value={kind}
-              disabled={locked}
+              disabled={locked || personal}
               onChange={(event) => {
                 const next = event.target.value;
                 setApiKey('');
+                if (personal) setBaseUrl(next === 'openai_responses' ? 'https://api.openai.com/v1' : '');
                 setKind(next);
                 setAuthMethod(authMethodsForKind(next)[0] ?? 'api_key');
               }}
@@ -668,11 +672,16 @@ export function ProviderDrawer({
           </div>
         </div>
 
-        {requiresNew ? (
-          <p role="status">{lang === 'ru'
-            ? 'Для смены подключения между ключом и аккаунтом создайте нового провайдера. Текущий доступ сохранится.'
-            : 'Create a new provider to switch between keys and accounts. Existing access is preserved.'}</p>
-        ) : isAccount ? (
+        {provider?.max_output_tokens != null && (
+          <label>
+            <input type="checkbox" checked={inheritLimit} onChange={event => setInheritLimit(event.target.checked)} />
+            {lang === 'ru' ? 'Снять ограничение ответа провайдера' : 'Remove provider response limit'} ({provider.max_output_tokens})
+          </label>
+        )}
+        {switching && personal && <p role="status">{lang === 'ru'
+          ? 'После сохранения запросы будут оплачиваться через API. Локальный доступ через аккаунт будет удалён.'
+          : 'Saving switches billing to the API and removes local account access.'}</p>}
+        {isAccount ? (
           <ChatPlanFields
             enabled={enabled}
             accountId={provider?.id}
@@ -741,7 +750,7 @@ export function ProviderDrawer({
             <div className="pm-models-actions">
               <Button
                 onClick={() => void runRefreshModels()}
-                disabled={!enabled || refreshing}
+                disabled={!enabled || refreshing || provider.account_connected === false}
                 data-testid="pm-refresh-models"
               >
                 {t('models.refreshListModels')}
@@ -805,6 +814,8 @@ export function ProviderDrawer({
                             onClick={() => navigate(() => onOpenConfig(config))}
                           >
                             {config.display_name}
+                          {provider.account_connected === false && <small>{lang === 'ru' ? 'Требуется авторизация' : 'Sign in required'}</small>}
+                          {config.catalog_present === false && <small>{lang === 'ru' ? 'Нет в последнем каталоге' : 'Missing from latest catalog'}</small>}
                           {config.display_name !== config.model_id && <small style={{display: 'block'}}>{config.model_id}</small>}
                           </button>
                         </td>
