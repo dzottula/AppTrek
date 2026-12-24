@@ -158,6 +158,12 @@ def build_context(
     blocks: list[_Block] = []
 
     persona = revision.persona_text
+    if colleague.role == "system_secretary":
+        persona += f"\nCurrent secretary: {colleague.name}. Use only tools supplied for this turn."
+        if any(t.get("function", {}).get("name") == "propose_document" for t in (tools or [])):
+            persona += (" Propose document changes only via propose_document. A trusted service applies "
+                        "the immutable proposal after scope, permission, human approval and base checks.")
+
     blocks.append(
         _Block(
             kind="colleague_persona",

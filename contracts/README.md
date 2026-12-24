@@ -71,3 +71,26 @@ answer allowance and is at least `reserve_floor`. Prompt sizes are estimates.
 - On PUT /api/v1/projects/{project_id}/repository, omit token or send null to
   leave it alone. An existing binding requires replace_token=true to accept
   a replacement or explicit clearing. A changed destination cannot inherit a key.
+
+## Assignment and identity contracts
+
+All paths below are relative to /api/v1. Use session authentication and the
+normal CSRF protection for changes. IDs refer to UUIDs, never mentions.
+
+- PUT /roles/secretary takes previous and candidate colleague IDs and version
+  (seat_version). PUT /projects/{project_id}/lead uses participant IDs and
+  lead_version instead. For an empty seat send null as previous and 0 as
+  version. On conflict reload before confirming another transfer.
+- GET /projects/{project_id} includes assignment information and exposes
+  lead_candidates to authorized users. Project creation accepts lead_id.
+  POST /projects/{project_id}/lead/commands?version=N takes project_id,
+  action and the task arguments. N is the assignment version. For plan
+  and start send task_id and the task version in the body. Start also
+  needs assignee_id. A lead:manage token is separate from worker scopes
+  and bound to the external lead and assignment version at issue time.
+- PUT /colleagues/{colleague_id}/identity takes previous (current handle),
+  name and handle. Old handles remain reserved. POST
+  /colleagues/{colleague_id}/participant links a colleague to a participant.
+- A document proposal decision requires the matching document_digest for
+  approval. Losing the secretary role or changing the base invalidates
+  application of the proposal. A later transfer back does not revive it.

@@ -139,6 +139,7 @@ class MessageRevision(Base):
 
 class Proposal(Base):
     __tablename__ = "proposal"
+    document_change: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     __table_args__ = (
         CheckConstraint(
             "status IN ('open', 'accepted', 'rejected')",

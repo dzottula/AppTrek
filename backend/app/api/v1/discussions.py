@@ -318,6 +318,7 @@ def decide_proposal(
     proposal_id: uuid.UUID,
     body: DecisionCreateRequest,
     request: Request,
+    settings: Settings = Depends(get_settings),
     principal: Principal = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> dict:
@@ -332,5 +333,32 @@ def decide_proposal(
         request_id=request_id_var.get(),
         ip=client_ip(request),
     )
+    from app.models.collab import Proposal
+    from app.models.gateway import Colleague
+    from app.services import documents, project_lead as lead
+    proposal = db.get(Proposal, proposal_id)
+    change = proposal.document_change
+    if change and body.decision == "accept":
+        enforce_scope(principal, "documents:write")
+        discussion = db.get(Discussion, proposal.discussion_id, populate_existing=True, with_for_update=True)
+        pid = discussion.project_id
+        if principal.auth_kind != "session" or discussion.archived_at or change["project"] != str(pid):
+            lead.deny()
+        lead.lock_project(db, pid)
+        lead.check_owner(db, pid, principal.participant_id)
+        lead.eligible(db, pid, proposal.created_by, "internal")
+        from sqlalchemy import select
+        author = db.scalar(select(Colleague).where(Colleague.participant_id == proposal.created_by))
+        if (author.role != "system_secretary" or author.seat_version != change["version"]
+                or body.document_digest != change["digest"] or documents.sha256_of(proposal.body) != change["digest"]):
+            lead.deny("stale_proposal",409)
+        key = change["key"]
+        documents._lock_key(db, pid, key)
+        doc = documents.get_document_by_key(db, project_id=pid, key=key)
+        base = documents.latest_revision(db, doc.id) if doc else None
+        if (str(base.id) if base else None) != change["base"]:
+            lead.deny("document_changed",409)
+        documents.upload(db, project_id=pid, key=key, title=proposal.title, content=proposal.body,
+                         actor_id=proposal.created_by, now=utcnow(), max_bytes=settings.colleague_document_max_bytes)
     db.commit()
     return {"decision": decision_dict(decision)}

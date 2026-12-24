@@ -66,6 +66,8 @@ def project_dict(project) -> dict:
     return {
         "id": str(project.id),
         "slug": project.slug,
+        "lead_id": str(project.lead_id) if project.lead_id else None,
+        "lead_version": project.lead_version,
         "name": project.name,
         "description": project.description,
         "owner_participant_id": str(project.owner_participant_id)
@@ -273,6 +275,7 @@ def proposal_dict(proposal) -> dict:
         "message_id": str(proposal.message_id) if proposal.message_id else None,
         "title": proposal.title,
         "body": proposal.body,
+        **({"document_change": proposal.document_change} if proposal.document_change else {}),
         "status": proposal.status,
         "created_by": str(proposal.created_by),
         "created_at": _iso(proposal.created_at),
@@ -412,6 +415,7 @@ def colleague_dict(colleague, revision=None) -> dict:
         "handle": colleague.handle,
         "portrait_path": colleague.portrait_path,
         "role": colleague.role,
+        "seat_version": colleague.seat_version,
         "status": colleague.status,
         "kind": colleague.kind,
         # The AI participant identity; ``null`` until lazily created.

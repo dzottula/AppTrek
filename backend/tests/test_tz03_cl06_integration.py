@@ -873,6 +873,7 @@ def test_lead_commands_over_mcp_and_curl(client, live_server, monkeypatch):
         pytest.skip("local curl required")
     csrf, _ = _bootstrap(client)
     project = _create_project(client, csrf)["id"]
+    _appoint_external(client, csrf, project)
     token = client.post(f"/api/v1/projects/{project}/tokens",
                         headers={"X-CSRF-Token": csrf, "Idempotency-Key": uuid.uuid4().hex},
                         json={"name": "lead", "scopes": ["lead:manage"]}).json()["raw_token"]
@@ -1016,3 +1017,18 @@ def test_browser_l1(client, app, live_server):
         input=json.dumps(data).encode(), capture_output=True, timeout=100, env=env,
     )
     assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
+
+def _appoint_external(client, csrf, project):
+    headers = {"X-CSRF-Token": csrf}
+    result = client.post("/api/v1/colleagues", headers=headers, json={
+        "name": "Coordinator", "handle": "coord", "kind": "external", "role": "developer"})
+    assert result.status_code == 201, result.text
+    who = result.json()["colleague"]["participant_id"]
+    path = "/api/v1/projects/" + project
+    assert client.post(path+"/members", headers=headers, json={"participant_id":who,"role":"member"}).status_code == 201
+    current = client.get(path).json()["project"]
+    change = {"candidate":who, "previous":current["lead_id"], "version":current["lead_version"]}
+    result = client.put(path+"/lead", headers=headers, json=change)
+    assert result.status_code == 200, result.text
+    assert client.put(path+"/lead", headers=headers, json=change).status_code == 409
+    return who

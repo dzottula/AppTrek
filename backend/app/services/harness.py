@@ -440,6 +440,7 @@ def create_project_token(
     token = ApiToken(
         id=uuid.uuid4(),
         lead_participant_id=lead_id,
+        lead_version=project.lead_version if lead_id else None,
         participant_id=issuer.id,
         project_id=project.id,
         assignment_id=assignment_id,

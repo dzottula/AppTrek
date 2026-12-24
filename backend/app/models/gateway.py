@@ -176,6 +176,8 @@ class ModelConfig(Base):
 
 class Colleague(Base):
     __tablename__ = "colleague"
+    seat_version: Mapped[int] = mapped_column(Integer, deferred=True, nullable=False, server_default=text("1"))
+    prior_role: Mapped[str | None] = mapped_column(String(32), deferred=True)
     __table_args__ = (
         CheckConstraint(
             "role IN ('system_secretary', 'developer', 'reviewer')",

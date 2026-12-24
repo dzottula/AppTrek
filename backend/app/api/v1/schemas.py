@@ -223,7 +223,22 @@ TaskCommand = Literal[
 ReviewVerdict = Literal["approve", "request_changes", "reject"]
 
 
+class RoleChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    previous: uuid.UUID | None
+    candidate: uuid.UUID
+    version: int = Field(ge=0, strict=True)
+
+
+class IdentityChange(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=100)
+    handle: Handle
+    previous: Handle
+
+
 class ProjectCreateRequest(BaseModel):
+    lead_id: uuid.UUID | None = None
     slug: Annotated[
         str,
         StringConstraints(pattern=SLUG_PATTERN, min_length=2, max_length=64),
@@ -375,6 +390,7 @@ class ProposalCreateRequest(BaseModel):
 
 
 class DecisionCreateRequest(BaseModel):
+    document_digest: str | None = None
     decision: ProposalDecision
     rationale: Annotated[str, Field(min_length=1, max_length=20000)]
 

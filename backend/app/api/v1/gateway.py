@@ -33,7 +33,7 @@ from app.api.deps import (
     require_csrf,
 )
 from app.api.v1.schemas import (
-    PlanSetup,
+    PlanSetup, RoleChange, IdentityChange,
     BudgetUpsertRequest,
     ColleagueCreateRequest,
     ColleaguePatchRequest,
@@ -72,6 +72,8 @@ from app.policy.engine import ADMIN_ROLES, READ_ROLES, WRITE_ROLES
 from app.security.crypto import encrypt_secret
 from app.services import gateway, plan_chat, chat_oauth, colleague_runtime
 from app.services.auth import utcnow
+from app.services import project_lead as lead
+from app.models.participant import Participant
 from app.models.gateway import ChatPlan
 from app.services.audit import record_audit
 from app.services.membership import active_membership, is_instance_admin
@@ -1113,6 +1115,8 @@ def create_colleague(
 ) -> dict:
     enforce_scope(principal, "colleagues:write")
     _require_admin(db, principal)
+    if db.scalar(text("select 1 from reserved_mention where handle=:h"), {"h": body.handle}):
+        lead.deny("handle_reserved", 409)
     if body.role == "system_secretary":
         try:
             _reject_second_system_secretary(db)
@@ -1264,10 +1268,12 @@ def patch_colleague(
     enforce_scope(principal, "colleagues:write")
     _require_admin(db, principal)
     colleague = _colleague_or_404(db, colleague_id)
+    db.refresh(colleague, with_for_update=True)
     if body.kind is None or body.kind == colleague.kind:
         # Nothing to change: an honest no-op without an audit event.
         revision = gateway.active_revision(db, colleague.id)
         return {"colleague": colleague_dict(colleague, revision)}
+    lead.protect(db, colleague.participant_id)
     if colleague.role == "system_secretary" and body.kind == "external":
         raise _invalid_colleague_config(
             "the system secretary colleague must be internal"
@@ -1477,6 +1483,10 @@ def disable_colleague(
     enforce_scope(principal, "colleagues:write")
     _require_admin(db, principal)
     colleague = _colleague_or_404(db, colleague_id)
+    db.refresh(colleague, with_for_update=True)
+    if colleague.role == "system_secretary":
+        lead.deny("transfer_secretary_first", 409)
+    lead.protect(db, colleague.participant_id)
     colleague.status = "disabled"
     _audit(
         db,
@@ -2391,3 +2401,89 @@ def account_finish(account_id: uuid.UUID, body: AccountFinish, request: Request,
     _save_plan(db, request, plan, "connect")
     return {"connected": True, "provider_id": provider.id, "catalog_ok": result["ok"],
             "catalog_error": result.get("error_code")}
+
+
+@router.put("/roles/secretary")
+def transfer_secretary(body: RoleChange, request: Request,
+                       principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
+    _require_admin(db, principal)
+    if principal.auth_kind != "session":
+        lead.deny()
+    db.execute(text("select pg_advisory_xact_lock(hashtext('secretary-seat'))"))
+    current = db.scalar(select(Colleague).where(Colleague.role == "system_secretary").with_for_update())
+    if ((current.id if current else None) != body.previous
+            or (current.seat_version if current else 0) != body.version):
+        _audit(db, request, action="secretary.transfer", result="deny", actor=principal.participant_id,
+               reason="stale_assignment", details={"version":body.version,"previous":str(body.previous),
+                                                    "candidate":str(body.candidate),"scope":"instance"})
+        db.commit()
+        lead.deny("stale_assignment", 409)
+    new = db.get(Colleague, body.candidate, with_for_update=True)
+    if not new or new == current or new.kind != "internal" or new.status != "active":
+        lead.deny("invalid_candidate", 409)
+    participant = colleague_runtime.ensure_colleague_participant(db, new)
+    from app.models.instance_settings import InstanceSettings
+    if db.scalar(select(InstanceSettings.stopped_all).where(InstanceSettings.id == 1).with_for_update(read=True)):
+        lead.deny("stopped_installation", 409)
+    db.refresh(participant, with_for_update=True)
+    if participant.archived_at or participant.stopped:
+        lead.deny("invalid_candidate", 409)
+    if current:
+        current.role = current.prior_role or "developer"
+        current.prior_role = None
+        db.flush()
+    new.prior_role = new.role
+    new.role = "system_secretary"
+    new.seat_version = body.version + 1
+    _audit(db, request, action="secretary.transfer", result="allow", actor=principal.participant_id,
+           target_type="colleague", target_id=str(new.id),
+           details={"previous": str(body.previous) if current else None, "candidate": str(new.id),
+                    "version": new.seat_version, "scope": "instance"})
+    _commit(db)
+    return {"colleague": colleague_dict(new, gateway.active_revision(db, new.id))}
+
+
+@router.put("/colleagues/{colleague_id}/identity")
+def rename_colleague(colleague_id: uuid.UUID, body: IdentityChange, request: Request,
+                     principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
+    _require_admin(db, principal)
+    if principal.auth_kind != "session":
+        lead.deny()
+    db.execute(text("select pg_advisory_xact_lock(hashtext('mention-registry'))"))
+    row = db.get(Colleague, colleague_id, with_for_update=True)
+    if not row or row.handle != body.previous:
+        lead.deny("stale_identity", 409)
+    actor = colleague_runtime.ensure_colleague_participant(db, row)
+    def taken(h):
+        return (db.scalar(select(Participant.id).where(Participant.handle == h, Participant.id != actor.id))
+                or db.scalar(select(Colleague.id).where(Colleague.handle == h, Colleague.id != row.id))
+                or db.scalar(text("select 1 from reserved_mention where handle=:h and colleague_id<>:id"),
+                             {"h": h, "id": row.id}))
+    if taken(body.handle):
+        suggestion = next(h for i in range(2, 10002) if not taken(h := f"{body.handle[:25]}-{i}"))
+        raise DomainError(status_code=409, reason_code="handle_reserved", message=suggestion)
+    for old in {row.handle, actor.handle} - {body.handle}:
+        db.execute(text("insert into reserved_mention values (:h,:id) on conflict do nothing"),
+                   {"h": old, "id": row.id})
+    row.name = actor.display_name = body.name
+    row.handle = actor.handle = body.handle
+    _audit(db, request, action="colleague.rename", result="allow", actor=principal.participant_id,
+           target_type="colleague", target_id=str(row.id), details={"participant": str(actor.id)})
+    _commit(db)
+    return {"colleague": colleague_dict(row, gateway.active_revision(db, row.id))}
+
+
+@router.post("/colleagues/{colleague_id}/participant")
+def link_identity(colleague_id: uuid.UUID, request: Request,
+                  principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
+    _require_admin(db, principal)
+    if principal.auth_kind != "session":
+        lead.deny()
+    row = db.get(Colleague, colleague_id, with_for_update=True)
+    if not row or row.status != "active":
+        lead.deny("invalid_candidate",409)
+    actor = colleague_runtime.ensure_colleague_participant(db,row)
+    _audit(db, request, action="colleague.link", result="allow", actor=principal.participant_id,
+           target_type="colleague", target_id=str(row.id), details={"participant":str(actor.id)})
+    _commit(db)
+    return {"participant_id":str(actor.id)}

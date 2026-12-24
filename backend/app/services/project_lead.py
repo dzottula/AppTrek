@@ -1,7 +1,7 @@
-"""Owner delegation to an external AI. No internal model configuration or calls."""
+"""Versioned project leadership and shared low-risk commands."""
 import uuid
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 
 from app.core.errors import DomainError
 from app.models.ai_profile import AIProfile
@@ -13,12 +13,7 @@ from app.models.project import Project
 from app.models.task import Task
 from app.services import tasks
 from app.services.audit import record_audit
-from app.services.membership import is_instance_admin, upsert_membership
 from app.services.stops import check_stop
-
-PERSONA = ("Codex · внешний руководитель проекта. Планирует работу, назначает исполнителей "
-           "и отслеживает блокировки. Для приёмки требуется независимое решение.")
-
 
 def deny(code="lead_not_authorized", status=403):
     raise DomainError(status_code=status, reason_code=code, message=code)
@@ -50,58 +45,69 @@ def check_owner(db, project_id, owner_id):
         deny()
 
 
-def check_identity(db, actor):
-    profile = db.get(AIProfile, actor.id)
-    if (actor.kind != "ai" or actor.handle != "codex" or not profile
-            or profile.model_config != {"runtime": "external_codex"}
-            or db.scalar(select(Colleague.id).where(Colleague.participant_id == actor.id))):
-        deny("codex_identity_conflict", 409)
+def lock_project(db, project_id):
+    project = db.get(Project, project_id, populate_existing=True, with_for_update=True)
+    if not project or project.status != "active":
+        deny("inactive_project", 409)
+    return project
+
+
+def eligible(db, project_id, participant_id, expected=None):
+    person = check_actor(db, project_id, participant_id)
+    member = membership(db, project_id, participant_id)
+    if not member or member.archived_at or member.role not in ("member", "admin", "owner"):
+        deny("lead_membership_conflict", 409)
+    kind = person.kind
+    if kind == "ai":
+        colleague = db.scalar(select(Colleague).where(Colleague.participant_id == person.id)
+                              .with_for_update(read=True).execution_options(populate_existing=True))
+        if not colleague or colleague.status != "active":
+            deny("invalid_candidate", 409)
+        kind = colleague.kind
+    if kind not in ("human", "external", "internal") or (expected and kind != expected):
+        deny("invalid_candidate", 409)
+    return person
+
+
+def require_assignment(db, project_id, actor_id, version, kind):
+    current = lock_project(db, project_id)
+    if not version or current.lead_version != version or current.lead_id != actor_id:
+        deny("stale_assignment", 409)
+    return eligible(db, project_id, actor_id, kind)
+
+
+def protect(db, who, project_id=None):
+    if not who:
+        return
+    query = select(Project.id).where(Project.lead_id == who, Project.status == "active")
+    if project_id:
+        query = query.where(Project.id == project_id)
+    if db.scalar(query.with_for_update()):
+        deny("transfer_lead_first", 409)
 
 
 def provision(db, project, issuer, now, request_id, ip):
+    lock_project(db, project.id)
     check_owner(db, project.id, issuer.id)
-    db.execute(text("SELECT pg_advisory_xact_lock(hashtext('external_lead:codex'))"))
-    actor = db.scalar(select(Participant).where(Participant.handle == "codex"))
-    created = actor is None
-    if created:
-        if not is_instance_admin(db, issuer.id):
-            deny("instance_admin_required")
-        if db.scalar(select(Colleague.id).where(Colleague.handle == "codex")):
-            deny("codex_identity_conflict", 409)
-        actor = Participant(id=uuid.uuid4(), kind="ai", handle="codex", display_name="Codex")
-        db.add(actor)
-        db.flush()
-        db.add(AIProfile(participant_id=actor.id, persona=PERSONA,
-                         model_config={"runtime": "external_codex"}))
-        db.flush()
-    else:
-        check_identity(db, check_actor(db, project.id, actor.id))
-    link = membership(db, project.id, actor.id)
-    if not link:
-        upsert_membership(db, participant_id=actor.id, scope_kind="project",
-                          scope_id=project.id, role="member", now=now)
-    elif link.archived_at is not None or link.role != "member":
-        deny("lead_membership_conflict", 409)
+    if not project.lead_id:
+        deny("lead_required", 409)
+    actor = eligible(db, project.id, project.lead_id, "external")
     record_audit(db, action="lead.delegate", result="allow", actor_participant_id=issuer.id,
                  project_id=project.id, target_type="participant", target_id=str(actor.id),
-                 request_id=request_id, ip=ip, details={"new_identity": created, "new_member": not link})
+                 request_id=request_id, ip=ip, details={"version": project.lead_version})
     return actor.id
 
 
 def authorize(db, principal, now):
     if principal.scopes != {"lead:manage"}:
         deny()
+    lock_project(db, principal.project_id)
     token = db.get(ApiToken, principal.token.id, populate_existing=True, with_for_update={"read": True})
     if (not token or token.revoked_at or not token.expires_at or token.expires_at <= now
             or token.scopes != ["lead:manage"] or not token.lead_participant_id or token.assignment_id):
         deny()
     check_owner(db, token.project_id, token.participant_id)
-    actor = check_actor(db, token.project_id, token.lead_participant_id)
-    check_identity(db, actor)
-    member = membership(db, token.project_id, actor.id)
-    if not member or member.archived_at or member.role != "member":
-        deny()
-    return actor
+    return require_assignment(db, token.project_id, token.lead_participant_id, token.lead_version, "external")
 
 
 def card(task):
@@ -119,7 +125,7 @@ def context(db, actor, project_id, task_id):
                              Membership.archived_at.is_(None), Participant.archived_at.is_(None))
                       .order_by(Participant.handle)).mappings()
     result = {"project_id": project_id, "actor_id": actor.id, "handle": actor.handle,
-              "persona": db.get(AIProfile, actor.id).persona, "team": [dict(m) for m in team]}
+              "persona": (db.get(AIProfile, actor.id).persona if db.get(AIProfile, actor.id) else ""), "team": [dict(m) for m in team]}
     if task_id:
         task = scoped_task(db, project_id, task_id, lock=False)
         task, _ = tasks.get_task_for_actor(db, actor=actor, task_id=task.id)
@@ -160,6 +166,13 @@ def command(db, token, actor, body, now, request_id, ip):
                                  assignee_participant_id=body.assignee_id, reason=None)
     record_audit(db, action="lead." + body.action, result="allow", actor_participant_id=actor.id,
                  project_id=token.project_id, target_type="task", target_id=str(task.id),
-                 request_id=request_id, ip=ip, details={"token_id": str(token.id),
+                 request_id=request_id, ip=ip, details={"token_id": str(token.id) if token.id else None,
+                                                       "version": token.lead_version,
                                                        "issuer_id": str(token.participant_id)})
     return {"task": card(task), "actor_id": str(actor.id), "project_id": str(token.project_id)}
+
+
+def direct(db, actor, body, version, now, request_id, ip):
+    from types import SimpleNamespace
+    scope = SimpleNamespace(project_id=body.project_id, lead_version=version, id=None, participant_id=actor.id)
+    return command(db, scope, actor, body, now, request_id, ip)

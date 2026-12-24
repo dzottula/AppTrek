@@ -387,12 +387,13 @@ def test_project_lead_is_permanent_scoped_and_revocable(client):
     url = "/api/v1/harness/lead"
     reader = _issue_token(client, csrf, project_id=project, scopes=["coordination:read"])
     assert client.get(url, headers=_auth(reader["raw_token"])).status_code == 403
+    _appoint_external(client, csrf, project)
     grant = _issue_token(client, csrf, project_id=project, scopes=["lead:manage"])
     auth = _auth(grant["raw_token"])
     info = client.get(url, headers=auth).json()
     actor = info["actor_id"]
     assert actor == grant["token"]["lead_participant_id"] and actor != owner
-    assert info["handle"] == "codex" and len(info["team"]) == 3
+    assert info["handle"] == "ai_coord" and len(info["team"]) == 3
     assert client.get(url + "?task_id=" + foreign, headers=auth).status_code == 404
     assert client.get("/api/v1/harness/assignments", headers=auth).status_code == 403
 
@@ -426,6 +427,11 @@ def test_project_lead_is_permanent_scoped_and_revocable(client):
     again = _issue_token(client, csrf, project_id=project, scopes=["lead:manage"])
     assert again["token"]["lead_participant_id"] == actor
     assert _audit_actions(client.app, action="lead.create") == 1
+    assert client.put(f"/api/v1/projects/{project}/lead", headers={"X-CSRF-Token":csrf},
+                      json={"previous":actor, "candidate":owner, "version":2}).status_code == 200
+    assert client.get(url, headers=_auth(again["raw_token"])).status_code == 403
+    assert client.post(f"/api/v1/projects/{project}/lead/commands?version=3", headers={"X-CSRF-Token":csrf},
+                       json={"project_id":project, **new}).status_code == 200
 
 
 def test_lead_cannot_take_existing_handle_or_be_issued_by_admin(client):
@@ -449,6 +455,7 @@ def test_lead_cannot_take_existing_handle_or_be_issued_by_admin(client):
 def test_stopped_lead_cannot_replay_or_write(client):
     csrf, _ = _bootstrap(client)
     project = _create_project(client, csrf)["id"]
+    _appoint_external(client, csrf, project)
     grant = _issue_token(client, csrf, project_id=project, scopes=["lead:manage"])
     auth = _auth(grant["raw_token"])
     request = dict(headers={**auth, **_idem()},
@@ -1134,3 +1141,41 @@ def test_preflight_validates_manifest_and_releases_only_lease(client, app, claim
         assert conn.scalar(text("select count(*) from submission")) == 0
         assert conn.scalar(text("select count(*) from evidence")) == 0
     assert _claim(client, raw, assignment, 3).status_code == 200
+
+def _appoint_external(client, csrf, project):
+    headers = {"X-CSRF-Token": csrf}
+    result = client.post("/api/v1/colleagues", headers=headers, json={
+        "name": "Coordinator", "handle": "coord", "kind": "external", "role": "developer"})
+    assert result.status_code == 201, result.text
+    who = result.json()["colleague"]["participant_id"]
+    path = "/api/v1/projects/" + project
+    assert client.post(path+"/members", headers=headers, json={"participant_id":who,"role":"member"}).status_code == 201
+    current = client.get(path).json()["project"]
+    change = {"candidate":who, "previous":current["lead_id"], "version":current["lead_version"]}
+    result = client.put(path+"/lead", headers=headers, json=change)
+    assert result.status_code == 200, result.text
+    assert client.put(path+"/lead", headers=headers, json=change).status_code == 409
+    return who
+
+
+
+def test_lead_race_and_removal(client):
+    from concurrent.futures import ThreadPoolExecutor
+    csrf, owner = _bootstrap(client)
+    project = _create_project(client, csrf)["id"]
+    path = "/api/v1/projects/"+project
+    candidates = [_create_participant(client, csrf, handle=f"peer{i}", email=f"peer{i}@example.com") for i in range(2)]
+    for pid in candidates:
+        _add_member(client, csrf, project_id=project, participant_id=pid)
+    barrier = threading.Barrier(2)
+    headers = {"X-CSRF-Token":csrf}
+    def send(pid):
+        barrier.wait(timeout=10)
+        return client.put(path+"/lead", headers=headers,
+                          json={"previous":owner,"candidate":pid,"version":1}).status_code
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(send,candidates)) == [200,409]
+    now = client.get(path).json()["project"]
+    assert now["lead_version"] == 2 and now["lead_id"] in candidates
+    assert client.delete(path+"/members/"+now["lead_id"],headers=headers).status_code == 409
+    assert client.get(path).json()["project"]["lead_id"] == now["lead_id"]

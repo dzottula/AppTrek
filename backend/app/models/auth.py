@@ -64,6 +64,7 @@ class ApiToken(Base):
     """
 
     __tablename__ = "api_token"
+    lead_version: Mapped[int | None] = mapped_column(Integer)
     lead_participant_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("participant.id"), nullable=True
     )

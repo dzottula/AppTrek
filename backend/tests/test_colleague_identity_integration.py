@@ -306,7 +306,7 @@ def test_second_system_secretary_is_rejected(client, csrf_and_owner, engine):
     assert [c["id"] for c in colleagues] == [dasha["id"]]
 
 
-def test_disabled_system_secretary_still_blocks_second(
+def test_system_secretary_requires_successor_and_blocks_second(
     client, csrf_and_owner
 ):
     """A disabled Dasha keeps the seat: the role stays unique.
@@ -323,7 +323,8 @@ def test_disabled_system_secretary_still_blocks_second(
         f"/api/v1/colleagues/{dasha['id']}/disable",
         headers={"X-CSRF-Token": csrf},
     )
-    assert disabled.status_code == 200, disabled.text
+    assert disabled.status_code == 409, disabled.text
+    assert disabled.json()["reason_code"] == "transfer_secretary_first"
 
     response = _create_colleague(
         client,
@@ -687,3 +688,24 @@ def test_second_secretary_denial_is_audited(client, csrf_and_owner, engine):
     assert deny_events[0]["details"]["reason_code"] == "system_secretary_exists"
     assert deny_events[0]["target_type"] == "colleague"
     assert "Another secretary." not in json.dumps(deny_events)
+
+
+def test_transfer_and_rename(client, csrf_and_owner):
+    csrf, _ = csrf_and_owner
+    headers = {"X-CSRF-Token":csrf}
+    config = _create_config(client, csrf, _create_provider(client, csrf)["id"], MODEL_A)
+    old = _create_dasha(client, csrf, config["id"])
+    other = _create_colleague(client, csrf, config["id"], name="Peer", handle="peer",
+                              role="reviewer", persona_text="custom").json()["colleague"]
+    path = "/api/v1/roles/secretary"
+    body = {"previous":old["id"], "version":old["seat_version"], "candidate":other["id"]}
+    result = client.put(path, headers=headers, json=body)
+    assert result.status_code == 200, result.text
+    assert result.json()["colleague"]["role"] == "system_secretary"
+    assert client.put(path, headers=headers, json=body).status_code == 409
+    identity = "/api/v1/colleagues/"+old["id"]+"/identity"
+    updated = client.put(identity, headers=headers, json={"previous":"dasha","handle":"masha","name":"Masha"})
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["colleague"]["id"] == old["id"]
+    assert client.put(identity.replace(old["id"],other["id"]),headers=headers,
+                      json={"previous":"peer","handle":"dasha","name":"Dasha"}).status_code == 409

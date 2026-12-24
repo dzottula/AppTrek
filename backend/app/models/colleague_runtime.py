@@ -35,6 +35,8 @@ PROPOSAL_STATES = ("open", "accepted", "rejected")
 
 class ColleagueRun(Base):
     __tablename__ = "colleague_run"
+    secretary_version: Mapped[int | None] = mapped_column(Integer)
+    lead_version: Mapped[int | None] = mapped_column(Integer)
     __table_args__ = (
         UniqueConstraint(
             "colleague_id",

@@ -19,6 +19,7 @@ from app.api.deps import (
     require_csrf,
 )
 from app.api.v1.schemas import (
+    RoleChange, LeadCommand,
     MembershipUpsertRequest,
     ProjectFunctionsRequest,
     ProjectArchiveRequest,
@@ -31,6 +32,8 @@ from app.models.membership import Membership
 from app.models.participant import Participant
 from app.models.project import Project
 from app.services.audit import record_audit
+from app.services import project_lead as lead
+from app.models.auth import ApiToken
 from app.services.stops import check_stop
 from app.services.auth import utcnow
 from app.services.membership import (
@@ -350,8 +353,16 @@ def create_project(
         description=body.description,
         now=utcnow(),
     )
+    if body.lead_id and body.lead_id != principal.participant_id:
+        if principal.auth_kind != "session" or not is_instance_admin(db, principal.participant_id):
+            lead.deny()
+        lead.check_actor(db, project.id, body.lead_id)
+        upsert_membership(db, participant_id=body.lead_id, scope_kind="project",
+                          scope_id=project.id, role="member", now=utcnow())
+        project.lead_id = lead.eligible(db, project.id, body.lead_id).id
     record_audit(
         db,
+        details={"lead": str(project.lead_id), "version": project.lead_version},
         action="project.create",
         result="allow",
         actor_participant_id=principal.participant_id,
@@ -394,6 +405,22 @@ def get_project(
     )
     payload = project_dict(project)
     payload["role"] = membership.role
+    if principal.auth_kind == "session":
+        from app.models.gateway import Colleague
+        rows = db.execute(select(Participant, Colleague).join(
+            Membership, Membership.participant_id == Participant.id
+        ).outerjoin(Colleague, Colleague.participant_id == Participant.id).where(
+            Membership.scope_kind == "project", Membership.scope_id == project_id,
+            Membership.archived_at.is_(None), Membership.role.in_(("owner","admin","member")),
+            Participant.archived_at.is_(None), Participant.kind.in_(("human","ai")),
+        ).order_by(Participant.display_name))
+        payload["lead_candidates"] = [
+            {"id": str(person.id), "name": colleague.name if colleague else person.display_name,
+             "kind": colleague.kind if colleague else person.kind,
+             "handle": colleague.handle if colleague else person.handle,
+             "eligible": not person.stopped and (not colleague or colleague.status == "active")}
+            for person,colleague in rows if person.kind == "human" or colleague is not None
+        ]
     return {"project": payload}
 
 
@@ -426,3 +453,45 @@ def archive_project(
     )
     db.commit()
     return {"project": project_dict(project)}
+
+
+@router.put("/projects/{project_id}/lead")
+def transfer_lead(project_id: uuid.UUID, body: RoleChange, request: Request,
+                  principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
+    from sqlalchemy import update
+    _require_project_admin(db, principal, project_id)
+    if principal.auth_kind != "session":
+        lead.deny()
+    project = lead.lock_project(db, project_id)
+    lead.check_owner(db, project_id, principal.participant_id)
+    if project.lead_id != body.previous or project.lead_version != body.version:
+        record_audit(db, action="lead.transfer", result="deny", actor_participant_id=principal.participant_id,
+                     project_id=project_id, reason="stale_assignment", request_id=request_id_var.get(),
+                     details={"version":body.version,"previous":str(body.previous),"candidate":str(body.candidate)})
+        db.commit()
+        lead.deny("stale_assignment", 409)
+    if body.candidate == body.previous:
+        lead.deny("invalid_candidate", 409)
+    project.lead_id = lead.eligible(db, project_id, body.candidate).id
+    project.lead_version += 1
+    db.execute(update(ApiToken).where(ApiToken.project_id == project_id,
+               ApiToken.lead_participant_id.is_not(None), ApiToken.revoked_at.is_(None)).values(revoked_at=utcnow()))
+    record_audit(db, action="lead.transfer", result="allow", actor_participant_id=principal.participant_id,
+                 project_id=project_id, target_type="participant", target_id=str(project.lead_id),
+                 details={"previous": str(body.previous) if body.previous else None,
+                          "candidate": str(project.lead_id), "version": project.lead_version},
+                 request_id=request_id_var.get(), ip=client_ip(request))
+    db.commit()
+    return {"project": project_dict(project)}
+
+
+@router.post("/projects/{project_id}/lead/commands")
+def human_lead_command(project_id: uuid.UUID, version: int, body: LeadCommand, request: Request,
+                       principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
+    _require_project_member(db, principal, project_id)
+    if principal.auth_kind != "session" or project_id != body.project_id:
+        lead.deny()
+    actor = lead.require_assignment(db, project_id, principal.participant_id, version, "human")
+    result = lead.direct(db, actor, body, version, utcnow(), request_id_var.get(), client_ip(request))
+    db.commit()
+    return result

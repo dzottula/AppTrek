@@ -1812,3 +1812,110 @@ def test_large_document_at_transport(client, csrf_and_owner, session_factory, se
     assert manifest["breakdown"]["schemas"] > 0 and manifest["breakdown"]["reserve"] == 512
     assert manifest["truncated"] == (window == 24000)
     assert (content in json.dumps(gateway.calls[0]["messages"])) == (window > 24000)
+
+
+def test_internal_lead_command(client, csrf_and_owner, session_factory, settings, gateway):
+    from app.services.membership import upsert_membership
+    csrf, _ = csrf_and_owner
+    headers = {"X-CSRF-Token": csrf}
+    _, _, colleague = _agent(client, csrf)
+    project = _create_project(client, csrf)
+    with session_factory.begin() as db:
+        from app.models.gateway import Colleague
+        member = colleague_runtime.ensure_colleague_participant(db, db.get(Colleague, uuid.UUID(colleague["id"])))
+        who = str(member.id)
+        upsert_membership(db, participant_id=member.id, scope_kind="project",
+                          scope_id=uuid.UUID(project["id"]), role="member", now=utcnow())
+    thread = _create_discussion(client, csrf, project["id"])
+    path = "/api/v1/projects/"+project["id"]+"/lead"
+    body = {"candidate":who, "previous":project["lead_id"], "version":1}
+    assert client.put(path, headers=headers, json=body).status_code == 200
+    command = "@alice /lead "+json.dumps({"action":"create","title":"A","project_id":project["id"]})
+    _post_message(client, csrf, thread["id"], command)
+    _run_worker(session_factory, settings, gateway)
+    run = _only_run(client, thread["id"])
+    assert run["status"] == "completed", run
+    assert not gateway.calls
+    other = _create_discussion(client, csrf, project["id"])
+    _post_message(client, csrf, other["id"], command)
+    assert client.put(path, headers=headers, json={"candidate":project["lead_id"],"previous":who,"version":2}).status_code == 200
+    assert client.put(path, headers=headers, json={**body, "version":3}).status_code == 200
+    _run_worker(session_factory, settings, gateway)
+    assert _only_run(client, other["id"])["status"] == "blocked"
+
+
+@pytest.mark.parametrize("mode", ["apply", "transfer", "stale"])
+def test_secretary_document(client, csrf_and_owner, session_factory, settings, gateway, mode):
+    from app.services.membership import upsert_membership
+    csrf, _ = csrf_and_owner
+    headers = {"X-CSRF-Token": csrf}
+    _, model, colleague = _agent(client, csrf)
+    project = _create_project(client, csrf)
+    path = "/api/v1/roles/secretary"
+    response = client.put(path, headers=headers, json={"previous":None, "candidate":colleague["id"], "version":0})
+    assert response.status_code == 200, response.text
+    who = response.json()["colleague"]["participant_id"]
+    pid = project["id"]
+    with session_factory.begin() as db:
+        upsert_membership(db, participant_id=uuid.UUID(who), scope_kind="project",
+                          scope_id=uuid.UUID(pid), role="member", now=utcnow())
+    thread = _create_discussion(client, csrf, pid)
+    change = {"key":"note.md", "title":"Note", "content":"Synthetic"}
+    gateway.queue = [{"tool_calls":[_tool("propose_document",change)]},{"content":"Proposed"}]
+    _post_message(client, csrf, thread["id"], "@alice note")
+    _run_worker(session_factory, settings, gateway)
+    run = _only_run(client,thread["id"])
+    assert run["status"] == "completed", run
+    docs = f"/api/v1/projects/{pid}/documents"
+    assert client.get(docs).json()["documents"] == []
+    proposal = client.get("/api/v1/discussions/"+thread["id"]+"/proposals").json()["proposals"][0]
+    assert proposal["created_by"] == who
+    url = "/api/v1/proposals/"+proposal["id"]+"/decisions"
+    body = {"decision":"accept","rationale":"Reviewed"}
+    assert client.post(url, headers=headers,json=body).status_code == 409
+    if mode == "transfer":
+        other = _create_colleague(client,csrf,model["id"],handle="bob")
+        assert client.put(path,headers=headers,json={"previous":colleague["id"],"candidate":other["id"],"version":1}).status_code == 200
+    if mode == "stale":
+        assert client.post(docs,headers=headers,json={**change,"content":"Different"}).status_code == 201
+    body["document_digest"] = proposal["document_change"]["digest"]
+    result = client.post(url,headers=headers,json=body)
+    assert result.status_code == (201 if mode=="apply" else 409), result.text
+    assert len(client.get(docs).json()["documents"]) == (0 if mode=="transfer" else 1)
+    assert client.post(url,headers=headers,json=body).status_code == 409
+
+
+def test_independent_seats_and_lead_generation(client, csrf_and_owner):
+    csrf, _ = csrf_and_owner
+    headers = {"X-CSRF-Token": csrf}
+    _, model, first = _agent(client, csrf)
+    second = _create_colleague(client, csrf, model["id"], handle="bob")
+    ext = client.post("/api/v1/colleagues", headers=headers, json={
+        "name":"Partner", "handle":"partner", "kind":"external", "role":"reviewer"}).json()["colleague"]
+    seat = "/api/v1/roles/secretary"
+    initial = {"previous":None, "candidate":first["id"], "version":0}
+    assert client.put(seat, headers=headers, json={**initial,"candidate":ext["id"]}).status_code == 409
+    active = client.put(seat, headers=headers, json=initial).json()["colleague"]
+    project = _create_project(client, csrf)
+    base = "/api/v1/projects/"+project["id"]
+    for actor in (active,ext):
+        assert client.post(base+"/members", headers=headers,
+                           json={"participant_id":actor["participant_id"],"role":"member"}).status_code == 201
+    data = client.get(base).json()["project"]
+    assert {c["kind"] for c in data["lead_candidates"]} == {"human","internal","external"}
+    for index, person in enumerate((active["participant_id"],ext["participant_id"],project["lead_id"]),1):
+        changed = client.put(base+"/lead",headers=headers,
+                             json={"previous":data["lead_id"],"candidate":person,"version":index})
+        assert changed.status_code == 200, changed.text
+        data = changed.json()["project"]
+        assert data["lead_id"] == person and data["owner_participant_id"] == project["owner_participant_id"]
+        if index == 1:
+            assert client.put(seat,headers=headers,json={"previous":first["id"],"candidate":second["id"],
+                                                         "version":1}).status_code == 200
+            assert client.get(base).json()["project"]["lead_id"] == active["participant_id"]
+        if index == 2:
+            token = client.post(base+"/tokens",headers={**headers,"Idempotency-Key":uuid.uuid4().hex},
+                                json={"name":"test","scopes":["lead:manage"]}).json()["raw_token"]
+            auth = {"Authorization":"Bearer "+token}
+            assert client.get("/api/v1/harness/lead",headers=auth).status_code == 200
+    assert client.get("/api/v1/harness/lead",headers=auth).status_code == 403
