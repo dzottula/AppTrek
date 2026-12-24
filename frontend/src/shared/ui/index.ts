@@ -1,4 +1,5 @@
 export { Button, type ButtonProps, type ButtonVariant } from './Button';
+export { BrandLogo, type BrandLogoVariant } from './BrandLogo';
 export { IconButton, type IconButtonProps } from './IconButton';
 export { Avatar, type AvatarProps } from './Avatar';
 export { Panel, Metric, type PanelProps, type MetricProps } from './Panel';

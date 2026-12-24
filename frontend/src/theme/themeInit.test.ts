@@ -39,6 +39,7 @@ describe('theme-init.js', () => {
   beforeEach(() => {
     localStorage.clear();
     document.documentElement.removeAttribute('data-theme');
+    document.getElementById('app-favicon')?.remove();
   });
 
   it('applies the stored light theme', () => {
@@ -69,5 +70,62 @@ describe('theme-init.js', () => {
     runThemeInit();
 
     expect(document.documentElement.dataset.theme).toBe('dark');
+  });
+
+  // UX-BRAND-01: favicon следует за темой.
+
+  function appendFaviconLink(): HTMLLinkElement {
+    const link = document.createElement('link');
+    link.id = 'app-favicon';
+    link.rel = 'icon';
+    link.type = 'image/svg+xml';
+    link.href = '/brand/favicon-dark.svg';
+    document.head.appendChild(link);
+    return link;
+  }
+
+  // Записи MutationObserver доставляются асинхронно: ждём макротаск.
+  const flushAsync = (): Promise<void> =>
+    new Promise((resolve) => setTimeout(resolve, 0));
+
+  it('updates the favicon href to the light file for the light theme', () => {
+    const link = appendFaviconLink();
+    localStorage.setItem('apptrek.theme', 'light');
+
+    runThemeInit();
+
+    expect(link.getAttribute('href')).toBe('/brand/favicon-light.svg');
+  });
+
+  it('keeps the dark favicon for the dark theme', () => {
+    const link = appendFaviconLink();
+    localStorage.setItem('apptrek.theme', 'dark');
+
+    runThemeInit();
+
+    expect(link.getAttribute('href')).toBe('/brand/favicon-dark.svg');
+  });
+
+  it('follows a later theme switch through data-theme (ThemeProvider)', async () => {
+    const link = appendFaviconLink();
+
+    runThemeInit();
+
+    expect(link.getAttribute('href')).toBe('/brand/favicon-dark.svg');
+
+    document.documentElement.setAttribute('data-theme', 'light');
+    await flushAsync();
+    expect(link.getAttribute('href')).toBe('/brand/favicon-light.svg');
+
+    document.documentElement.setAttribute('data-theme', 'dark');
+    await flushAsync();
+    expect(link.getAttribute('href')).toBe('/brand/favicon-dark.svg');
+  });
+
+  it('does not fail when the favicon link is missing', () => {
+    expect(() => runThemeInit()).not.toThrow();
+
+    document.documentElement.setAttribute('data-theme', 'light');
+    expect(document.getElementById('app-favicon')).toBeNull();
   });
 });
