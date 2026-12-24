@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { AssignmentTable, priorities, suggest } from './Staffing';
 import type { Priority, ProjectMember, Staffing, StaffingFields } from '../api/types';
 import { describeApiError } from '../api/errors';
+import { useUnavailableColleagues } from '../app/colleagueStatus';
 import {
   type AutonomyLevel,
   type FormalityLevel,
@@ -73,12 +74,14 @@ export function TaskCreateDialog({
   onCreated,
 }: TaskCreateDialogProps) {
   const { t } = useI18n();
+  // Отключённые и архивные коллеги не предлагаются и не выбираются в состав.
+  const unavailable = useUnavailableColleagues();
 
   const [complexity, setComplexity] = useState(1);
   const [priority, setPriority] = useState<Priority>('normal');
   const [criteria, setCriteria] = useState('');
   const [draft, setDraft] = useState<Staffing>();
-  const team = draft ?? suggest(members, complexity);
+  const team = draft ?? suggest(members, complexity, {}, unavailable);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [risk, setRisk] = useState<RiskLevel>('low');
@@ -176,7 +179,7 @@ export function TaskCreateDialog({
             <select value={complexity} onChange={event => {
               const level = Number(event.target.value);
               setComplexity(level);
-              if (draft) setDraft(suggest(members, level, draft));
+              if (draft) setDraft(suggest(members, level, draft, unavailable));
             }}>
               <option value="1">{t('staff.simple')}</option><option value="2">{t('staff.medium')}</option><option value="3">{t('staff.complex')}</option>
             </select>
@@ -187,7 +190,7 @@ export function TaskCreateDialog({
             </select>
           </label>
         </div>
-        <AssignmentTable members={members} nameFor={nameFor} team={team} change={setDraft}/>
+        <AssignmentTable members={members} nameFor={nameFor} unavailable={unavailable} team={team} change={setDraft}/>
         <p className="hint">
           {target === 'planned'
             ? t('board.createPlannedNote')

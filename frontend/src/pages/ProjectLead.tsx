@@ -1,13 +1,17 @@
 import {useState} from 'react';
 import {assignLead, leadCommand} from '../api/client';
-import type {Project, Task, Participant, ProjectMember} from '../api/types';
+import type {Colleague, Project, Task, Participant, ProjectMember} from '../api/types';
+import {describeApiError} from '../api/errors';
 import {useApiClient, useAuth} from '../auth/AuthProvider';
 import {useI18n} from '../i18n';
 
+export interface ProjectLeadRow {member:ProjectMember; participant:Participant|null; colleague?:Colleague|null}
+
 export function ProjectLead({project, rows, refresh}:{
-  project:Project; rows:{member:ProjectMember;participant:Participant|null}[]; refresh:()=>Promise<void>
+  project:Project; rows:ProjectLeadRow[]; refresh:()=>Promise<void>
 }) {
-  const ru=useI18n().lang==='ru';
+  const {lang,t}=useI18n();
+  const ru=lang==='ru';
   const client=useApiClient();
   const me=useAuth().session?.participant.id;
   const [next,setNext]=useState('');
@@ -19,18 +23,27 @@ export function ProjectLead({project, rows, refresh}:{
   const [task,setTask]=useState('');
   const [who,setWho]=useState('');
   const selected=tasks.find(t=>t.id===task);
-  const label=(id:string)=>project.lead_candidates?.find(c=>c.id===id)?.name ?? rows.find(r=>r.member.participant_id===id)?.participant?.display_name ?? id.slice(0,8);
+  const label=(id:string)=>project.lead_candidates?.find(c=>c.id===id)?.name ?? rows.find(r=>r.member.participant_id===id)?.colleague?.name ??
+    rows.find(r=>r.member.participant_id===id)?.participant?.display_name ?? id.slice(0,8);
+  // Исполнителем — только активные участники: отключённый и архивный коллега
+  // не выбирается (сервер ответит 422 invalid_assignee).
   const options=rows.filter(r=>!r.member.archived && r.member.role!=='viewer' &&
-    !r.participant?.archived && r.participant?.kind!=='system' && r.member.participant_id!==project.lead_id)
+    !r.participant?.archived && r.participant?.kind!=='system' && !(r.colleague && r.colleague.status!=='active') &&
+    r.member.participant_id!==project.lead_id)
     .map(({member,participant})=><option key={member.participant_id} value={member.participant_id}>
-      {label(member.participant_id)} {participant?'@'+participant.handle:''}</option>);
+      {label(member.participant_id)}{participant?.kind==='human'?' @'+participant.handle:''}</option>);
+  // Кандидаты в руководители берутся из lead_candidates: сервер помечает
+  // отключённых и архивных коллег eligible=false.
   const candidates = project.lead_candidates?.filter(c=>c.eligible && c.id!==project.lead_id).map(c=>
     <option key={c.id} value={c.id}>{c.name} @{c.handle} · {c.kind==='human'?(ru?'Человек':'Human'):
       c.kind==='internal'?(ru?'Внутренний ИИ':'Internal AI'):(ru?'Внешний ИИ':'External AI')}</option>) ?? options;
   async function submit(job:()=>Promise<void>){
     setPending(true); setNote('');
     try {await job();}
-    catch {setNote(ru?'Проверьте назначение, права и актуальность задачи.':'Check the assignment, permissions and task version.');await refresh();}
+    catch (err) {
+      // Отказ сервера показывается текстом (например, 422 invalid_assignee).
+      setNote(describeApiError(err,t).message);await refresh();
+    }
     finally {setPending(false);}
   }
   return <section className="card stack">

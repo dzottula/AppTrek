@@ -1,12 +1,15 @@
 import {useState} from 'react';
 import {useApiClient} from '../auth/AuthProvider';
-import type {FunctionName, Participant, ProjectMember} from '../api/types';
+import type {FunctionName, ProjectMember} from '../api/types';
 import {describeApiError} from '../api/errors';
 import {useI18n} from '../i18n';
 import {functions, roles} from './Staffing';
 
 type Row = {role: FunctionName | ''; person: string};
 const access: Record<string,'team.roleAdmin'|'team.roleMember'|'team.roleViewer'> = {admin:'team.roleAdmin', member:'team.roleMember', viewer:'team.roleViewer'};
+
+/** Кандидат общей команды: подпись уже содержит имя, @handle и тип коллеги. */
+export interface MatrixCandidate {id: string; label: string; disabled?: boolean}
 
 function initial(members: ProjectMember[]): Row[] {
   return roles.flatMap(role => {
@@ -15,8 +18,10 @@ function initial(members: ProjectMember[]): Row[] {
   });
 }
 
-export function ProjectMatrix({members, projectId, name, editable, refresh, candidates}: {
-  candidates: Participant[];
+export function ProjectMatrix({members, projectId, name, editable, refresh, candidates, unavailable}: {
+  candidates: MatrixCandidate[];
+  // Причина, по которой участника нельзя назначать на функцию (отключён, в архиве).
+  unavailable?: (participantId: string) => string | null;
   members: ProjectMember[]; projectId: string; name:(id:string)=>string; editable:boolean; refresh:()=>Promise<void>;
 }) {
   const {t} = useI18n();
@@ -93,12 +98,16 @@ export function ProjectMatrix({members, projectId, name, editable, refresh, cand
               } else update(i,{person});
             }}>
             <option value="">—</option>
-            {members.map(m => <option key={m.participant_id} value={m.participant_id}
-              disabled={!!row.role && rows.some((r,j) => j !== i && r.role === row.role && r.person === m.participant_id)}>
-              {name(m.participant_id)}
-            </option>)}
+            {members.map(m => {
+              // Недоступный коллег остаётся в списке, но выбрать его нельзя.
+              const reason = unavailable?.(m.participant_id) ?? null;
+              return <option key={m.participant_id} value={m.participant_id}
+                disabled={!!reason || (!!row.role && rows.some((r,j) => j !== i && r.role === row.role && r.person === m.participant_id))}>
+                {name(m.participant_id)}{reason ? ' · ' + reason : ''}
+              </option>;
+            })}
             {editable && unchanged && !row.person && !!candidates.length && <optgroup label={t('staff.catalog')}>
-              {candidates.map(p => <option key={p.id} value={p.id}>{p.display_name} (@{p.handle})</option>)}
+              {candidates.map(p => <option key={p.id} value={p.id} disabled={p.disabled}>{p.label}</option>)}
             </optgroup>}
           </select></td>
           <td>{power(row.person,i)}</td>

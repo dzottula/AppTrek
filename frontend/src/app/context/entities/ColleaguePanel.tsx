@@ -3,6 +3,7 @@ import { describeApiError } from '../../../api/errors';
 import type {
   Colleague,
   ColleagueKind,
+  ColleaguePatchRequest,
   ColleagueRevision,
   ColleagueStats,
   ModelConfig,
@@ -10,10 +11,23 @@ import type {
 } from '../../../api/types';
 import { useApiClient, useAuth } from '../../../auth/AuthProvider';
 import { formatDateTime } from '../../../app/dates';
-import { isModelActive } from '../../settings/pmStatus';
+import { colleagueStatusLabel } from '../../../app/colleagueStatus';
+import {
+  HANDLE_PATTERN,
+  describeHandleError,
+  handleFieldNotes,
+  useHandleCheck,
+  type HandleServerError,
+} from '../../../app/colleagueHandle';
 import { nameFor, useParticipantNames } from '../../../app/participantNames';
 import { ErrorBanner } from '../../../components/ErrorBanner';
-import { SecretaryEditor } from '../../settings/SecretaryEditor';
+import { SecretaryEditor, mention } from '../../settings/SecretaryEditor';
+import { ModelConfigSelect } from '../../settings/ModelConfigSelect';
+import {
+  availableModelConfigs,
+  defaultModelId,
+  modelOptionsAvailability,
+} from '../../settings/modelAvailability';
 import { useLocation } from 'react-router-dom';
 import { useI18n } from '../../../i18n';
 import type { TranslationKey } from '../../../i18n/ru';
@@ -56,6 +70,41 @@ const COLLEAGUE_KIND: Record<ColleagueKind, TranslationKey> = {
   external: 'cp.kindExternal',
 };
 
+// Жизненный цикл коллеги: тексты подтверждения описывают реальные последствия.
+type LifecycleAction = 'disable' | 'enable' | 'archive' | 'restore';
+
+const LIFECYCLE: Record<
+  LifecycleAction,
+  { title: TranslationKey; text: TranslationKey; confirm: TranslationKey; danger: boolean }
+> = {
+  disable: {
+    title: 'cp.lifecycle.disableTitle',
+    text: 'cp.lifecycle.disableText',
+    confirm: 'cp.lifecycle.disable',
+    danger: true,
+  },
+  enable: {
+    title: 'cp.lifecycle.enableTitle',
+    text: 'cp.lifecycle.enableText',
+    confirm: 'cp.lifecycle.enable',
+    danger: false,
+  },
+  archive: {
+    title: 'cp.lifecycle.archiveTitle',
+    text: 'cp.lifecycle.archiveText',
+    confirm: 'cp.lifecycle.archive',
+    danger: true,
+  },
+  restore: {
+    title: 'cp.lifecycle.restoreTitle',
+    text: 'cp.lifecycle.restoreText',
+    confirm: 'cp.lifecycle.restore',
+    danger: false,
+  },
+};
+
+type EditRole = 'developer' | 'reviewer';
+
 function temperatureOf(value: string | number | null | undefined): string {
   if (value === null || value === undefined) {
     return '—';
@@ -81,8 +130,12 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
+  // Модели и провайдеры загружаются независимо: отказ провайдеров блокирует
+  // модели с причиной, а не прячет их.
   const [configs, setConfigs] = useState<ModelConfig[] | null>(null);
+  const [configsError, setConfigsError] = useState<string | null>(null);
   const [providers, setProviders] = useState<ModelProvider[] | null>(null);
+  const [providersError, setProvidersError] = useState<string | null>(null);
   const [revisions, setRevisions] = useState<ColleagueRevision[] | null>(null);
   const [revisionsError, setRevisionsError] = useState<string | null>(null);
 
@@ -106,37 +159,63 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
   const [kindError, setKindError] = useState<string | null>(null);
   const [kindSaved, setKindSaved] = useState(false);
 
-  const [disableOpen, setDisableOpen] = useState(false);
-  const [disabling, setDisabling] = useState(false);
-  const [disableError, setDisableError] = useState<string | null>(null);
-  const [disableDenied, setDisableDenied] = useState(false);
+  const [lifecycleOpen, setLifecycleOpen] = useState<LifecycleAction | null>(null);
+  const [lifecycleBusy, setLifecycleBusy] = useState(false);
+  const [lifecycleError, setLifecycleError] = useState<string | null>(null);
+  // Сырой код причины (например, transfer_lead_first) остаётся при обработке.
+  const [lifecycleCode, setLifecycleCode] = useState<string | null>(null);
+  const [lifecycleDenied, setLifecycleDenied] = useState(false);
+
+  const [editName, setEditName] = useState('');
+  const [editHandle, setEditHandle] = useState('');
+  const [editRole, setEditRole] = useState<EditRole>('developer');
+  const [editExternalModel, setEditExternalModel] = useState('');
+  const [editExternalHarness, setEditExternalHarness] = useState('');
+  const [editSaving, setEditSaving] = useState(false);
+  const [editSaved, setEditSaved] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [editHandleError, setEditHandleError] = useState<HandleServerError | null>(null);
 
   const isAdmin = (session?.memberships ?? []).some(
     (membership) =>
       membership.scope_kind === 'instance' && membership.role === 'admin',
   );
 
+  const status: Colleague['status'] = colleague?.status ?? 'active';
+  const active = status === 'active';
+  const archived = status === 'archived';
+  // Штатное редактирование доступно активному и отключённому коллеге;
+  // архивный открыт только для просмотра.
+  const editable = isAdmin && colleague !== null && !archived;
+  const handleCheck = useHandleCheck(editable);
+  const resetHandleCheck = handleCheck.reset;
+
   const reload = useCallback(async () => {
     const loaded = await client.getColleague(colleagueId);
     setColleague(loaded);
   }, [client, colleagueId]);
 
-  // В ревизии можно выбрать только активные модели (включена модель и её
-  // провайдер): список ведёт себя так же, как при создании коллеги.
-  const activeConfigs = useMemo(() => {
-    if (!configs || !providers) {
-      return [];
-    }
-    const enabledProviders = new Set(
-      providers.filter((provider) => provider.is_enabled && (provider.kind !== 'chatgpt_plan' || (provider.shared_consent && provider.account_connected))).map((provider) => provider.id),
-    );
-    return configs.filter((config) =>
-      isModelActive(config, enabledProviders.has(config.provider_id)),
-    );
-  }, [configs, providers]);
+  const availability = useMemo(
+    () => modelOptionsAvailability(configs ?? [], providers),
+    [configs, providers],
+  );
+
+  const activeConfigs = useMemo(
+    () => availableModelConfigs(configs ?? [], availability),
+    [configs, availability],
+  );
+
+  // Подпись у списка моделей: сначала ошибки загрузки, затем «нет доступных».
+  const modelHint = providersError
+    ? `${t('models.providersLoadError')} ${providersError}`
+    : configsError
+      ? configsError
+      : activeConfigs.length
+        ? undefined
+        : t('cp.noActiveModels');
 
   useEffect(() => {
-    let active = true;
+    let live = true;
     setLoading(true);
     setLoadError(null);
     setColleague(null);
@@ -148,83 +227,114 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
     setRevisionSaved(false);
     setKindSaved(false);
     setKindError(null);
-    setDisableError(null);
-    setDisableDenied(false);
+    setLifecycleOpen(null);
+    setLifecycleError(null);
+    setLifecycleCode(null);
+    setLifecycleDenied(false);
+    setEditSaved(false);
+    setEditError(null);
+    setEditHandleError(null);
     void (async () => {
-      try {
-        const [loaded, configList, providerList, revisionList] = await Promise.all([
+      const [colleagueRes, configsRes, providersRes, revisionsRes] =
+        await Promise.allSettled([
           client.getColleague(colleagueId),
-          client.listModelConfigs().catch(() => null),
-          client.listModelProviders().catch(() => null),
-          client.listColleagueRevisions(colleagueId).catch((err: unknown) => {
-            if (active) {
-              setRevisionsError(describeApiError(err, t).message);
-            }
-            return null;
-          }),
+          client.listModelConfigs(),
+          client.listModelProviders(),
+          client.listColleagueRevisions(colleagueId),
         ]);
-        if (!active) {
-          return;
-        }
-        setColleague(loaded);
-        setConfigs(configList);
-        setProviders(providerList);
-        setRevisions(revisionList);
-        const enabledProviderIds = new Set(
-          (providerList ?? [])
-            .filter((provider) => provider.is_enabled && (provider.kind !== 'chatgpt_plan' || (provider.shared_consent && provider.account_connected)))
-            .map((provider) => provider.id),
-        );
-        const activeModels = (configList ?? []).filter((config) =>
-          isModelActive(config, enabledProviderIds.has(config.provider_id)),
-        );
-        const currentModelId = loaded.revision?.model_config_id ?? '';
-        if (loaded.revision) {
-          setRevisionPersona(loaded.revision.persona_text ?? '');
-          setRevisionTemperature(temperatureOf(loaded.revision.temperature));
-          setRevisionMaxTokens(String(loaded.revision.max_tokens ?? ''));
-        }
-        setRevisionModel(
-          currentModelId && activeModels.some((config) => config.id === currentModelId)
-            ? currentModelId
-            : (activeModels[0]?.id ?? ''),
-        );
-        setLoading(false);
-      } catch (err) {
-        if (!active) {
-          return;
-        }
-        setLoadError(describeApiError(err, t).message);
-        setLoading(false);
+      if (!live) {
+        return;
       }
+      if (colleagueRes.status === 'rejected') {
+        setLoadError(describeApiError(colleagueRes.reason, t).message);
+        setLoading(false);
+        return;
+      }
+      const loaded = colleagueRes.value;
+      const loadedConfigs =
+        configsRes.status === 'fulfilled' ? configsRes.value : null;
+      const loadedProviders =
+        providersRes.status === 'fulfilled' ? providersRes.value : null;
+      setColleague(loaded);
+      setConfigs(loadedConfigs);
+      setConfigsError(
+        configsRes.status === 'fulfilled'
+          ? null
+          : describeApiError(configsRes.reason, t).message,
+      );
+      setProviders(loadedProviders);
+      setProvidersError(
+        providersRes.status === 'fulfilled'
+          ? null
+          : describeApiError(providersRes.reason, t).message,
+      );
+      setRevisions(
+        revisionsRes.status === 'fulfilled' ? revisionsRes.value : null,
+      );
+      setRevisionsError(
+        revisionsRes.status === 'fulfilled'
+          ? null
+          : describeApiError(revisionsRes.reason, t).message,
+      );
+      const loadedAvailability = modelOptionsAvailability(
+        loadedConfigs ?? [],
+        loadedProviders,
+      );
+      const currentModelId = loaded.revision?.model_config_id ?? null;
+      if (loaded.revision) {
+        setRevisionPersona(loaded.revision.persona_text ?? '');
+        setRevisionTemperature(temperatureOf(loaded.revision.temperature));
+        setRevisionMaxTokens(String(loaded.revision.max_tokens ?? ''));
+      }
+      // По умолчанию подставляется только доступная модель.
+      setRevisionModel(
+        defaultModelId(loadedConfigs ?? [], loadedAvailability, currentModelId),
+      );
+      setLoading(false);
     })();
     return () => {
-      active = false;
+      live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, colleagueId]);
+
+  // Форма редактирования следует за карточкой: после сохранения или любого
+  // действия поля показывают серверное состояние коллеги.
+  useEffect(() => {
+    if (!colleague) {
+      return;
+    }
+    setEditName(colleague.name);
+    setEditHandle(colleague.handle);
+    setEditRole(colleague.role === 'reviewer' ? 'reviewer' : 'developer');
+    setEditExternalModel(colleague.external_model ?? '');
+    setEditExternalHarness(colleague.external_harness ?? '');
+    setEditError(null);
+    setEditHandleError(null);
+    resetHandleCheck();
+  }, [colleague, resetHandleCheck]);
 
   // Статистика загружается при открытии вкладки; null — «нет данных».
   useEffect(() => {
     if (tab !== 'cp.tabStats' || stats !== null) {
       return;
     }
-    let active = true;
+    let activeRequest = true;
     void (async () => {
       try {
         const loaded = await client.getColleagueStats(colleagueId);
-        if (active) {
+        if (activeRequest) {
           setStats(loaded);
           setStatsError(null);
         }
       } catch (err) {
-        if (active) {
+        if (activeRequest) {
           setStatsError(describeApiError(err, t).message);
         }
       }
     })();
     return () => {
-      active = false;
+      activeRequest = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, colleagueId, client, stats]);
@@ -262,23 +372,101 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
     }
   }
 
-  async function onDisable() {
-    setDisabling(true);
-    setDisableError(null);
-    setDisableDenied(false);
+  function openLifecycle(action: LifecycleAction) {
+    setLifecycleError(null);
+    setLifecycleCode(null);
+    setLifecycleDenied(false);
+    setLifecycleOpen(action);
+  }
+
+  async function onLifecycle() {
+    if (!lifecycleOpen) {
+      return;
+    }
+    const actions = {
+      disable: client.disableColleague,
+      enable: client.enableColleague,
+      archive: client.archiveColleague,
+      restore: client.restoreColleague,
+    };
+    setLifecycleBusy(true);
+    setLifecycleError(null);
+    setLifecycleCode(null);
+    setLifecycleDenied(false);
     try {
-      await client.disableColleague(colleagueId);
-      setDisableOpen(false);
+      await actions[lifecycleOpen](colleagueId);
+      setLifecycleOpen(null);
       await refreshAll();
     } catch (err) {
+      // Диалог закрывается, чтобы понятный текст ошибки был виден.
+      setLifecycleOpen(null);
       const described = describeApiError(err, t);
       if (described.code === 'http_403' || described.code === 'insufficient_role') {
-        setDisableDenied(true);
+        setLifecycleDenied(true);
       } else {
-        setDisableError(described.message);
+        setLifecycleError(described.message);
+        setLifecycleCode(described.code);
       }
     } finally {
-      setDisabling(false);
+      setLifecycleBusy(false);
+    }
+  }
+
+  const editDirty =
+    colleague !== null &&
+    (editName.trim() !== colleague.name ||
+      editHandle.trim() !== colleague.handle ||
+      (colleague.role !== 'system_secretary' && editRole !== colleague.role) ||
+      (colleague.kind === 'external' &&
+        ((editExternalModel.trim() || null) !== (colleague.external_model ?? null) ||
+          (editExternalHarness.trim() || null) !==
+            (colleague.external_harness ?? null))));
+
+  async function onEditSubmit(event: FormEvent) {
+    event.preventDefault();
+    if (!colleague || !editDirty) {
+      return;
+    }
+    // PATCH меняет только переданные поля: собираем одни изменения.
+    const body: ColleaguePatchRequest = {};
+    const name = editName.trim();
+    const handle = editHandle.trim();
+    if (name !== colleague.name) {
+      body.name = name;
+    }
+    if (handle !== colleague.handle) {
+      body.handle = handle;
+    }
+    if (colleague.role !== 'system_secretary' && editRole !== colleague.role) {
+      body.role = editRole;
+    }
+    if (colleague.kind === 'external') {
+      const externalModel = editExternalModel.trim();
+      const externalHarness = editExternalHarness.trim();
+      if ((externalModel || null) !== (colleague.external_model ?? null)) {
+        body.external_model = externalModel || null;
+      }
+      if ((externalHarness || null) !== (colleague.external_harness ?? null)) {
+        body.external_harness = externalHarness || null;
+      }
+    }
+    setEditSaving(true);
+    setEditError(null);
+    setEditHandleError(null);
+    setEditSaved(false);
+    try {
+      await client.updateColleague(colleagueId, body);
+      await refreshAll();
+      setEditSaved(true);
+    } catch (err) {
+      const fieldError = describeHandleError(err, handle, t);
+      if (fieldError) {
+        setEditHandleError(fieldError);
+      } else {
+        setEditError(describeApiError(err, t).message);
+      }
+    } finally {
+      setEditSaving(false);
     }
   }
 
@@ -353,6 +541,24 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
     }
   }
 
+  // Ранняя проверка относится к показанному handle и только если он изменён.
+  const handleChanged = colleague !== null && editHandle.trim() !== colleague.handle;
+  const currentCheck =
+    handleChanged && handleCheck.check?.handle === editHandle.trim()
+      ? handleCheck.check
+      : null;
+  const editHandleNotes = handleFieldNotes({
+    check: currentCheck,
+    serverError: editHandleError,
+    onApply: (suggestion) => {
+      setEditHandleError(null);
+      setEditSaved(false);
+      setEditHandle(suggestion);
+      handleCheck.run(suggestion);
+    },
+    t,
+  });
+
   if (loading) {
     return <LoadingState label={t('cp.loading')} />;
   }
@@ -365,8 +571,6 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
       </div>
     );
   }
-
-  const active = colleague.status === 'active';
 
   return (
     <div className="stack taskpanel">
@@ -384,7 +588,7 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
             <p className="muted">
               {t(COLLEAGUE_ROLE[colleague.role])} ·{' '}
               {t(COLLEAGUE_KIND[colleague.kind])} ·{' '}
-              {active ? t('cp.statusActive') : t('cp.statusDisabled')}
+              {colleagueStatusLabel(colleague.status, t)}
             </p>
           </div>
         </div>
@@ -404,9 +608,13 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
 
       {tab === 'cp.tabProfile' ? (
         <>
-          {active ? null : (
-            <div className="notice" role="status">
-              {t('cp.disabledNote')}
+          {archived ? (
+            <div className="notice" role="status" data-testid="cp-archived-note">
+              {t('cp.noteArchived')}
+            </div>
+          ) : active ? null : (
+            <div className="notice" role="status" data-testid="cp-disabled-note">
+              {t('cp.noteDisabled')}
             </div>
           )}
           <section className="card">
@@ -421,9 +629,15 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
               <dt>{t('cp.fieldKind')}</dt>
               <dd>{t(COLLEAGUE_KIND[colleague.kind])}</dd>
               <dt>{t('cp.fieldStatus')}</dt>
-              <dd>
-                {active ? t('cp.statusActive') : t('cp.statusDisabled')}
-              </dd>
+              <dd>{colleagueStatusLabel(colleague.status, t)}</dd>
+              {colleague.kind === 'external' ? (
+                <>
+                  <dt>{t('colleagues.externalModel')}</dt>
+                  <dd data-testid="cp-external-model">{colleague.external_model ?? '—'}</dd>
+                  <dt>{t('colleagues.externalHarness')}</dt>
+                  <dd data-testid="cp-external-harness">{colleague.external_harness ?? '—'}</dd>
+                </>
+              ) : null}
               <dt>{t('cp.fieldCreated')}</dt>
               <dd>{formatDateTime(colleague.created_at, lang)}</dd>
             </dl>
@@ -438,17 +652,183 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
             ) : (
               <p className="muted">{t('cp.personaEmpty')}</p>
             )}
-            {isAdmin && active && colleague.role!=='system_secretary' ? (
-              <div className="form-actions">
-                <Button variant="danger" onClick={() => setDisableOpen(true)}>
-                  {t('cp.disable')}
-                </Button>
-              </div>
-            ) : null}
-            {!isAdmin ? <p className="hint">{t('cp.disableDenied')}</p> : null}
-            <ErrorBanner message={disableError} />
-            {disableDenied ? <ErrorState description={t('cp.disableDenied')} /> : null}
+            {isAdmin ? (
+              <>
+                <div className="form-actions" data-testid="cp-lifecycle">
+                  {status === 'active' ? (
+                    <>
+                      <Button variant="danger" onClick={() => openLifecycle('disable')}>
+                        {t('cp.lifecycle.disable')}
+                      </Button>
+                      <Button variant="danger" onClick={() => openLifecycle('archive')}>
+                        {t('cp.lifecycle.archive')}
+                      </Button>
+                    </>
+                  ) : null}
+                  {status === 'disabled' ? (
+                    <>
+                      <Button variant="primary" onClick={() => openLifecycle('enable')}>
+                        {t('cp.lifecycle.enable')}
+                      </Button>
+                      <Button variant="danger" onClick={() => openLifecycle('archive')}>
+                        {t('cp.lifecycle.archive')}
+                      </Button>
+                    </>
+                  ) : null}
+                  {status === 'archived' ? (
+                    <Button variant="primary" onClick={() => openLifecycle('restore')}>
+                      {t('cp.lifecycle.restore')}
+                    </Button>
+                  ) : null}
+                </div>
+                {lifecycleError ? (
+                  <div className="error-banner" role="alert" data-testid="cp-lifecycle-error">
+                    {lifecycleError}
+                    {lifecycleCode ? <span className="muted"> · {lifecycleCode}</span> : null}
+                  </div>
+                ) : null}
+                {lifecycleDenied ? <ErrorState description={t('cp.manageDenied')} /> : null}
+              </>
+            ) : (
+              <p className="hint">{t('cp.manageDenied')}</p>
+            )}
           </section>
+          {editable ? (
+            <section className="card" data-testid="cp-edit">
+              <h3>{t('cp.editTitle')}</h3>
+              {editSaved ? (
+                <div className="notice" role="status">
+                  {t('cp.editSaved')}
+                </div>
+              ) : null}
+              <ErrorBanner message={editError} />
+              <form className="form" onSubmit={onEditSubmit}>
+                <FormField label={t('colleagues.name')} htmlFor="cp-edit-name">
+                  <input
+                    id="cp-edit-name"
+                    value={editName}
+                    maxLength={200}
+                    required
+                    onChange={(event) => {
+                      setEditSaved(false);
+                      setEditHandleError(null);
+                      setEditName(event.target.value);
+                      // Смена имени предлагает согласованное упоминание.
+                      const suggested = mention(event.target.value);
+                      setEditHandle(suggested);
+                      if (suggested.trim() !== colleague.handle) {
+                        handleCheck.schedule(suggested);
+                      }
+                    }}
+                  />
+                </FormField>
+                <FormField
+                  label={t('colleagues.handle')}
+                  htmlFor="cp-edit-handle"
+                  error={editHandleNotes.error}
+                  hint={editHandleNotes.hint}
+                >
+                  <input
+                    id="cp-edit-handle"
+                    value={editHandle}
+                    pattern="[a-z0-9_.-]{3,32}"
+                    maxLength={32}
+                    required
+                    onChange={(event) => {
+                      setEditSaved(false);
+                      setEditHandleError(null);
+                      const handle = event.target.value;
+                      setEditHandle(handle);
+                      if (handle.trim() !== colleague.handle) {
+                        handleCheck.schedule(handle);
+                      } else {
+                        handleCheck.reset();
+                      }
+                    }}
+                    onBlur={() => {
+                      if (editHandle.trim() !== colleague.handle) {
+                        handleCheck.run(editHandle);
+                      }
+                    }}
+                  />
+                </FormField>
+                <FormField
+                  label={t('colleagues.role')}
+                  htmlFor="cp-edit-role"
+                  hint={
+                    colleague.role === 'system_secretary' ? t('cp.roleLocked') : undefined
+                  }
+                >
+                  {colleague.role === 'system_secretary' ? (
+                    <select id="cp-edit-role" value="system_secretary" disabled>
+                      <option value="system_secretary">
+                        {t('colleagues.role.system_secretary')}
+                      </option>
+                    </select>
+                  ) : (
+                    <select
+                      id="cp-edit-role"
+                      value={editRole}
+                      onChange={(event) => {
+                        setEditSaved(false);
+                        setEditRole(event.target.value as EditRole);
+                      }}
+                    >
+                      <option value="developer">{t('colleagues.role.developer')}</option>
+                      <option value="reviewer">{t('colleagues.role.reviewer')}</option>
+                    </select>
+                  )}
+                </FormField>
+                {colleague.kind === 'external' ? (
+                  <>
+                    <p className="muted">{t('colleagues.externalFieldsHint')}</p>
+                    <FormField
+                      label={t('colleagues.externalModel')}
+                      htmlFor="cp-edit-external-model"
+                    >
+                      <input
+                        id="cp-edit-external-model"
+                        value={editExternalModel}
+                        maxLength={200}
+                        onChange={(event) => {
+                          setEditSaved(false);
+                          setEditExternalModel(event.target.value);
+                        }}
+                      />
+                    </FormField>
+                    <FormField
+                      label={t('colleagues.externalHarness')}
+                      htmlFor="cp-edit-external-harness"
+                    >
+                      <input
+                        id="cp-edit-external-harness"
+                        value={editExternalHarness}
+                        maxLength={200}
+                        onChange={(event) => {
+                          setEditSaved(false);
+                          setEditExternalHarness(event.target.value);
+                        }}
+                      />
+                    </FormField>
+                  </>
+                ) : null}
+                <div className="form-actions">
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    pending={editSaving}
+                    disabled={
+                      !editDirty ||
+                      !editName.trim() ||
+                      !HANDLE_PATTERN.test(editHandle.trim())
+                    }
+                  >
+                    {editSaving ? t('common.saving') : t('common.save')}
+                  </Button>
+                </div>
+              </form>
+            </section>
+          ) : null}
         </>
       ) : null}
 
@@ -490,7 +870,7 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
             )}
           </section>
 
-          {isAdmin ? (
+          {isAdmin && !archived ? (
             <section className="card">
               <h3>{t('cp.kindChangeTitle')}</h3>
               <p className="muted">{t('cp.kindChangeNote')}</p>
@@ -518,7 +898,7 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
                   onClick={() => {
                     setKindError(null);
                     setKindSaved(false);
-                    setToInternalModel(activeConfigs[0]?.id ?? '');
+                    setToInternalModel(defaultModelId(configs ?? [], availability, null));
                     setToInternalOpen(true);
                   }}
                 >
@@ -529,21 +909,16 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
                   <FormField
                     label={t('cp.toInternalModel')}
                     htmlFor="cp-kind-model"
+                    hint={modelHint}
                   >
-                    <select
+                    <ModelConfigSelect
                       id="cp-kind-model"
                       value={toInternalModel}
-                      onChange={(event) =>
-                        setToInternalModel(event.target.value)
-                      }
+                      onChange={setToInternalModel}
+                      configs={configs ?? []}
+                      availability={availability}
                       required
-                    >
-                      {activeConfigs.map((config) => (
-                        <option key={config.id} value={config.id}>
-                          {config.display_name} ({config.model_id})
-                        </option>
-                      ))}
-                    </select>
+                    />
                   </FormField>
                   <FormField
                     label={t('cp.toInternalPersona')}
@@ -587,7 +962,12 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
                 </div>
               ) : null}
               <ErrorBanner message={revisionError} />
-              {!revisionOpen ? (
+              {!active ? (
+                // Сервер отклоняет ревизию у неактивного коллеги.
+                <p className="hint" data-testid="cp-revision-inactive">
+                  {t('cp.newRevisionInactive')}
+                </p>
+              ) : !revisionOpen ? (
                 <Button
                   variant="primary"
                   onClick={() => {
@@ -621,22 +1001,16 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
                       <FormField
                         label={t('cp.revisionModel')}
                         htmlFor="cp-revision-model"
-                        hint={activeConfigs.length ? undefined : t('cp.noActiveModels')}
+                        hint={modelHint}
                       >
-                        <select
+                        <ModelConfigSelect
                           id="cp-revision-model"
                           value={revisionModel}
-                          onChange={(event) =>
-                            setRevisionModel(event.target.value)
-                          }
+                          onChange={setRevisionModel}
+                          configs={configs ?? []}
+                          availability={availability}
                           required
-                        >
-                          {activeConfigs.map((config) => (
-                            <option key={config.id} value={config.id}>
-                              {config.display_name} ({config.model_id})
-                            </option>
-                          ))}
-                        </select>
+                        />
                       </FormField>
                       <div className="form-row">
                         <FormField
@@ -770,15 +1144,15 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
       ) : null}
 
       <ConfirmDialog
-        open={disableOpen}
-        onClose={() => setDisableOpen(false)}
-        onConfirm={() => void onDisable()}
-        title={t('cp.disableTitle')}
-        description={t('cp.disableText')}
-        confirmLabel={t('cp.disable')}
+        open={lifecycleOpen !== null}
+        onClose={() => setLifecycleOpen(null)}
+        onConfirm={() => void onLifecycle()}
+        title={lifecycleOpen ? t(LIFECYCLE[lifecycleOpen].title) : ''}
+        description={lifecycleOpen ? t(LIFECYCLE[lifecycleOpen].text) : undefined}
+        confirmLabel={lifecycleOpen ? t(LIFECYCLE[lifecycleOpen].confirm) : ''}
         cancelLabel={t('common.cancel')}
-        danger
-        pending={disabling}
+        danger={lifecycleOpen ? LIFECYCLE[lifecycleOpen].danger : false}
+        pending={lifecycleBusy}
       />
 
       <ConfirmDialog

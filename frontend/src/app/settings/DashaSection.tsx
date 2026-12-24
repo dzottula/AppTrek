@@ -1,14 +1,16 @@
 import { mention } from './SecretaryEditor';
-import { isModelActive } from './pmStatus';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { describeApiError } from '../../api/errors';
-import type { Colleague } from '../../api/types';
+import type { Colleague, ModelConfig, ModelProvider } from '../../api/types';
 import { useApiClient } from '../../auth/AuthProvider';
 import { useAsyncData } from '../useAsyncData';
 import { useI18n } from '../../i18n';
 import { Avatar, Badge, EmptyState, ErrorState, LoadingState } from '../../shared/ui';
 import { portraitForColleague } from '../../shared/ui/portraits';
+import { colleagueStatusLabel } from '../colleagueStatus';
+import { ModelConfigSelect } from './ModelConfigSelect';
+import { availableModelConfigs, modelOptionsAvailability } from './modelAvailability';
 
 export function DashaSection() {
   const { t } = useI18n();
@@ -42,10 +44,7 @@ export function DashaSection() {
             <div>
               <h3>{dasha.name}</h3>
               <p className="muted">
-                @{dasha.handle} ·{' '}
-                {dasha.status === 'active'
-                  ? t('cp.statusActive')
-                  : t('cp.statusDisabled')}
+                @{dasha.handle} · {colleagueStatusLabel(dasha.status, t)}
               </p>
             </div>
           </div>
@@ -86,19 +85,28 @@ function InitialSecretary({reload}: {reload: () => void}) {
   const client=useApiClient();
   const [name,setName]=useState(ru?'Даша':'Dasha');
   const [handle,setHandle]=useState('dasha');
-  const [options,setOptions]=useState<{id:string;display_name:string;model_id:string}[]>();
+  const [configs,setConfigs]=useState<ModelConfig[]>();
+  const [providers,setProviders]=useState<ModelProvider[]|null>(null);
+  const [providersError,setProvidersError]=useState('');
   const [model,setModel]=useState('');
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
+  const availability = useMemo(
+    () => modelOptionsAvailability(configs ?? [], providers), [configs, providers]);
   async function submit() {
     setBusy(true);
     setError('');
     try {
-      if (!options) {
-        const [models,providers]=await Promise.all([client.listModelConfigs(),client.listModelProviders()]);
-        const enabled=new Set(providers.filter(p=>p.is_enabled && (p.kind!=='chatgpt_plan' ||
-          (p.shared_consent && p.account_connected))).map(p=>p.id));
-        setOptions(models.filter(m=>isModelActive(m,enabled.has(m.provider_id))));
+      if (!configs) {
+        // Модели и провайдеры загружаются независимо: отказ провайдеров не
+        // прячет модели — они показываются заблокированными с причиной.
+        const [modelsRes,providersRes]=await Promise.allSettled([client.listModelConfigs(),client.listModelProviders()]);
+        if (modelsRes.status==='rejected') throw modelsRes.reason;
+        const loadedProviders = providersRes.status==='fulfilled' ? providersRes.value : null;
+        setConfigs(modelsRes.value);
+        setProviders(loadedProviders);
+        setProvidersError(providersRes.status==='fulfilled' ? '' : describeApiError(providersRes.reason,t).message);
+        setModel(availableModelConfigs(modelsRes.value, modelOptionsAvailability(modelsRes.value, loadedProviders))[0]?.id ?? '');
         return;
       }
       await client.createColleague({
@@ -107,28 +115,27 @@ function InitialSecretary({reload}: {reload: () => void}) {
         persona_text:ru?'Помогай команде с документами и задачами. Отвечай точно, ссылайся на источники. Если данных недостаточно, задай вопрос.':
           'Help the team with documents and tasks. Be precise, cite sources and ask when information is missing.',
       });
-      setOptions(undefined);
+      setConfigs(undefined);
       reload();
     } catch (e) {setError(describeApiError(e,t).message);}
     finally {setBusy(false);}
   }
   return <div className="stack">
-    {options && <>
+    {configs && <>
       <label>{ru?'Имя':'Name'}<input value={name} maxLength={100} onChange={e=>{
         setName(e.target.value); setHandle(mention(e.target.value));
       }}/></label>
       <label>{ru?'Упоминание без @':'Handle without @'}<input value={handle} maxLength={32}
         onChange={e=>setHandle(e.target.value)}/></label>
-      <label>{ru?'Модель':'Model'}<select value={model} onChange={e=>setModel(e.target.value)}>
-        <option value="">{options.length?'—':ru?'Нет активных моделей':'No active models'}</option>
-        {options.map(m=><option key={m.id} value={m.id}>{m.display_name} ({m.model_id})</option>)}
-      </select></label>
-      <button className="button" disabled={busy} onClick={()=>{setOptions(undefined);setModel('');setError('');}}>
+      <label>{ru?'Модель':'Model'}<ModelConfigSelect id="settings-dasha-model" value={model}
+        onChange={setModel} configs={configs} availability={availability}/></label>
+      {providersError && <p className="error-banner" role="alert">{t('models.providersLoadError')} {providersError}</p>}
+      <button className="button" disabled={busy} onClick={()=>{setConfigs(undefined);setModel('');setProvidersError('');setError('');}}>
         {ru?'Отмена':'Cancel'}</button>
     </>}
-    <button className="button primary" disabled={busy || (!!options && (!name.trim() || !model ||
+    <button className="button primary" disabled={busy || (!!configs && (!name.trim() || !model ||
       !/^[a-z0-9._-]{1,32}$/.test(handle)))} onClick={()=>void submit()}>
-      {options?(ru?'Создать и назначить':'Create and assign'):(ru?'Новый секретарь':'New secretary')}
+      {configs?(ru?'Создать и назначить':'Create and assign'):(ru?'Новый секретарь':'New secretary')}
     </button>
     {error && <p role="alert">{error}</p>}
   </div>;

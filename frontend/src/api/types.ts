@@ -5,6 +5,8 @@ export interface Participant {
   display_name: string;
   archived: boolean;
   created_at?: string | null;
+  /** Явная связь 1:1 с карточкой ИИ-коллеги; у человека — null. */
+  colleague_id?: string | null;
 }
 
 export interface Membership {
@@ -462,7 +464,7 @@ export interface AppEvent {
 }
 
 export type ModelProviderKind = 'openai_compatible' | 'openai_responses' | 'anthropic_messages' | 'chatgpt_plan';
-export type ColleagueStatus = 'active' | 'disabled';
+export type ColleagueStatus = 'active' | 'disabled' | 'archived';
 export type ColleagueRole = 'system_secretary' | 'developer' | 'reviewer';
 export type ModelRunStatus = 'ok' | 'error' | 'timeout' | 'blocked';
 export type RunPurpose = 'chat' | 'proposal' | 'summary' | 'review';
@@ -636,8 +638,12 @@ export interface Colleague {
   portrait_path: string | null;
   role: ColleagueRole;
   status: ColleagueStatus;
+  archived: boolean;
   kind: ColleagueKind;
   participant_id: string | null;
+  /** Справочные сведения внешнего коллеги; у внутреннего — null. */
+  external_model: string | null;
+  external_harness: string | null;
   created_at: string | null;
   revision: ColleagueRevision | null;
 }
@@ -651,12 +657,35 @@ export interface ColleagueCreateRequest {
   model_config_id: string | null;
   temperature?: number;
   max_tokens?: number | null;
+  /** Только для kind: "external"; для внутреннего сервер отвечает 422. */
+  external_model?: string | null;
+  external_harness?: string | null;
 }
 
+/** PATCH: меняются только переданные поля; явный null очищает значение. */
 export interface ColleaguePatchRequest {
   kind?: ColleagueKind | null;
   model_config_id?: string | null;
   persona_text?: string | null;
+  name?: string;
+  handle?: string;
+  role?: 'developer' | 'reviewer';
+  portrait_path?: string | null;
+  external_model?: string | null;
+  external_harness?: string | null;
+}
+
+export interface ColleagueHandleAvailability {
+  handle: string;
+  available: boolean;
+  reason_code: 'handle_taken' | null;
+  suggestion: string | null;
+}
+
+export interface ColleagueRepairResult {
+  linked: string[];
+  linked_count: number;
+  with_participant: number;
 }
 
 export interface ColleagueStats {
