@@ -772,7 +772,7 @@ describe('settings: providers and models', () => {
       expect(screen.getByTestId('cap-images-status')).toHaveTextContent(
         ru['models.cap.unknown'],
       );
-      expect(screen.getByText(ru['models.capsNote'])).toBeInTheDocument();
+      expect(screen.queryByText(ru['models.capsNote'])).not.toBeInTheDocument();
     },
     15000,
   );
@@ -1038,7 +1038,7 @@ describe('settings: providers and models', () => {
     ).toBeInTheDocument();
   });
 
-  it('saves the default model flag (is_default)', async () => {
+  it('does not offer the unused default flag', async () => {
     const api = adminClient({
       listModelProviders: vi.fn().mockResolvedValue([makeProvider()]),
       listModelConfigs: vi.fn().mockResolvedValue([makeConfig()]),
@@ -1049,17 +1049,9 @@ describe('settings: providers and models', () => {
     await openModelsTab(user);
     await user.click(await screen.findByRole('button', { name: 'Qwen' }));
     await screen.findByRole('dialog', { name: 'Qwen' });
-    // The default flag explains its real scope honestly, without promises.
-    expect(screen.getByTestId('pm-model-default-hint')).toHaveTextContent(
-      ru['models.isDefaultHelp'],
-    );
-    await user.click(screen.getByLabelText(ru['models.isDefault']));
-    await user.click(screen.getByRole('button', { name: ru['gateway.save'] }));
-    await waitFor(() =>
-      expect(api.patchModelConfig).toHaveBeenCalledWith('cfg1', {
-        is_default: true,
-      }),
-    );
+    expect(screen.queryByLabelText(ru['models.isDefault'])).not.toBeInTheDocument();
+    expect(screen.queryByTestId('pm-model-default-hint')).not.toBeInTheDocument();
+    expect(api.patchModelConfig).not.toHaveBeenCalled();
   });
 
   it('removes the disabled «Discover models» button and its technical note', async () => {

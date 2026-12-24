@@ -107,6 +107,7 @@ export function ProviderDrawer({
 }: ProviderDrawerProps) {
   const { t, lang } = useI18n();
   const { notify } = useToast();
+  const [feedback, setFeedback] = useState('');
   const client: AppTrekApiClient = useApiClient();
 
   const personal = provider?.kind === 'chatgpt_plan';
@@ -352,6 +353,9 @@ export function ProviderDrawer({
   function showProviderTestResult(result: ModelProviderTestResult) {
     if (result.ok) {
       const discovered = result.models_discovered;
+      setFeedback([lang==='ru'?'Подключение проверено':'Connection checked',
+        result.latency_ms.toLocaleString(lang,{maximumFractionDigits:2})+(lang==='ru'?' мс':' ms'),
+        typeof discovered==='number'?found(discovered):null].filter(Boolean).join(' · '));
       notify(
         <>
           <span className="toast-line">
@@ -368,6 +372,7 @@ export function ProviderDrawer({
       return;
     }
     const code = result.error_code;
+    setFeedback((lang==='ru'?'Подключение · ':'Connection · ')+t('models.testFail')+' · '+(code??'—'));
     const friendly =
       code === 'free_check_unavailable'
         ? t('models.freeCheckUnavailable')
@@ -398,6 +403,7 @@ export function ProviderDrawer({
   }
 
   function notifyTestFailure(err: unknown) {
+    setFeedback((lang==='ru'?'Ошибка · ':'Error · ')+describeApiError(err,t).message);
     const described = describeApiError(err, t);
     notify(
       <>
@@ -426,6 +432,8 @@ export function ProviderDrawer({
       await onSaved();
       if (result.ok) {
         const created = result.created ?? 0;
+        setFeedback([t('models.refreshDone'),result.models_discovered!=null?found(result.models_discovered):'—',
+          created>0?refreshAddedText(created,lang,t):t('models.refreshUpToDate')].join(' · '));
         notify(
           <>
             <span className="toast-line">{t('models.refreshDone')}</span>
@@ -439,6 +447,7 @@ export function ProviderDrawer({
           { tone: 'success', timeout: 4000 },
         );
       } else {
+        setFeedback((lang==='ru'?'Каталог · ':'Catalog · ')+t('models.refreshFail')+' · '+(result.error_code??'—'));
         const detail = result.error_detail?.trim();
         notify(
           <>
@@ -511,7 +520,7 @@ export function ProviderDrawer({
       labelledBy="pm-provider-title"
       title={provider ? t('models.providerEditor') : t('models.newProvider')}
       subtitle={
-        provider ? <span>{provider.name}</span> : <span>{t('models.providerSubtitle')}</span>
+        provider ? <span>{provider.name}</span> : null
       }
       statusPill={
         provider?.account_connected === false
@@ -575,6 +584,7 @@ export function ProviderDrawer({
         </div>
       ) : null}
 
+      {feedback && <p className="notice" role="status" data-testid="provider-feedback">{feedback}</p>}
       <div className="pm-master-switch">
         <div>
           <b>{t('models.masterConnection')}</b>
@@ -606,7 +616,7 @@ export function ProviderDrawer({
               type="text"
               value={name}
               maxLength={200}
-              placeholder="AI-сервер"
+              placeholder={lang === 'ru' ? 'Название провайдера' : 'Provider name'}
               onChange={(event) => setName(event.target.value)}
             />
           </div>

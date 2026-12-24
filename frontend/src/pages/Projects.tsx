@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { describeApiError } from '../api/errors';
 import type { Project } from '../api/types';
-import { useApiClient } from '../auth/AuthProvider';
+import { useApiClient, useAuth } from '../auth/AuthProvider';
 import { useI18n } from '../i18n';
 import { useProjects } from '../app/ProjectsProvider';
 import {
@@ -203,6 +203,11 @@ function CreateProjectButton({
   const client = useApiClient();
 
   const [open, setOpen] = useState(false);
+  const [lead,setLead] = useState('');
+  const session=useAuth().session;
+  const ru=useI18n().lang==='ru';
+  const admin=session?.memberships.some(m=>m.scope_kind==='instance' && m.role==='admin');
+  const participants=useAsyncData(()=>admin && open ? client.listParticipants() : Promise.resolve([]),[admin,client,open]);
   const [name, setName] = useState('');
   const [slugEdited, setSlugEdited] = useState('');
   const [slugTouched, setSlugTouched] = useState(false);
@@ -238,8 +243,10 @@ function CreateProjectButton({
         name: name.trim(),
         slug,
         description: description.trim() || null,
+        ...(lead ? {lead_id:lead} : {}),
       });
       setCreating(false);
+      setLead('');
       setOpen(false);
       onCreated(created);
     } catch (err) {
@@ -300,6 +307,14 @@ function CreateProjectButton({
             rows={3}
           />
         </FormField>
+        <label className="field">{ru?'Руководитель проекта':'Project lead'}
+          <select value={lead} onChange={e=>setLead(e.target.value)}>
+            <option value="">{session?.participant.display_name} ({ru?'я':'me'})</option>
+            {participants.data?.filter(p=>!p.archived && p.kind!=='system' && p.id!==session?.participant.id).map(p=>
+              <option key={p.id} value={p.id}>{p.display_name} @{p.handle}</option>)}
+          </select>
+          {lead && <small>{ru?'Будет добавлен в команду как участник.':'Will join the team as a member.'}</small>}
+        </label>
         {formError ? <ErrorState description={formError} /> : null}
         <details
           open={advanced}

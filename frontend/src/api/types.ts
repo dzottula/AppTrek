@@ -46,6 +46,9 @@ export type LoginResult =
 export type LoginSuccess = Extract<LoginResult, { totp_required: false }>;
 
 export interface Project {
+  lead_id?: string | null;
+  lead_version?: number;
+  lead_candidates?: {id:string;name:string;kind:string;handle:string;eligible:boolean}[];
   id: string;
   slug: string;
   name: string;
@@ -60,6 +63,7 @@ export interface Project {
 }
 
 export interface ProjectCreateRequest {
+  lead_id?: string;
   name: string;
   slug: string;
   description?: string | null;
@@ -226,6 +230,7 @@ export type ProposalStatus = 'open' | 'accepted' | 'rejected';
 export type ProposalDecision = 'accept' | 'reject';
 
 export interface Proposal {
+  document_change?: {key:string;digest:string;base:string|null};
   id: string;
   discussion_id: string;
   message_id: string | null;
@@ -244,6 +249,7 @@ export interface ProposalCreateRequest {
 }
 
 export interface ProposalDecisionRequest {
+  document_digest?:string;
   decision: ProposalDecision;
   rationale: string;
 }
@@ -623,6 +629,7 @@ export interface ColleagueRevision {
 }
 
 export interface Colleague {
+  seat_version?: number;
   id: string;
   name: string;
   handle: string;

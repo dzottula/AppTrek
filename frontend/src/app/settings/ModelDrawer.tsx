@@ -166,7 +166,7 @@ export function ModelDrawer({
   const [maxOutput, setMaxOutput] = useState(
     config?.max_output_tokens != null ? String(config.max_output_tokens) : '',
   );
-  const [isDefault, setIsDefault] = useState(config?.is_default ?? false);
+
 
   // Тарифы: бесплатная модель, валюта, отдельные цены входа/выхода и единица.
   const [freeModel, setFreeModel] = useState(
@@ -263,7 +263,7 @@ export function ModelDrawer({
           : '') ||
       maxOutput !==
         (config.max_output_tokens != null ? String(config.max_output_tokens) : '') ||
-      isDefault !== config.is_default ||
+
       !samePrice(parsedIn, savedCostIn) ||
       !samePrice(parsedOut, savedCostOut) ||
       currency !== config.currency
@@ -272,7 +272,7 @@ export function ModelDrawer({
       contextWindow !== '8192' ||
       declaredWindow !== '' ||
       maxOutput !== '' ||
-      isDefault ||
+
       !samePrice(parsedIn, null) ||
       !samePrice(parsedOut, null) ||
       currency !== 'USD' ||
@@ -402,9 +402,6 @@ export function ModelDrawer({
         if (maxTokens !== (original.max_output_tokens ?? null)) {
           patch.max_output_tokens = maxTokens;
         }
-        if (isDefault !== original.is_default) {
-          patch.is_default = isDefault;
-        }
         if (!subscriptionModel) {
           if (!samePrice(nextIn, original.cost_input_per_1k)) {
             patch.cost_input_per_1k = nextIn === null ? null : per1kToNumber(nextIn);
@@ -429,7 +426,7 @@ export function ModelDrawer({
           context_window: Number(contextWindow),
           context_window_declared: declared,
           max_output_tokens: maxTokens,
-          is_default: isDefault,
+
           currency,
         };
         if (!subscriptionModel) {
@@ -713,22 +710,6 @@ export function ModelDrawer({
                 />
               </div>
             </div>
-
-            <div className="pm-field pm-check-row">
-              <label htmlFor="pm-model-default">
-                <input
-                  disabled={subscriptionModel}
-                  id="pm-model-default"
-                  type="checkbox"
-                  checked={isDefault}
-                  onChange={(event) => setIsDefault(event.target.checked)}
-                />
-                <span>{t('models.isDefault')}</span>
-              </label>
-            </div>
-            <p className="hint" role="note" data-testid="pm-model-default-hint">
-              {t('models.isDefaultHelp')}
-            </p>
 
             <div className="pm-form-grid">
             <div className="pm-field">
@@ -1028,9 +1009,7 @@ export function ModelDrawer({
                 );
               })}
             </ul>
-            <p className="hint" role="status">
-              {t('models.capsNote')}
-            </p>
+
           </div>
         ) : null}
 

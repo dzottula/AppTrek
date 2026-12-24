@@ -1,6 +1,6 @@
 import { AccountSecurity } from '../app/settings/AccountSecurity';
 import { useEffect, useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { describeApiError } from '../api/errors';
 import type { TotpEnableResponse } from '../api/types';
 import { useApiClient, useAuth } from '../auth/AuthProvider';
@@ -42,7 +42,11 @@ export function Profile() {
   const client = useApiClient();
   const { projects } = useProjects();
 
-  const [tab, setTab] = useState<ProfileTab>('pf.tabInterface');
+  const location = useLocation();
+  const [tab, setTab] = useState<ProfileTab>(new URLSearchParams(location.search).get('tab') === 'account' ? 'pf.tabAccount' : 'pf.tabInterface');
+  useEffect(() => {
+    if (tab === 'pf.tabAccount') document.getElementById(location.hash.slice(1))?.scrollIntoView?.();
+  }, [tab,location.hash]);
 
   // Состояние TOTP. Секрет и резервные коды живут только в этом состоянии
   // компонента: ни localStorage, ни sessionStorage, ни логи не используются.
@@ -272,7 +276,7 @@ export function Profile() {
 
       {tab === 'pf.tabAccount' ? (
         <>
-          <section className="card" data-testid="totp-section">
+          <section className="card" id="totp" data-testid="totp-section">
             <h3>{t('pf.totp')}</h3>
             <dl className="kv">
               <dt>{t('pf.totpStatus')}</dt>

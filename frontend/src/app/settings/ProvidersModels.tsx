@@ -453,9 +453,6 @@ export function ProvidersModelsSection({ refreshTick }: ProvidersModelsProps) {
                         >
                           {config.display_name}
                         </button>
-                        {config.is_default ? (
-                          <span className="chip accent-chip">{t('models.default')}</span>
-                        ) : null}
                       </td>
                       <td>{provider?.name ?? '—'}</td>
                       <td className="pm-context-num">

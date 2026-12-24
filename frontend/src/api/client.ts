@@ -1374,3 +1374,18 @@ export async function exportLogs(params: URLSearchParams, format: 'json' | 'csv'
   setTimeout(() => URL.revokeObjectURL(url), 30000);
   return { count: response.headers.get('X-Export-Count'), truncated: response.headers.get('X-Export-Truncated') === 'true' };
 }
+
+
+type Transfer = { previous: string | null; candidate: string; version: number };
+export const assignSecretary = (body: Transfer) =>
+  request<{colleague: Colleague}>('/api/v1/roles/secretary', {method:'PUT', body});
+export const changeIdentity = (id: string, name: string, handle: string, previous: string) =>
+  request<{colleague: Colleague}>(`/api/v1/colleagues/${id}/identity`, {method:'PUT', body:{name, handle, previous}});
+export const assignLead = (id: string, body: Transfer) =>
+  request<{project: Project}>(`/api/v1/projects/${id}/lead`, {method:'PUT', body});
+export const leadCommand = (id: string, version: number, args: Record<string, unknown>) =>
+  request<{task:{number:number;version:number}}>(`/api/v1/projects/${id}/lead/commands?version=${version}`,
+    {method:'POST', body:{...args,project_id:id}});
+
+export const linkIdentity = (id: string) =>
+  request<{participant_id:string}>(`/api/v1/colleagues/${id}/participant`,{method:'POST'});
