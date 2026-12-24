@@ -1417,6 +1417,10 @@ def _listed_limits(client: TestClient, config_id: str) -> dict:
 def test_model_limits_are_returned_with_their_sources(client: TestClient):
     csrf, _ = _bootstrap(client)
     provider = _create_provider(client, csrf)
+    for legacy in [provider]:
+        assert legacy["max_output_tokens"] is None
+        assert client.patch(f"/api/v1/model-providers/{legacy['id']}", json={"max_output_tokens": 1024},
+                            headers={"X-CSRF-Token": csrf}).status_code == 200
     response = client.post(
         "/api/v1/model-configs",
         json={
@@ -1489,6 +1493,44 @@ def test_model_limits_are_returned_with_their_sources(client: TestClient):
     )
 
 
+def test_catalog_completeness_and_runtime_cap(client):
+    csrf, _ = _bootstrap(client)
+    headers = {"X-CSRF-Token": csrf}
+    provider = _create_provider(client, csrf)
+    url = f"/api/v1/model-providers/{provider['id']}/refresh-models"
+    items = [{"id": str(i)} for i in range(5)]
+    items[0].update(context_length=872000, max_output_tokens=8192)
+
+    def sync(data, **meta):
+        client.app.state.gateway_transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"data": data, **meta}))
+        return client.post(url, headers=headers).json()
+
+    def rows():
+        return {r["model_id"]: r for r in client.get("/api/v1/model-configs").json()["configs"]}
+
+    assert sync(items)["created"] == 5
+    initial = rows()["0"]
+    assert initial["context_window"] == initial["context_window_declared"] == 872000
+    assert initial["limits"]["max_output"]["effective"] == 8192
+    path = "/api/v1/model-configs/" + initial["id"]
+    assert client.patch(path, json={"context_window": 900000}, headers=headers).status_code == 422
+    _patch_config(client, csrf, initial["id"], context_window_declared=900000, is_enabled=True)
+    assert sync(items[:4], has_more=True)["created"] == 0
+    assert rows()["4"]["catalog_present"] is True
+    items[0]["meta"] = {"n_ctx": 65536}
+    for _ in range(2):
+        result = sync(items[:4])
+        assert (result["models_discovered"], result["created"]) == (4, 0)
+    current = rows()
+    assert len(current) == 5 and not current["4"]["catalog_present"]
+    assert current["0"]["is_enabled"] and current["0"]["manual_context"]
+    assert current["0"]["context_window_declared"] == 900000
+    assert current["0"]["context_window"] == 872000
+    assert current["0"]["limits"]["effective_context"] == 65536
+    assert client.patch(path, json={"context_window": 65537}, headers=headers).status_code == 422
+
+
 def test_model_limits_reject_invalid_values(client: TestClient):
     csrf, _ = _bootstrap(client)
     provider = _create_provider(client, csrf)
@@ -1554,6 +1596,10 @@ def test_model_limits_follow_the_bound_colleague_without_per_row_queries(
 ):
     csrf, _ = _bootstrap(client)
     providers = [_create_provider(client, csrf, name=f"P{index}") for index in range(3)]
+    for legacy in providers:
+        assert legacy["max_output_tokens"] is None
+        assert client.patch(f"/api/v1/model-providers/{legacy['id']}", json={"max_output_tokens": 1024},
+                            headers={"X-CSRF-Token": csrf}).status_code == 200
     configs = [
         _create_config(client, csrf, provider["id"], model_id=f"m-{outer}-{inner}")
         for outer, provider in enumerate(providers)
@@ -1611,6 +1657,12 @@ def test_request_carries_the_effective_answer_limit(client: TestClient):
     def chosen(value: int) -> None:
         assert client.patch(config_url, json={"context_window": value}, headers=headers).status_code == 200
 
+    assert provider["max_output_tokens"] is None
+    assert _wire_limit(client, config) == 2048
+    model_cap(8192)
+    assert _wire_limit(client, config) == 8192
+    model_cap(None)
+    provider_cap(1024)
     # provider 1024, model none, colleague none -> 1024
     assert _wire_limit(client, config) == 1024
     # model 4096 -> the provider still cuts at 1024
@@ -1665,6 +1717,7 @@ def test_refresh_models_fills_the_declared_context_from_provider_metadata(
         262144, 65536,
     )
     assert listed["both"]["context_window_declared"] == 131072
+    assert listed["both"]["runtime_context"] == listed["both"]["context_window"] == 32768
     assert (listed["small"]["context_window_declared"], listed["small"]["context_window"]) == (
         4096, 4096,
     )
@@ -1805,6 +1858,10 @@ def test_model_check_classifies_the_outcome_of_one_request(
     client.app.state.gateway_transport = httpx.MockTransport(transport)
     csrf, owner = _bootstrap(client)
     provider = _create_provider(client, csrf, api_key=CHECK_SECRET)
+    for legacy in [provider]:
+        assert legacy["max_output_tokens"] is None
+        assert client.patch(f"/api/v1/model-providers/{legacy['id']}", json={"max_output_tokens": 1024},
+                            headers={"X-CSRF-Token": csrf}).status_code == 200
     config = _create_config(client, csrf, provider["id"])
 
     response = client.post(
@@ -2069,7 +2126,7 @@ def test_provider_auth_methods_and_model_counts_follow_the_kind(client: TestClie
     expected = {
         "openai_compatible": ["none", "api_key"],
         "anthropic_messages": ["api_key"],
-        "openai_responses": ["api_key"],
+        "openai_responses": ["api_key", "account"],
     }
     created: dict[str, dict] = {}
     for kind, methods in expected.items():

@@ -62,9 +62,9 @@ class FakeCodex:
         # two new ones arrive disabled, and a hidden entry is skipped.
         self.models = [
             {"slug": "gpt-synthetic", "display_name": "Synthetic", "visibility": "list"},
-            {"slug": "gpt-listed", "display_name": "GPT Listed", "visibility": "list",
+            {"slug": "gpt-listed", "supports_streaming": True, "display_name": "GPT Listed", "visibility": "list",
              "max_context_window": 200000},
-            {"slug": "gpt-other", "display_name": "GPT Other", "visibility": "list"},
+            {"slug": "gpt-other", "supports_streaming": True, "display_name": "GPT Other", "visibility": "list"},
             {"slug": "gpt-hidden", "display_name": "GPT Hidden", "visibility": "hide"},
         ]
         self.catalog_status = 200

@@ -415,12 +415,13 @@ class ModelProviderCreateRequest(BaseModel):
     base_url: Annotated[str, Field(min_length=1, max_length=500)]
     api_key: Annotated[str | None, Field(default=None, max_length=4096)] = None
     timeout_seconds: int = Field(default=30, ge=1, le=600)
-    max_output_tokens: int = Field(default=1024, ge=1, le=200000)
+    max_output_tokens: int | None = Field(default=None, ge=1, le=200000)
     allow_unknown_cost: bool = False
     unknown_cost_reserve: float = Field(default=0, ge=0)
 
 
 class ModelProviderPatchRequest(BaseModel):
+    switch_to_key: bool = False
     kind: ProviderKind | None = None
     model_config = ConfigDict(extra="forbid")
 
@@ -513,7 +514,7 @@ class ColleagueCreateRequest(BaseModel):
     persona_text: Annotated[str | None, Field(min_length=1)] = None
     model_config_id: uuid.UUID | None = None
     temperature: float = Field(default=0.7, ge=0, le=2)
-    max_tokens: int = Field(default=1024, ge=1, le=200000)
+    max_tokens: int | None = Field(default=None, ge=1, le=200000)
 
 
 class ColleaguePatchRequest(BaseModel):
@@ -532,7 +533,7 @@ class ColleagueRevisionCreateRequest(BaseModel):
     persona_text: Annotated[str, Field(min_length=1)]
     model_config_id: uuid.UUID | None = None
     temperature: float = Field(default=0.7, ge=0, le=2)
-    max_tokens: int = Field(default=1024, ge=1, le=200000)
+    max_tokens: int | None = Field(default=None, ge=1, le=200000)
 
 
 class CompleteRequest(BaseModel):
@@ -604,6 +605,7 @@ class DocumentUploadRequest(BaseModel):
 
 
 class RepositoryUpsertRequest(BaseModel):
+    replace_token: bool = False
     model_config = ConfigDict(extra="forbid")
 
     owner: Annotated[str, Field(min_length=1, max_length=255)]

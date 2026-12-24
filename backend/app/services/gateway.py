@@ -378,7 +378,7 @@ class SlidingWindowLimiter:
 
 def _thinking_tokens(prompt_text: str, settings: Settings) -> int:
     divisor = max(1, settings.gateway_prompt_chars_per_token)
-    return max(1, len(prompt_text) // divisor)
+    return max(1, (len(prompt_text) + divisor - 1) // divisor)
 
 
 def cost_is_known(config: ModelConfig) -> bool:
@@ -721,11 +721,25 @@ def _declared_context(entry) -> int | None:
     """The largest context size a catalog entry reports, or ``None`` if it reports none."""
     if not isinstance(entry, dict):
         return None
-    sizes = [
-        entry[key] for key in _CONTEXT_KEYS
-        if type(entry.get(key)) is int and entry[key] > 0
-    ]
-    return max(sizes) if sizes else None
+    sizes = [entry[k] for k in _CONTEXT_KEYS if type(entry.get(k)) is int and 0 < entry[k] <= 2_000_000]
+    return max(sizes, default=None)
+
+
+def catalog_limits(entry):
+    limits = {}
+    for key, names in (("runtime_context", (*_CONTEXT_KEYS, "n_ctx")),
+                       ("reported_output", ("max_output_tokens", "max_completion_tokens"))):
+        values = [obj[k] for obj in (entry, entry.get("meta"), entry.get("default_generation_settings"))
+                  if isinstance(obj, dict) for k in names
+                  if type(obj.get(k)) is int and 0 < obj[k] <= 2_000_000]
+        if values:
+            limits[key] = min(values)
+    return limits
+
+
+def context_limit(config):
+    return min(v for v in (config.context_window, config.context_window_declared,
+                           getattr(config, "runtime_context", None)) if v)
 
 
 _CATALOG_STATUS_ERRORS = {
@@ -840,9 +854,8 @@ def refresh_provider_models(
     (``is_enabled=False``): the owner reviews and enables them explicitly.
     Existing rows are never deleted and keep their enablement, prices and
     chosen context — even when their id is no longer reported by the provider.
-    The only field refreshed on an existing row is ``context_window_declared``,
-    and only when the provider reports it; a new model starts with the default
-    chosen window, lowered to the declared maximum when that is smaller. Both
+    Manual settings survive refresh. A new model uses the smallest reported
+    runtime window or the default when no limit was supplied. Both
     catalog shapes are read:
     ``data`` with ``id`` (OpenAI-compatible) and ``models`` with ``slug``
     (codex catalog, where entries not marked ``list`` are skipped). Nothing is
@@ -892,7 +905,7 @@ def refresh_provider_models(
         # Only dict entries with a valid id/slug count; duplicates keep the
         # first occurrence and the response order. An empty list is a valid,
         # successful result.
-        discovered: list[tuple[str, str, int | None]] = []
+        discovered: list[tuple[str, str, int | None, dict]] = []
         seen: set[str] = set()
         for entry in entries:
             if not isinstance(entry, dict):
@@ -905,7 +918,7 @@ def refresh_provider_models(
             seen.add(model_id)
             name = entry.get("name") or entry.get("display_name")
             display_name = name.strip() if isinstance(name, str) and name.strip() else model_id
-            discovered.append((model_id, display_name[:200], _declared_context(entry)))
+            discovered.append((model_id, display_name[:200], _declared_context(entry), catalog_limits(entry)))
 
         existing = {
             config.model_id: config
@@ -913,8 +926,14 @@ def refresh_provider_models(
                 select(ModelConfig).where(ModelConfig.provider_id == provider.id)
             )
         }
+        complete = (not body.get("has_more") and not body.get("next") and not body.get("next_page")
+                    and not body.get("next_cursor") and body.get("total", len(entries)) == len(entries)
+                    and all(_catalog_id(entry) for entry in entries))
+        for key, row in existing.items():
+            if complete or key in seen:
+                row.catalog_present = key in seen
         created = 0
-        for model_id, display_name, declared in discovered:
+        for model_id, display_name, declared, limits in discovered:
             config = existing.get(model_id)
             if config is None:
                 db.add(
@@ -924,9 +943,9 @@ def refresh_provider_models(
                         model_id=model_id,
                         display_name=display_name,
                         capabilities={},
-                        context_window=(
-                            min(DEFAULT_CONTEXT_WINDOW, declared) if declared else DEFAULT_CONTEXT_WINDOW
-                        ),
+                        context_window=limits.get("runtime_context") or declared or DEFAULT_CONTEXT_WINDOW,
+                        **limits,
+                        catalog_present=True,
                         context_window_declared=declared,
                         is_default=False,
                         is_enabled=False,
@@ -936,8 +955,11 @@ def refresh_provider_models(
                     )
                 )
                 created += 1
-            elif declared is not None and config.context_window_declared != declared:
+            elif not config.manual_context and declared is not None and config.context_window_declared != declared:
                 config.context_window_declared = declared
+            if config:
+                for key, value in limits.items():
+                    setattr(config, key, value)
         return {
             "ok": True,
             "latency_ms": latency_ms,
@@ -1054,7 +1076,11 @@ def refresh_plan_models(
         )
     }
     created = 0
+    for key, row in existing.items():
+        if getattr(meta, "complete", False) or key in meta:
+            row.catalog_present = key in meta
     for slug, entry in meta.items():
+        limits = getattr(meta, "limits", {}).get(slug, {})
         declared = entry.get("context_window_declared")
         config = existing.get(slug)
         if config is None:
@@ -1064,10 +1090,10 @@ def refresh_plan_models(
                     provider_id=provider.id,
                     model_id=slug,
                     display_name=entry.get("display_name") or slug,
-                    capabilities={"streaming": True},
-                    context_window=(
-                        min(DEFAULT_CONTEXT_WINDOW, declared) if declared else DEFAULT_CONTEXT_WINDOW
-                    ),
+                    capabilities=getattr(meta, "features", {}).get(slug, {}),
+                    catalog_present=True,
+                    context_window=limits.get("runtime_context") or declared or DEFAULT_CONTEXT_WINDOW,
+                    **limits,
                     context_window_declared=declared,
                     is_default=False,
                     is_enabled=False,
@@ -1077,8 +1103,11 @@ def refresh_plan_models(
                 )
             )
             created += 1
-        elif declared is not None and config.context_window_declared != declared:
+        elif not config.manual_context and declared is not None and config.context_window_declared != declared:
             config.context_window_declared = declared
+        if config:
+            for key, value in limits.items():
+                setattr(config, key, value)
     return {
         "ok": True,
         "latency_ms": round((time.perf_counter() - started) * 1000, 2),
@@ -1106,10 +1135,10 @@ def effective_max_output(
     the caller's limit (a colleague revision, when given) and the effective
     context: an answer never gets more room than the model's context allows.
     """
-    context = min(config.context_window, config.context_window_declared or config.context_window)
-    caps = [provider.max_output_tokens, context]
-    caps += [cap for cap in (config.max_output_tokens, max_tokens) if cap]
-    return max(1, min(caps))
+    context = context_limit(config)
+    caps = [v for v in (provider.max_output_tokens, config.max_output_tokens, getattr(config, "reported_output", None), max_tokens) if v]
+    # Without a known output allowance leave room for the input.
+    return max(1, min(context, min(caps) if caps else min(8192, context // 4)))
 
 
 def limits_dict(
@@ -1128,7 +1157,7 @@ def limits_dict(
     prompt or answer text takes part.
     """
     chosen = config.context_window
-    context = min(chosen, config.context_window_declared or chosen)
+    context = context_limit(config)
     colleague = revision.max_tokens if revision is not None else None
     output = effective_max_output(config, provider, settings, colleague)
     reserve = max(settings.colleague_context_reserve_tokens, output)
@@ -1166,7 +1195,8 @@ _PLAN_CHECK_CODES = {
     "chatgpt_quota": "quota_exceeded",
     "chatgpt_rate_limited": "rate_limited",
     "chatgpt_malformed": "incompatible_format",
-    "chatgpt_incomplete": "empty_response",
+    "chatgpt_incomplete": "chatgpt_incomplete",
+    "chatgpt_limit": "output_limit",
     "chatgpt_refused": "empty_response",
     "chatgpt_tool_call": "empty_response",
 }
@@ -1388,7 +1418,7 @@ def complete(
     revision: ColleagueRevision | None = None
     pinned = snapshot is not None
     binding = db.scalar(select(plan_chat.ChatPlan).where(
-        plan_chat.ChatPlan.colleague_id == colleague_id)) if colleague_id else None
+        plan_chat.ChatPlan.colleague_id == colleague_id, plan_chat.ChatPlan.shared_consent.is_(False))) if colleague_id else None
     if binding and (not pinned or chat_run is None):
         plan_chat.deny("chatgpt_access", 403)
     if colleague_id is not None:
@@ -1434,12 +1464,12 @@ def complete(
             raise _override_mismatch("temperature differs from the run snapshot")
         if (
             max_tokens is not None
-            and int(max_tokens) != int(params.get("max_tokens", max_tokens))
+            and max_tokens != params.get("max_tokens", max_tokens)
         ):
             raise _override_mismatch("max_tokens differs from the run snapshot")
         model_config_id = snapshot_config
         temperature = float(params.get("temperature", 0.7))
-        max_tokens = int(params.get("max_tokens", 0))
+        max_tokens = params.get("max_tokens") or None
     else:
         if revision is not None:
             model_config_id = model_config_id or revision.model_config_id
@@ -1491,7 +1521,8 @@ def complete(
 
     plan = None
     if binding or provider.kind == plan_chat.KIND:
-        if (not binding or provider.kind != plan_chat.KIND or provider.id != binding.provider_id
+        if (not pinned or chat_run is None or provider.kind != plan_chat.KIND
+                or (binding and provider.id != binding.provider_id)
                 or purpose != "chat" or tools or chat_run.colleague_id != colleague_id
                 or chat_run.project_id != project_id or config.model_id != chat_run.requested_model_id
                 or provider.base_url != plan_chat.oauth.RESOURCE or provider.api_key_encrypted
@@ -1507,6 +1538,8 @@ def complete(
     max_tokens = effective_max_output(config, provider, settings, max_tokens)
 
     prompt_text = json.dumps(messages, ensure_ascii=False, sort_keys=True)
+    if tools:
+        prompt_text += json.dumps(tools, ensure_ascii=False, sort_keys=True)
     fingerprint = prompt_fingerprint(messages)
     known_cost = not plan and cost_is_known(config)
     if known_cost:
@@ -1641,11 +1674,13 @@ def complete(
                               proxy_url=proxy_url) as client:
                 mark("dispatch", outcome="running")
                 content = plan_chat.request_text(client, token, config.model_id, messages,
-                                                 max_chars=min(20000, max_tokens * 4), metrics=metrics,
-                                                 session_id=plan_chat.plan_session_id(plan))
+                                                 max_chars=plan_chat.MAX_RESPONSE_CHARS, metrics=metrics,
+                                                 session_id=plan_chat.plan_session_id(plan, chat_run))
             actual_model_id = metrics.get("model", "unknown")
             prompt_tokens = metrics.get("input_tokens")
             completion_tokens = metrics.get("output_tokens")
+            if completion_tokens is not None and completion_tokens > max_tokens:
+                plan_chat.deny("chatgpt_limit")
             latency_ms = int(round((time.perf_counter() - started) * 1000))
         else:
             headers = _request_headers(provider, settings)

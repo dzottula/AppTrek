@@ -149,7 +149,8 @@ def build_context(
     divisor = max(1, settings.gateway_prompt_chars_per_token)
     if token_limit is None:
         model = db.get(ModelConfig, revision.model_config_id)
-        token_limit = min(model.context_window, model.context_window_declared or model.context_window)
+        from app.services.gateway import context_limit
+        token_limit = context_limit(model)
     reserve = max(settings.colleague_context_reserve_tokens, answer_reserve or 0)
     schemas = _estimate_tokens(json.dumps(tools, ensure_ascii=False), divisor) if tools else 0
     budget_chars = max(0, (token_limit - reserve - schemas) * divisor - len(POLICY_TEXT) - 500)

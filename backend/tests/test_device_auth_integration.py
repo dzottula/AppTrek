@@ -527,7 +527,7 @@ def test_model_check_of_a_plan_model_goes_through_the_owner_binding(
     assert [(c["id"], c["model_id"], c["provider_id"]) for c in listed] == [
         (str(config_id), "gpt-synthetic", str(plan.provider_id))]
     assert listed[0]["limits"]["max_output"] == {
-        "model": None, "provider": 1024, "colleague": 1024, "effective": 1024}
+        "model": None, "provider": None, "colleague": None, "effective": 2048}
 
     def check() -> dict:
         response = client.post(url, json={}, headers=headers)
@@ -968,7 +968,7 @@ def test_plan_provider_lists_account_auth_and_counts_its_models(client, csrf_and
 
     listed = client.get("/api/v1/model-providers").json()["providers"]
     assert [(p["id"], p["kind"], p["auth_method"], p["auth_methods"]) for p in listed] == [
-        (str(plan.provider_id), "chatgpt_plan", "siwc", ["account"])
+        (str(plan.provider_id), "chatgpt_plan", "siwc", ["account", "api_key"])
     ]
     assert listed[0]["project_id"] == str(plan.project_id)
     assert (listed[0]["models_total"], listed[0]["models_enabled"]) == (1, 1)
@@ -981,7 +981,7 @@ def test_plan_provider_lists_account_auth_and_counts_its_models(client, csrf_and
     )
     assert toggled.status_code == 200, toggled.text
     assert toggled.json()["provider"]["is_enabled"] is False
-    assert toggled.json()["provider"]["auth_methods"] == ["account"]
+    assert toggled.json()["provider"]["auth_methods"] == ["account", "api_key"]
     assert (toggled.json()["provider"]["models_total"], toggled.json()["provider"]["models_enabled"]) == (1, 1)
     assert toggled.json()["provider"]["project_id"] == str(plan.project_id)
     assert client.post(path + "status", headers=headers).json()["connected"] is True
@@ -1030,3 +1030,57 @@ def test_provider_login_without_project(client, csrf_and_owner, session_factory,
         assert not any(m.is_enabled for m in models)
     assert client.post(account + "disconnect", headers=headers).json()["connected"] is False
     assert not client.post(account + "status", headers=headers).json()["connected"]
+
+
+def test_change_method_in_place(client, csrf_and_owner, session_factory, codex, routed):
+    headers = {"X-CSRF-Token": csrf_and_owner[0]}
+    url = "/api/v1/model-providers"
+    key = dict(name="Fixture", kind="openai_responses", base_url="https://fixture.invalid/v1", api_key="fixture")
+    created = client.post(url, json=key, headers=headers)
+    assert created.status_code == 201, created.text
+    provider_id = created.json()["provider"]["id"]
+    path = f"/api/v1/model-accounts/{provider_id}/"
+    url += "/" + provider_id
+
+    def start():
+        res = client.post(path+"start", json={"consent": True, "shared": True}, headers=headers)
+        assert res.status_code == 200, res.text
+        return {"operation_id": res.json()["operation_id"]}
+
+    op = start()
+    assert client.post(path+"cancel", json=op, headers=headers).status_code == 200
+    assert client.get("/api/v1/model-providers").json()["providers"][0]["has_api_key"]
+    op = start()
+    assert _poll(client, path, headers, op["operation_id"]).json()["state"] == "authorized"
+    result = client.post(path+"finish", json={**op, "name": "Fixture"}, headers=headers)
+    assert result.status_code == 200, result.text
+    assert result.json()["provider_id"] == provider_id
+    assert client.post(path+"status", headers=headers).json()["shared_consent"]
+    assert client.patch(url, json=key, headers=headers).status_code == 403
+    assert client.patch(url, json={**key, "api_key": "", "switch_to_key": True}, headers=headers).status_code == 422
+    assert client.post(path+"status", headers=headers).json()["connected"]
+    pending = start()
+    assert client.post(path+"disconnect", headers=headers).status_code == 200
+    assert client.post(path+"finish", json={**pending, "name": "Fixture"}, headers=headers).status_code >= 400
+    assert _plan(session_factory).credentials is None
+    changed = client.patch(url, json={**key, "switch_to_key": True}, headers=headers)
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["provider"]["has_api_key"]
+    assert changed.json()["provider"]["id"] == provider_id
+    assert len(client.get("/api/v1/model-providers").json()["providers"]) == 1
+    assert len(client.get("/api/v1/model-configs").json()["configs"]) == 2
+
+
+def test_confirm_existing_scope_once(client, csrf_and_owner, session_factory, settings, codex, routed, monkeypatch):
+    csrf, _ = csrf_and_owner
+    _, headers, plan = _connected_plan(client, csrf, session_factory, codex, monkeypatch)
+    path = f"/api/v1/model-accounts/{plan.provider_id}/"
+    initial = client.post(path+"status", headers=headers).json()
+    assert initial["connected"] and not initial["shared_consent"]
+    before = len(codex.requests)
+    body = {"consent": True, "shared": True, "consent_version": initial["consent_version"]}
+    assert client.post(path+"confirm-scope", json=body).status_code == 403
+    assert client.post(path+"confirm-scope", json={**body, "consent": False}, headers=headers).status_code == 422
+    assert client.post(path+"confirm-scope", json=body, headers=headers).status_code == 200
+    assert client.post(path+"confirm-scope", json=body, headers=headers).status_code == 409
+    assert _plan(session_factory).shared_consent and len(codex.requests) == before

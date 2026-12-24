@@ -341,9 +341,9 @@ def masked_api_key(provider, settings) -> str | None:
 
 AUTH_METHODS = {
     "openai_compatible": ("none", "api_key"),
-    "openai_responses": ("api_key",),
+    "openai_responses": ("api_key", "account"),
     "anthropic_messages": ("api_key",),
-    "chatgpt_plan": ("account",),
+    "chatgpt_plan": ("account", "api_key"),
 }
 
 
@@ -395,6 +395,10 @@ def model_config_dict(
         "created_at": _iso(config.created_at),
     }
     if settings is not None and provider is not None:
+        payload["runtime_context"] = config.runtime_context
+        payload["reported_output"] = config.reported_output
+        payload["catalog_present"] = config.catalog_present
+        payload["manual_context"] = config.manual_context
         payload["context_window_declared"] = config.context_window_declared
         payload["max_output_tokens"] = config.max_output_tokens
         payload["limits"] = limits_dict(config, provider, revision, settings)

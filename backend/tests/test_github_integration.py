@@ -1051,7 +1051,7 @@ def test_assignment_source_uses_server_base_and_rejects_rebinding(client, fake):
     )
     assert submitted.status_code == 201, submitted.text
     assert submitted.json()["submission"]["repository_snapshot"] == detail["repository_snapshot"]
-    assert _put_repository(client, csrf, project, enabled=False).status_code == 200
+    assert _put_repository(client, csrf, project, token=None, enabled=False).status_code == 200
     assert client.get(path, headers=bearer).status_code == 409
 
 
@@ -1126,3 +1126,27 @@ def test_colleague_bridge_to_independent_review(client, fake, tmp_path):
     events = [json.loads(p.read_bytes()) for p in (tmp_path / "bridge").glob("*.json")]
     assert sorted(e["role"] for e in events if "role" in e) == ["lead", "reviewer"]
     assert next(e for e in events if e.get("role") == "reviewer")["submission_id"] == final["submission_id"]
+
+
+def test_token_requires_explicit_replacement(client, engine):
+    csrf, _ = _bootstrap(client)
+    project = _create_project(client, csrf)
+    _bind(client, csrf, project["id"])
+    url = f"/api/v1/projects/{project['id']}/repository"
+
+    def update(**kw):
+        fields = dict(owner="acme", name="widgets", base_branch="topic", api_base_url=FAKE_BASE_URL)
+        return client.put(url, json={**fields, **kw}, headers={"X-CSRF-Token": csrf})
+
+    def encrypted():
+        with engine.begin() as conn:
+            return conn.scalar(text("select token_encrypted from repository_binding where project_id=:p"),
+                               {"p": project["id"]})
+
+    before = encrypted()
+    assert update(token="autofill").status_code == 422
+    assert update(name="elsewhere").status_code == 422
+    assert update(token=None).status_code == 200
+    assert before and encrypted() == before
+    assert update(token="replacement", replace_token=True).status_code == 200
+    assert encrypted() and before != encrypted()

@@ -44,3 +44,30 @@ server. Send the session CSRF header on each request.
 The model limits response now returns a null `system_limit`. The chosen size
 is bounded by the reported model maximum. `reserve` includes the full effective
 answer allowance and is at least `reserve_floor`. Prompt sizes are estimates.
+
+## Provider and repository changes
+
+- On the account route, start with explicit consent and optional shared=true.
+  The server binds that choice to the pending operation. An existing Responses
+  connection changes method only after the owner completes finish. The provider
+  UUID and model references remain stable. Status reports shared_consent.
+  Older restricted logins remain restricted by default. To extend consent for
+  an existing session without another login, POST confirm-scope with consent
+  and shared set to true and the consent_version returned by status. A provider list entry
+  can expose account_connected separately from a model test result.
+- To switch back, the signed-in owner sends a provider PATCH with switch_to_key,
+  kind openai_responses, base_url and a fresh api_key. Omitting api_key on an
+  ordinary PATCH retains the key only for the same recipient and protocol.
+  An explicit null selects unauthenticated access on a compatible connection.
+- Refresh accepts the stored provider ID only. catalog_present is nullable.
+  Only a complete response establishes absence. A catalog may report both a
+  maximum and a smaller runtime_context. manual_context protects a saved
+  declaration. reported_output, model and provider max_output_tokens and
+  revision max_tokens are independent nullable ceilings. The smallest known
+  ceiling applies within the window. Without one, reserve one quarter of the
+  context up to 8192 tokens, at least one, subject to the prompt reserve floor.
+  A subscription stream has independent resource bounds. Excess usage, when
+  supplied, prevents publication. This does not cap billing at the provider.
+- On PUT /api/v1/projects/{project_id}/repository, omit token or send null to
+  leave it alone. An existing binding requires replace_token=true to accept
+  a replacement or explicit clearing. A changed destination cannot inherit a key.

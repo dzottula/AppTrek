@@ -472,6 +472,11 @@ def parse_text_stream(lines: Iterable[str], *, max_chars: int, metrics=None) -> 
                 _fail("malformed")
             if not isinstance(payload, dict):
                 _fail("malformed")
+            if metrics is not None and payload.get("type") in ("response.incomplete", "response.completed"):
+                response = payload.get("response")
+                details = response.get("incomplete_details") if isinstance(response, dict) else None
+                if isinstance(details, dict) and details.get("reason") in ("max_output_tokens", "max_tokens"):
+                    metrics["output_limited"] = True
             result = accumulator.handle(payload)
             if metrics is not None and payload.get("type") == "response.output_text.delta":
                 import time

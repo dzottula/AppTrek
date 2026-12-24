@@ -282,7 +282,8 @@ def _bind(
     *,
     name: str = "widgets",
     base_branch: str = "main",
-    token: str = TOKEN,
+    token: str | None = TOKEN,
+    replace_token: bool = False,
     enabled: bool = True,
 ) -> None:
     response = client.put(
@@ -292,6 +293,7 @@ def _bind(
             "name": name,
             "base_branch": base_branch,
             "token": token,
+            "replace_token": replace_token,
             "api_base_url": FAKE_BASE_URL,
             "is_enabled": enabled,
         },
@@ -726,7 +728,7 @@ def test_repository_change_moves_pending_publication_to_needs_attention(
     assert reported.json()["publication"]["state"] == "pending"
     calls_before = len(fake.calls)
 
-    _bind(client, setup.csrf, setup.project_id, name="gadgets")
+    _bind(client, setup.csrf, setup.project_id, name="gadgets", token="new-destination", replace_token=True)
     _backdate(session_factory, setup.task_id)
     _tick(session_factory, settings)
 
@@ -760,7 +762,7 @@ def test_base_branch_change_moves_pending_publication_to_needs_attention(
     )
     calls_before = len(fake.calls)
 
-    _bind(client, setup.csrf, setup.project_id, base_branch="develop")
+    _bind(client, setup.csrf, setup.project_id, base_branch="develop", token=None)
     _backdate(session_factory, setup.task_id)
     _tick(session_factory, settings)
 
@@ -788,7 +790,7 @@ def test_token_rotation_with_same_repository_keeps_polling(
         == 201
     )
 
-    _bind(client, setup.csrf, setup.project_id, token="ghp_rotated-token")
+    _bind(client, setup.csrf, setup.project_id, token="ghp_rotated-token", replace_token=True)
     fake.set_compare(MERGE_1, "main", status="ahead")
     _backdate(session_factory, setup.task_id)
     _tick(session_factory, settings)
@@ -964,7 +966,7 @@ def test_disabled_binding_history_still_requires_publication(
     client: TestClient, fake: FakeGitHub
 ):
     setup = _setup(client, fake)
-    _bind(client, setup.csrf, setup.project_id, enabled=False)
+    _bind(client, setup.csrf, setup.project_id, enabled=False, token=None)
 
     blocked = _approve(client, setup.csrf, setup.task_id)
     assert blocked.status_code == 409, blocked.text

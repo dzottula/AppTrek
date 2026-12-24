@@ -1437,7 +1437,7 @@ def _advance(monkeypatch, seconds):
     monkeypatch.setattr(time, "time", lambda: real() + seconds)
 
 
-@pytest.mark.parametrize("mode", ["reply", "disconnect", "quota", "missing", "budget", "revoked", "other", "delegated", "author", "partial", "restart", "staged", "refresh"])
+@pytest.mark.parametrize("mode", ["reply", "shared", "disconnect", "quota", "missing", "budget", "revoked", "other", "delegated", "author", "partial", "restart", "staged", "refresh"])
 def test_chat_plan(client, csrf_and_owner, session_factory, settings, gateway, monkeypatch, mode):
     from app.models.collab import Message
     from app.models.ai_profile import AIProfile
@@ -1648,6 +1648,46 @@ def test_chat_plan(client, csrf_and_owner, session_factory, settings, gateway, m
         stream = "".join("data: " + json.dumps(event) + "\n\n" for event in events)
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=stream)
     gateway.handler = handler
+    if mode == "shared":
+        from app.models.gateway import ModelConfig
+        with session_factory.begin() as db:
+            db.get(ChatPlan, plan.provider_id).shared_consent = True
+            model_id = db.scalar(select(ModelConfig.id).where(ModelConfig.provider_id == plan.provider_id))
+        other = _create_project(client, csrf, "other")
+        other_thread = _create_discussion(client, csrf, other["id"])
+        teammate = _create_colleague(client, csrf, str(model_id))
+        with session_factory.begin() as db:
+            from app.models.gateway import Colleague
+            peer = colleague_runtime.ensure_colleague_participant(db, db.get(Colleague, uuid.UUID(teammate["id"])))
+            upsert_membership(db, participant_id=peer.id,
+                              scope_kind="project", scope_id=uuid.UUID(other["id"]), role="member", now=utcnow())
+        def answer(request):
+            calls.append(request)
+            body = json.loads(request.content)
+            assert request.headers["authorization"] == "Bearer " + saved["access_token"]
+            assert ("@alice" in body["input"][0]["content"]) == (len(calls) == 2)
+            result = "x" * 22000
+            events = [{"type": "response.output_text.delta", "delta": result},
+                      {"type": "response.completed", "response": {"status": "completed", "output": [
+                          {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": result}]}]}}]
+            return httpx.Response(200, headers={"content-type":"text/event-stream"},
+                                  text="".join("data: "+json.dumps(event)+"\n\n" for event in events))
+        gateway.handler = answer
+        for thread, handle in ((discussion, "codex"), (other_thread, "alice")):
+            message = _post_message(client, csrf, thread["id"], "@"+handle+" hello")
+            if handle == "alice":
+                with session_factory.begin() as db:
+                    member = Participant(id=uuid.uuid4(), kind="human", handle="peer", display_name="Peer")
+                    db.add(member)
+                    db.flush()
+                    upsert_membership(db, participant_id=member.id, scope_kind="project",
+                                      scope_id=uuid.UUID(other["id"]), role="member", now=utcnow())
+                    db.get(Message, uuid.UUID(message["id"])).author_participant_id = member.id
+            _run_worker(session_factory, settings, gateway)
+            run = _only_run(client, thread["id"])
+            assert run["status"] == "completed", run
+        assert calls[0].headers["session_id"] != calls[1].headers["session_id"]
+        return
     if mode == "other":
         another = _create_project(client, csrf, "other")
         other = _create_discussion(client, csrf, another["id"])
@@ -1748,3 +1788,27 @@ def test_log_scope_and_retention(client, csrf_and_owner, session_factory):
                          json={"tab":"auth","project":str(project)},
                          headers={"X-CSRF-Token":csrf})
     assert export.status_code == 200 and export.headers["X-Export-Count"] == "0"
+
+
+@pytest.mark.parametrize("window", [24000, 65536, 872000])
+def test_large_document_at_transport(client, csrf_and_owner, session_factory, settings, gateway, window):
+    csrf, _ = csrf_and_owner
+    headers = {"X-CSRF-Token": csrf}
+    _, config, _ = _agent(client, csrf)
+    url = f"/api/v1/model-configs/{config['id']}"
+    assert client.patch(url, json={"context_window": window}, headers=headers).status_code == 200
+    project = _create_project(client, csrf)
+    content = "docx" * 25001
+    result = client.post(f"/api/v1/projects/{project['id']}/documents", headers=headers,
+                         json={"key": "big.md", "title": "Synthetic", "content": content})
+    assert result.status_code == 201, result.text
+    thread = _create_discussion(client, csrf, project["id"])
+    gateway.queue = [{"content": "ok"}]
+    _post_message(client, csrf, thread["id"], "@alice doc:big.md")
+    _run_worker(session_factory, settings, gateway)
+    run = _only_run(client, thread["id"])
+    assert run["status"] == "completed", run
+    manifest = client.get(f"/api/v1/runs/{run['id']}").json()["manifest"]
+    assert manifest["breakdown"]["schemas"] > 0 and manifest["breakdown"]["reserve"] == 512
+    assert manifest["truncated"] == (window == 24000)
+    assert (content in json.dumps(gateway.calls[0]["messages"])) == (window > 24000)
