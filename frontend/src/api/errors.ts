@@ -27,6 +27,11 @@ const REASON_KEYS: Record<string, TranslationKey> = {
   invalid_colleague_config: 'error.invalid_colleague_config',
   colleague_external: 'error.colleague_external',
   external_colleague_required: 'error.external_colleague_required',
+  handle_taken: 'error.handle_taken',
+  handle_reserved: 'error.handle_reserved',
+  transfer_secretary_first: 'error.transfer_secretary_first',
+  transfer_lead_first: 'error.transfer_lead_first',
+  colleague_archived: 'error.colleague_archived',
   network_error: 'error.network',
   http_401: 'error.session_expired',
   http_403: 'error.forbidden',
@@ -37,20 +42,73 @@ export interface DescribedError {
   message: string;
 }
 
+/**
+ * Код причины ошибки: поле reason_code, а при общем коде вида http_409 —
+ * первая причина из reasons[].reason_code (так сервер отдаёт, например,
+ * конфликт handle).
+ */
+export function apiReasonCode(error: unknown): string | null {
+  if (!(error instanceof ApiError)) {
+    return null;
+  }
+  const own = error.reason_code;
+  if (own && !own.startsWith('http_')) {
+    return own;
+  }
+  for (const reason of error.reasons) {
+    if (reason && typeof reason === 'object') {
+      const code = (reason as { reason_code?: unknown }).reason_code;
+      if (typeof code === 'string' && code) {
+        return code;
+      }
+    }
+  }
+  return own;
+}
+
+/**
+ * Свободный handle из ошибки сервера: reasons[].suggestion, иначе первая
+ * похожая на handle подсказка из detail (не тот handle, что отправляли).
+ */
+export function handleSuggestionOf(
+  error: unknown,
+  attempted: string,
+): string | null {
+  if (!(error instanceof ApiError)) {
+    return null;
+  }
+  for (const reason of error.reasons) {
+    if (reason && typeof reason === 'object') {
+      const suggestion = (reason as { suggestion?: unknown }).suggestion;
+      if (typeof suggestion === 'string' && suggestion) {
+        return suggestion;
+      }
+    }
+  }
+  const tokens = error.detail.match(/[a-z0-9][a-z0-9_.-]{2,31}/gi) ?? [];
+  return (
+    tokens.find(
+      (token) =>
+        token.toLowerCase() !== attempted.toLowerCase() && /[0-9_.-]/.test(token),
+    ) ?? null
+  );
+}
+
 export function describeApiError(
   error: unknown,
   t: (key: TranslationKey) => string,
 ): DescribedError {
   if (error instanceof ApiError) {
-    const key = REASON_KEYS[error.reason_code];
+    const code = apiReasonCode(error) ?? error.reason_code;
+    const key = REASON_KEYS[code];
     if (key) {
-      return { code: error.reason_code, message: t(key) };
+      return { code, message: t(key) };
     }
     // Unknown reason codes are shown as-is; never swallowed.
     const message = error.detail
-      ? `${error.reason_code}: ${error.detail}`
-      : error.reason_code;
-    return { code: error.reason_code, message };
+      ? `${code}: ${error.detail}`
+      : code;
+    return { code, message };
   }
 
   if (error instanceof Error) {

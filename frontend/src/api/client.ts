@@ -6,7 +6,9 @@ import type {
   BudgetUpsertRequest,
   Colleague,
   ColleagueCreateRequest,
+  ColleagueHandleAvailability,
   ColleaguePatchRequest,
+  ColleagueRepairResult,
   ColleagueRevision,
   ColleagueRevisionCreateRequest,
   ColleagueRun,
@@ -301,6 +303,13 @@ export interface AppTrekApiClient extends SystemApiClient {
     body: ColleagueRevisionCreateRequest,
   ) => Promise<ColleagueRevision>;
   disableColleague: (colleagueId: string) => Promise<Colleague>;
+  enableColleague: (colleagueId: string) => Promise<Colleague>;
+  archiveColleague: (colleagueId: string) => Promise<Colleague>;
+  restoreColleague: (colleagueId: string) => Promise<Colleague>;
+  checkColleagueHandle: (
+    handle: string,
+  ) => Promise<ColleagueHandleAvailability>;
+  repairColleagueParticipants: () => Promise<ColleagueRepairResult>;
   completeColleague: (
     colleagueId: string,
     body: CompleteRequest,
@@ -1095,6 +1104,44 @@ export const apiClient: AppTrekApiClient = {
         { method: 'POST' },
       ),
       'colleague',
+    ),
+
+  enableColleague: async (colleagueId) =>
+    unwrap(
+      await request<{ colleague: Colleague }>(
+        `/api/v1/colleagues/${colleagueId}/enable`,
+        { method: 'POST' },
+      ),
+      'colleague',
+    ),
+
+  archiveColleague: async (colleagueId) =>
+    unwrap(
+      await request<{ colleague: Colleague }>(
+        `/api/v1/colleagues/${colleagueId}/archive`,
+        { method: 'POST' },
+      ),
+      'colleague',
+    ),
+
+  restoreColleague: async (colleagueId) =>
+    unwrap(
+      await request<{ colleague: Colleague }>(
+        `/api/v1/colleagues/${colleagueId}/restore`,
+        { method: 'POST' },
+      ),
+      'colleague',
+    ),
+
+  checkColleagueHandle: (handle) =>
+    request<ColleagueHandleAvailability>(
+      `/api/v1/colleagues/handle-availability?handle=${encodeURIComponent(handle)}`,
+    ),
+
+  repairColleagueParticipants: () =>
+    request<ColleagueRepairResult>(
+      '/api/v1/colleagues/participants/repair',
+      { method: 'POST' },
     ),
 
   completeColleague: (colleagueId, body) =>

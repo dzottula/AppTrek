@@ -95,6 +95,7 @@ export const testParticipant: Participant = {
   kind: 'human',
   display_name: 'Owner',
   archived: false,
+  colleague_id: null,
 };
 
 export const testMe: MeResponse = {
@@ -491,6 +492,28 @@ export function makeApi(
     disableColleague: vi
       .fn()
       .mockResolvedValue(makeColleague({ status: 'disabled' })),
+    enableColleague: vi
+      .fn()
+      .mockResolvedValue(makeColleague({ status: 'active' })),
+    archiveColleague: vi
+      .fn()
+      .mockResolvedValue(makeColleague({ status: 'archived', archived: true })),
+    restoreColleague: vi
+      .fn()
+      .mockResolvedValue(makeColleague({ status: 'active', archived: false })),
+    checkColleagueHandle: vi.fn((handle: string) =>
+      Promise.resolve({
+        handle,
+        available: true,
+        reason_code: null,
+        suggestion: null,
+      }),
+    ),
+    repairColleagueParticipants: vi.fn().mockResolvedValue({
+      linked: [],
+      linked_count: 0,
+      with_participant: 0,
+    }),
     completeColleague: vi
       .fn()
       .mockResolvedValue({ run: makeRun(), content: 'hello!' }),
@@ -717,8 +740,11 @@ export function makeColleague(overrides: Partial<Colleague> = {}): Colleague {
     portrait_path: null,
     role: 'developer',
     status: 'active',
+    archived: false,
     kind: 'internal',
     participant_id: null,
+    external_model: null,
+    external_harness: null,
     created_at: '2026-01-01T00:00:00+00:00',
     revision: makeRevision(),
     ...overrides,
