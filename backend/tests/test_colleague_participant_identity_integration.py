@@ -301,11 +301,14 @@ def test_human_with_ai_prefixed_handle_is_never_adopted(engine, session_factory)
     assert kind == "human" and still_free
 
 
-def test_orphan_ai_participant_with_derived_handle_is_adopted_stably(
-    engine, session_factory
-):
-    """AI-участник с точным производным хендлом без владельца принимается и
-    остаётся той же личностью при повторном вызове (стабильность ADR-050)."""
+def test_orphan_ai_participant_is_never_adopted(engine, session_factory):
+    """Сиротский AI-участник с производным хендлом НЕ принимается чужим
+    коллегой: это молча присвоило бы чужую личность (UUID, история, членства).
+
+    Коллега получает НОВУЮ личность на следующем свободном детерминированном
+    хендле, сирота остаётся нетронутым и несвязанным; повторный вызов
+    возвращает ту же новую личность (стабильность ADR-050).
+    """
 
     owner = _seed_owner(engine)
     colleague = _insert_colleague(engine, owner, handle="bob")
@@ -316,12 +319,127 @@ def test_orphan_ai_participant_with_derived_handle_is_adopted_stably(
             db, db.get(Colleague, colleague)
         )
         db.commit()
-    assert first.id == orphan
+
+    assert first.id != orphan
+    assert first.kind == "ai"
+    assert first.handle != "ai_bob"
+    assert 3 <= len(first.handle) <= 32
+    assert _linked_participant(engine, colleague)["id"] == first.id
+    # Сирота не тронут: тот же хендл и ни с одной коллегой не связан.
+    with engine.begin() as connection:
+        orphan_handle, still_free = connection.execute(
+            text(
+                "SELECT p.handle, NOT EXISTS ("
+                "  SELECT 1 FROM colleague c "
+                "  WHERE c.participant_id = p.id"
+                ") FROM participant p WHERE p.id = :id"
+            ),
+            {"id": orphan},
+        ).one()
+    assert orphan_handle == "ai_bob" and still_free
+
     with session_factory() as db:
         second = colleague_runtime.ensure_colleague_participant(
             db, db.get(Colleague, colleague)
         )
-    assert second.id == orphan
+    assert second.id == first.id
+
+
+def test_archived_orphan_ai_participant_is_never_adopted(
+    engine, session_factory
+):
+    """Архивный сиротский AI-участник так же недостижим: «архивность» не даёт
+    права присваивать его личность другому коллеге."""
+
+    owner = _seed_owner(engine)
+    colleague = _insert_colleague(engine, owner, handle="bob")
+    orphan = _insert_participant(engine, handle="ai_bob", kind="ai")
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE participant SET archived_at = now() WHERE id = :id"
+            ),
+            {"id": orphan},
+        )
+
+    with session_factory() as db:
+        participant = colleague_runtime.ensure_colleague_participant(
+            db, db.get(Colleague, colleague)
+        )
+        db.commit()
+
+    assert participant.id != orphan
+    assert participant.kind == "ai"
+    assert participant.handle != "ai_bob"
+    assert 3 <= len(participant.handle) <= 32
+    assert _linked_participant(engine, colleague)["id"] == participant.id
+    # Архивный сирота не привязан ни к кому.
+    with engine.begin() as connection:
+        still_free = connection.execute(
+            text(
+                "SELECT NOT EXISTS ("
+                "  SELECT 1 FROM colleague c "
+                "  WHERE c.participant_id = p.id"
+                ") FROM participant p WHERE p.id = :id"
+            ),
+            {"id": orphan},
+        ).scalar()
+    assert still_free
+
+
+def test_two_colleagues_never_share_an_orphan(engine, session_factory):
+    """Два коллеги с пересечением производного хендла никогда не делят
+    сиротский AI-участник: каждый получает собственную новую личность, и
+    сирота остаётся без владельца."""
+
+    owner = _seed_owner(engine)
+    colleague_a = _insert_colleague(engine, owner, handle="shared")
+    colleague_b = _insert_colleague(engine, owner, handle="shared-2")
+    orphan = _insert_participant(engine, handle="ai_shared", kind="ai")
+
+    with session_factory() as db:
+        first = colleague_runtime.ensure_colleague_participant(
+            db, db.get(Colleague, colleague_a)
+        )
+        db.commit()
+    # Базовый хендл «ai_shared» занят сиротой, поэтому «shared» уходит на
+    # следующий детерминированный кандидат.
+    assert first.id != orphan
+    assert first.kind == "ai"
+    assert first.handle != "ai_shared"
+    assert _linked_participant(engine, colleague_a)["id"] == first.id
+
+    with session_factory() as db:
+        second = colleague_runtime.ensure_colleague_participant(
+            db, db.get(Colleague, colleague_b)
+        )
+        db.commit()
+    assert second.id != orphan
+    assert second.id != first.id
+    assert _linked_participant(engine, colleague_b)["id"] == second.id
+
+    # Сирота по-прежнему без владельца.
+    with engine.begin() as connection:
+        still_free = connection.execute(
+            text(
+                "SELECT NOT EXISTS ("
+                "  SELECT 1 FROM colleague c "
+                "  WHERE c.participant_id = p.id"
+                ") FROM participant p WHERE p.id = :id"
+            ),
+            {"id": orphan},
+        ).scalar()
+        shared_count = connection.execute(
+            text(
+                "SELECT count(*) FROM ("
+                "  SELECT participant_id FROM colleague "
+                "  WHERE participant_id IS NOT NULL "
+                "  GROUP BY participant_id HAVING count(*) > 1"
+                ") AS duplicated"
+            )
+        ).scalar()
+    assert still_free
+    assert shared_count == 0
 
 
 # --- Идемпотентность --------------------------------------------------------
