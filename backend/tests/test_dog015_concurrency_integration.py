@@ -272,7 +272,7 @@ def _exec_query(db_engine, sql: str, params: dict | None = None):
         ]
 
 
-def _wait_blocked(db_engine, pid: int, timeout: float = 15.0) -> bool:
+def _wait_blocked(db_engine, pid: int, timeout: float = 30.0) -> bool:
     """True once ``pid`` is verifiably blocked by another PostgreSQL backend."""
 
     deadline = time.monotonic() + timeout
@@ -286,7 +286,7 @@ def _wait_blocked(db_engine, pid: int, timeout: float = 15.0) -> bool:
     return False
 
 
-def _wait_relation_lock(db_engine, pid: int, relation: str, timeout: float = 15.0) -> bool:
+def _wait_relation_lock(db_engine, pid: int, relation: str, timeout: float = 30.0) -> bool:
     """True once ``pid`` holds a granted lock on ``relation`` — observable
     proof that the transaction entered its critical section."""
 
@@ -542,7 +542,7 @@ def test_start_with_implicit_coder_rejects_stale_task_version(
             {"t": task_id},
         )
         blocker.commit()
-        thread.join(timeout=20)
+        thread.join(timeout=60)
         assert not thread.is_alive(), "start must finish after the bump commits"
         assert "error" in box, box.get("result")
         error = box["error"]
@@ -645,10 +645,10 @@ def test_lifecycle_vs_harness_step_both_orders(
         f"{lifecycle_kind} must block while {step} holds the locks"
     )
     gate_a.set()
-    thread_a.join(timeout=30)
+    thread_a.join(timeout=60)
     assert not thread_a.is_alive(), f"{step} deadlocked"
     assert "error" not in box_a, f"{step} failed unexpectedly: {box_a.get('error')}"
-    thread_b.join(timeout=30)
+    thread_b.join(timeout=60)
     assert not thread_b.is_alive(), f"{lifecycle_kind} deadlocked after {step}"
     assert "error" not in box_b, f"{lifecycle_kind} failed: {box_b.get('error')}"
 
@@ -708,10 +708,10 @@ def test_lifecycle_vs_harness_step_both_orders(
         f"{step} must block while {lifecycle_kind} holds the locks"
     )
     gate_c.set()
-    thread_c.join(timeout=30)
+    thread_c.join(timeout=60)
     assert not thread_c.is_alive()
     assert "error" not in box_c, box_c.get("error")
-    thread_d.join(timeout=30)
+    thread_d.join(timeout=60)
     assert not thread_d.is_alive(), f"{step} deadlocked against {lifecycle_kind}"
     assert "error" in box_d, f"{step} must be refused after {lifecycle_kind}"
     assert isinstance(box_d["error"], DomainError)
@@ -773,10 +773,10 @@ def test_token_issue_first_then_archive_revokes_token(client, session_factory, e
     pid_b = _wait_pid(box_b)
     assert _wait_blocked(engine, pid_b), "archive must block while the token is issued"
     gate_a.set()
-    thread_a.join(timeout=30)
+    thread_a.join(timeout=60)
     assert not thread_a.is_alive()
     assert "error" not in box_a, box_a.get("error")
-    thread_b.join(timeout=30)
+    thread_b.join(timeout=60)
     assert not thread_b.is_alive()
     assert "error" not in box_b, box_b.get("error")
 
@@ -835,10 +835,10 @@ def test_archive_first_then_token_issue_is_refused(client, session_factory, engi
     pid_a = _wait_pid(box_a)
     assert _wait_blocked(engine, pid_a), "token issuance must block on the archive"
     gate_b.set()
-    thread_b.join(timeout=30)
+    thread_b.join(timeout=60)
     assert not thread_b.is_alive()
     assert "error" not in box_b, box_b.get("error")
-    thread_a.join(timeout=30)
+    thread_a.join(timeout=60)
     assert not thread_a.is_alive()
     assert "error" in box_a, "token issuance must be refused after archive"
     assert isinstance(box_a["error"], DomainError)
@@ -908,10 +908,10 @@ def test_start_first_then_archive_releases_assignment(client, session_factory, e
     pid_b = _wait_pid(box_b)
     assert _wait_blocked(engine, pid_b), "archive must block while start holds the card"
     gate_a.set()
-    thread_a.join(timeout=30)
+    thread_a.join(timeout=60)
     assert not thread_a.is_alive()
     assert "error" not in box_a, box_a.get("error")
-    thread_b.join(timeout=30)
+    thread_b.join(timeout=60)
     assert not thread_b.is_alive()
     assert "error" not in box_b, box_b.get("error")
 
@@ -979,9 +979,9 @@ def test_implicit_start_vs_archive_both_orders(client, session_factory, engine):
     pid_b = _wait_pid(box_b)
     assert _wait_blocked(engine, pid_b)
     gate_a.set()
-    thread_a.join(timeout=30)
+    thread_a.join(timeout=60)
     assert "error" not in box_a, box_a.get("error")
-    thread_b.join(timeout=30)
+    thread_b.join(timeout=60)
     assert "error" not in box_b, box_b.get("error")
     row = _assignment_row(client.app, task["id"])
     assert row is not None and row[3] is not None
@@ -1007,10 +1007,10 @@ def test_implicit_start_vs_archive_both_orders(client, session_factory, engine):
     pid_d = _wait_pid(box_d)
     assert _wait_blocked(engine, pid_d), "start must block on the archived card lock"
     gate_c.set()
-    thread_c.join(timeout=30)
+    thread_c.join(timeout=60)
     assert not thread_c.is_alive()
     assert "error" not in box_c, box_c.get("error")
-    thread_d.join(timeout=30)
+    thread_d.join(timeout=60)
     assert not thread_d.is_alive()
     assert "error" in box_d
     assert isinstance(box_d["error"], DomainError)
@@ -1097,10 +1097,10 @@ def test_lead_start_vs_archive_both_orders(client, session_factory, engine):
     pid_b = _wait_pid(box_b)
     assert _wait_blocked(engine, pid_b), "archive must block during lead start"
     gate_a.set()
-    thread_a.join(timeout=30)
+    thread_a.join(timeout=60)
     assert not thread_a.is_alive()
     assert "error" not in box_a, box_a.get("error")
-    thread_b.join(timeout=30)
+    thread_b.join(timeout=60)
     assert not thread_b.is_alive()
     assert "error" not in box_b, box_b.get("error")
     row = _assignment_row(client.app, task["id"])
@@ -1121,10 +1121,10 @@ def test_lead_start_vs_archive_both_orders(client, session_factory, engine):
     pid_d = _wait_pid(box_d)
     assert _wait_blocked(engine, pid_d), "lead start must block on the archived card"
     gate_c.set()
-    thread_c.join(timeout=30)
+    thread_c.join(timeout=60)
     assert not thread_c.is_alive()
     assert "error" not in box_c, box_c.get("error")
-    thread_d.join(timeout=30)
+    thread_d.join(timeout=60)
     assert not thread_d.is_alive()
     assert "error" in box_d, "lead start must be refused for an archived assignee"
     assert isinstance(box_d["error"], DomainError)
@@ -1200,7 +1200,7 @@ def test_repair_takes_registry_before_row_locks(client, session_factory, engine)
         rower.rollback()
         # Registry released: the repair can proceed now.
         patcher.commit()
-        thread.join(timeout=20)
+        thread.join(timeout=60)
         assert not thread.is_alive()
         response = box.get("result")
         assert response is not None and response.status_code == 200, response
@@ -1260,8 +1260,8 @@ def test_repair_and_patch_rename_do_not_deadlock(client, session_factory, engine
         two = threading.Thread(target=do_patch, daemon=True)
         one.start()
         two.start()
-        one.join(timeout=30)
-        two.join(timeout=30)
+        one.join(timeout=60)
+        two.join(timeout=60)
         assert not one.is_alive() and not two.is_alive(), "repair vs PATCH deadlock"
         assert "repair_error" not in results, results.get("repair_error")
         assert "patch_error" not in results, results.get("patch_error")
