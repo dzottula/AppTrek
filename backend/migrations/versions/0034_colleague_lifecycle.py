@@ -50,6 +50,59 @@ def upgrade():
             "colleague",
             "status IN ('active', 'disabled', 'archived')",
         )
+    _reconcile_existing_data(op.get_bind())
+
+
+def _reconcile_existing_data(connection):
+    """Review #5: old pairs already present before 0034 must not stay split.
+
+    Data written before this release may contain a colleague whose linked
+    participant is archived while the colleague is still active/disabled, or
+    API tokens issued to an archived participant (and its assignments). The
+    archive side wins: the colleague is moved to ``archived`` and tokens /
+    sessions of archived participants are revoked. The reconciliation only
+    touches inconsistent rows, never removes them: colleague history,
+    revisions, tasks and statistics stay untouched, so re-running the
+    migration on a consistent database changes nothing.
+    """
+
+    inspector = sa.inspect(connection)
+    tables = set(inspector.get_table_names())
+    if not {"colleague", "participant"} <= tables:
+        return
+    connection.execute(
+        sa.text(
+            "UPDATE colleague c SET status = 'archived' "
+            "FROM participant p "
+            "WHERE c.participant_id = p.id "
+            "AND p.archived_at IS NOT NULL "
+            "AND c.status <> 'archived'"
+        )
+    )
+    if "api_token" in tables and "assignment" in tables:
+        connection.execute(
+            sa.text(
+                "UPDATE api_token SET revoked_at = now() "
+                "WHERE revoked_at IS NULL AND ("
+                " assignment_id IN ("
+                "  SELECT a.id FROM assignment a "
+                "  JOIN participant p ON p.id = a.participant_id "
+                "  WHERE p.archived_at IS NOT NULL) "
+                " OR participant_id IN ("
+                "  SELECT p.id FROM participant p "
+                "  WHERE p.archived_at IS NOT NULL))"
+            )
+        )
+    if "session" in tables:
+        connection.execute(
+            sa.text(
+                "UPDATE session s SET revoked_at = now() "
+                "FROM participant p "
+                "WHERE s.participant_id = p.id "
+                "AND p.archived_at IS NOT NULL "
+                "AND s.revoked_at IS NULL"
+            )
+        )
 
 
 def downgrade():
