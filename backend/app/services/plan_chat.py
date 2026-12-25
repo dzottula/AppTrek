@@ -154,7 +154,7 @@ def _response_lines(response):
 CODEX = oauth.CHATGPT + "/backend-api/codex"
 CODEX_RESPONSES = CODEX + "/responses"
 CODEX_MODELS = CODEX + "/models"
-CODEX_CLIENT_VERSION = "0.155.0"
+CODEX_CLIENT_VERSION = "0.180.0"
 
 
 MAX_RESPONSE_CHARS = 4 * 1024 * 1024
