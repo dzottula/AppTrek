@@ -186,6 +186,76 @@ small,
   font-weight: 800;
 }
 
+/* === Фирменный логотип (UX-BRAND-01) ===================================== */
+
+.brand-logo {
+  display: block;
+  height: auto;
+  flex: none;
+}
+
+/* Sidebar: горизонтальный логотип на широком desktop (235px), знак —
+   при сужении до 170px. */
+.brand .brand-full {
+  width: 172px;
+}
+
+.brand .brand-compact {
+  display: none;
+  width: 34px;
+}
+
+/* Компактный знак в мобильной шапке рядом с кнопкой меню. */
+.top-brand {
+  display: none;
+}
+
+.top-brand .brand-logo-mark {
+  width: 34px;
+}
+
+@media (max-width: 800px) {
+  .brand .brand-full {
+    display: none;
+  }
+
+  .brand .brand-compact {
+    display: block;
+  }
+}
+
+@media (max-width: 530px) {
+  .top-brand {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  /* Мобильный drawer показывает горизонтальный логотип, как на desktop:
+     компактный знак на ≤530px живёт в шапке. */
+  .side .brand .brand-full {
+    display: block;
+  }
+
+  .side .brand .brand-compact {
+    display: none;
+  }
+}
+
+/* Гостевая шапка: горизонтальный логотип вместо текстовой заглушки. */
+.guest-topbar .brand-logo-horizontal {
+  width: 160px;
+}
+
+/* Экран входа: вертикальный логотип со слоганом, по центру карточки. */
+.auth-brand {
+  display: flex;
+  justify-content: center;
+}
+
+.auth-brand .brand-logo-tagline {
+  width: min(340px, 100%);
+}
+
 .nav {
   /* <a> по умолчанию inline: без блока width:100% не действует, и пункты
      навигации слипаются в строку. Каждый пункт — отдельная строка. */

@@ -50,7 +50,7 @@ import { useI18n } from './i18n';
 import type { TranslationKey } from './i18n/ru';
 import { EventStreamProvider } from './realtime/EventStreamProvider';
 import { useTheme } from './theme/ThemeProvider';
-import { Button, IconButton, LoadingState, ErrorState } from './shared/ui';
+import { BrandLogo, Button, IconButton, LoadingState, ErrorState } from './shared/ui';
 import { IconLanguage, IconTheme, ToastProvider } from './shared/ui';
 import { useContextPanel } from './app/context/ContextPanelProvider';
 
@@ -61,10 +61,7 @@ function GuestTopbar() {
   return (
     <header className="guest-topbar">
       <Link className="brand" to="/login">
-        <span className="logo" aria-hidden="true">
-          A
-        </span>
-        <span className="brand-text">{t('app.name')}</span>
+        <BrandLogo variant="horizontal" />
       </Link>
       <div className="controls">
         <IconButton
