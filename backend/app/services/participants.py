@@ -58,13 +58,28 @@ def derive_handle(email: str) -> str:
     return base[:HANDLE_MAX_LENGTH]
 
 
+def _handle_used(db: Session, handle: str) -> bool:
+    """Review #4: colleague handles, participant handles and reserved
+    mentions share one public mention namespace."""
+
+    if find_participant_by_handle(db, handle) is not None:
+        return True
+    from app.models.gateway import Colleague
+
+    if db.scalar(select(Colleague.id).where(Colleague.handle == handle)) is not None:
+        return True
+    if db.scalar(text("select 1 from reserved_mention where handle=:h"), {"h": handle}):
+        return True
+    return False
+
+
 def unique_handle(db: Session, email: str) -> str:
     """Return a handle derived from ``email`` that is not yet taken."""
 
     base = derive_handle(email)
     candidate = base
     suffix_number = 1
-    while find_participant_by_handle(db, candidate) is not None:
+    while _handle_used(db, candidate):
         suffix_number += 1
         suffix = f"-{suffix_number}"
         candidate = (
@@ -93,8 +108,26 @@ def create_human(
     password_hash: str,
     now: datetime,
 ) -> tuple[Participant, HumanAccount]:
+    # Review #4: a human name takes the shared registry lock and must be free
+    # in BOTH namespaces (participants and colleague cards) plus the reserve,
+    # so uniqueness never depends on the creation order.
+    db.execute(text("select pg_advisory_xact_lock(hashtext('mention-registry'))"))
     if db.scalar(text("select 1 from reserved_mention where handle=:h"), {"h": handle}):
         raise DomainError(status_code=409, reason_code="handle_reserved", message="handle reserved")
+    from app.models.gateway import Colleague
+
+    if db.scalar(select(Colleague.id).where(Colleague.handle == handle)) is not None:
+        raise DomainError(
+            status_code=409,
+            reason_code="handle_taken",
+            message=f"handle '{handle}' is already taken by a colleague",
+        )
+    if find_participant_by_handle(db, handle) is not None:
+        raise DomainError(
+            status_code=409,
+            reason_code="handle_taken",
+            message=f"handle '{handle}' is already taken",
+        )
     participant = Participant(
         id=uuid.uuid4(),
         kind="human",
@@ -175,6 +208,13 @@ def archive_participant(
 
     from app.services.project_lead import protect, deny
     from app.models.gateway import Colleague
+    # Review #3 / deadlock fix: canonical row-lock order for both archive
+    # entry points is Colleague -> Participant -> Task -> Assignment.
+    db.execute(
+        select(Colleague)
+        .where(Colleague.participant_id == participant.id)
+        .with_for_update()
+    ).scalar_one_or_none()
     db.refresh(participant, with_for_update=True)
     protect(db, participant.id)
     if db.scalar(select(Colleague.id).where(Colleague.participant_id == participant.id,
@@ -217,19 +257,49 @@ def archive_participant(
         .values(consumed_at=now, locked_at=now)
     )
 
-    assignments = list(
-        db.execute(
-            select(Assignment).where(
+    assignment_ids = [
+        row[0]
+        for row in db.execute(
+            select(Assignment.id)
+            .where(
                 Assignment.participant_id == participant.id,
                 Assignment.released_at.is_(None),
             )
-        ).scalars()
-    )
+            .order_by(Assignment.id)
+        ).all()
+    ]
+    if assignment_ids:
+        # Lock order Task -> Assignment, same as the harness load path.
+        locked_tasks = list(
+            db.execute(
+                select(Task)
+                .where(
+                    Task.id.in_(
+                        select(Assignment.task_id).where(
+                            Assignment.id.in_(assignment_ids)
+                        )
+                    )
+                )
+                .order_by(Task.id)
+                .with_for_update()
+            ).scalars()
+        )
+        tasks_by_id = {locked.id: locked for locked in locked_tasks}
+        assignments = list(
+            db.execute(
+                select(Assignment)
+                .where(Assignment.id.in_(assignment_ids))
+                .order_by(Assignment.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ).scalars()
+        )
+    else:
+        tasks_by_id = {}
+        assignments = []
     for assignment in assignments:
         assignment.released_at = now
-        task = db.execute(
-            select(Task).where(Task.id == assignment.task_id).with_for_update()
-        ).scalar_one_or_none()
+        task = tasks_by_id.get(assignment.task_id)
         if task is None or task.assignee_participant_id != participant.id:
             continue
         from_state = task.state

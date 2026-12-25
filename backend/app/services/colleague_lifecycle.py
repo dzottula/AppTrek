@@ -222,8 +222,16 @@ def restore(db: Session, colleague: Colleague) -> bool:
         return False
     colleague.status = "active"
     participant = linked_participant(db, colleague)
-    if participant is not None and participant.archived_at is not None:
-        participant.archived_at = None
+    if participant is not None:
+        # Lock order Colleague -> Participant, then un-archive.
+        db.execute(
+            select(Participant)
+            .where(Participant.id == participant.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).scalar_one()
+        if participant.archived_at is not None:
+            participant.archived_at = None
     db.flush()
     return True
 

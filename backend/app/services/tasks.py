@@ -1216,6 +1216,31 @@ def run_command(
             message=f"unknown command '{command}'",
         )
 
+    if command == "start":
+        # Review #3: a concurrent disable/archive must be serialized with the
+        # assignment INSERT. Canonical row-lock order is Colleague -> Task ->
+        # Assignment: take the executor's colleague lock BEFORE the task row
+        # and hold it until commit, then re-read the status under the lock.
+        candidate = assignee_participant_id
+        if candidate is None:
+            raw_task = db.get(Task, task_id)
+            if raw_task is not None and raw_task.team:
+                coder = raw_task.team.get("coder")
+                if coder:
+                    try:
+                        candidate = uuid.UUID(str(coder))
+                    except (TypeError, ValueError):
+                        candidate = None
+        if candidate is not None:
+            from app.models.gateway import Colleague
+
+            db.execute(
+                select(Colleague)
+                .where(Colleague.participant_id == candidate)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ).scalar_one_or_none()
+
     task, membership = _load_task(db, actor=actor, task_id=task_id, lock=True)
     _enforce_policy(
         db,

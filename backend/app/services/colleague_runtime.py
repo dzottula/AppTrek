@@ -218,9 +218,12 @@ def ensure_colleague_participant(
         return participant
 
     candidate = _base_candidate_handle(colleague)
-    # Fixed global acquisition order (colleague id, then handle) cannot
-    # deadlock: the handle lock only ever waits behind id locks of distinct
-    # colleagues, and every caller uses the same order.
+    # Fixed global acquisition order: the shared mention registry first, then
+    # the colleague id, then the derived handle. Every creator/renamer of a
+    # public name (colleagues, humans, technical handles) takes the registry
+    # lock before touching any row, so handle uniqueness spans both namespace
+    # spaces and cannot deadlock.
+    db.execute(text("select pg_advisory_xact_lock(hashtext('mention-registry'))"))
     db.execute(
         text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
         {"key": f"colleague_participant:colleague:{colleague.id}"},
@@ -241,6 +244,16 @@ def ensure_colleague_participant(
         if registry and db.scalar(text("select 1 from reserved_mention where handle=:h and colleague_id<>:id"),
                      {"h": handle, "id": colleague.id}):
             continue
+        # One handle namespace for colleagues and participants (review #4):
+        # a technical handle must not coincide with another colleague's
+        # public name, whatever the creation order was.
+        if db.scalar(
+            select(Colleague.id).where(
+                Colleague.handle == handle, Colleague.id != colleague.id
+            )
+        ) is not None:
+            last_conflict = "taken"
+            continue
         participant, reason = _adoptable_participant(db, colleague, handle)
         if reason is not None:
             last_conflict = reason
@@ -253,6 +266,9 @@ def ensure_colleague_participant(
                         kind="ai",
                         handle=handle,
                         display_name=colleague.name[:200],
+                        # Review #5: an archived colleague gets an archived
+                        # linked participant, never an active one.
+                        archived_at=utcnow() if colleague.status == "archived" else None,
                     )
                     db.add(participant)
                     # Flush the insert first: there is no ORM relationship

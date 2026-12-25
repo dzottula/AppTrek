@@ -44,6 +44,14 @@ def require_external_executor(
                 "an external AI executor must be a registered external colleague"
             ),
         )
+    if participant.archived_at is not None:
+        # Review #5: an archived identity never executes, even when the
+        # colleague row was not (yet) synchronized with it.
+        raise DomainError(
+            status_code=status_code,
+            reason_code="external_colleague_required",
+            message="the assignment executor is archived",
+        )
     if participant.kind != "ai":
         return
     colleague = db.execute(

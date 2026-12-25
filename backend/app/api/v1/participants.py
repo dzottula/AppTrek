@@ -141,8 +141,9 @@ def patch_participant(
     if participant is None:
         raise HTTPException(status_code=404, detail="participant not found")
 
-    if body.display_name is not None:
-        participant.display_name = body.display_name
+    from app.models.gateway import Colleague
+    from app.services import colleague_lifecycle
+
     if body.archived is True:
         archive_participant_service(
             db,
@@ -153,12 +154,20 @@ def patch_participant(
             ip=client_ip(request),
         )
     elif body.archived is False:
+        # Canonical lock order Colleague -> Participant: lock the colleague
+        # card (if any) before the participant row is changed.
+        db.execute(
+            select(Colleague)
+            .where(Colleague.participant_id == participant.id)
+            .with_for_update()
+        ).scalar_one_or_none()
+        db.refresh(participant, with_for_update=True)
         participant.archived_at = None
         # DOG-01: restoring a participant restores its linked colleague as
         # active as well; old assignments and revoked tokens stay gone.
-        from app.services import colleague_lifecycle
-
         colleague_lifecycle.on_participant_restored(db, participant.id)
+    if body.display_name is not None:
+        participant.display_name = body.display_name
     _audit(
         db,
         request,

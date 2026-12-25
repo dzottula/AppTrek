@@ -369,7 +369,37 @@ def create_project_token(
 
     assignment: Assignment | None = None
     if assignment_id is not None:
-        assignment = db.get(Assignment, assignment_id)
+        assignment = db.execute(
+            select(Assignment)
+            .where(Assignment.id == assignment_id)
+            .execution_options(populate_existing=True)
+        ).scalar_one_or_none()
+        if assignment is not None:
+            # Review #2 concurrency: serialize token issuance with archiving
+            # and disable. Lock order Colleague -> Participant -> Assignment
+            # matches both archive entry points; the assignment state is
+            # re-read after the locks so a concurrent archive is either seen
+            # here (token refused) or sees the fresh token and revokes it.
+            from app.models.gateway import Colleague
+
+            db.execute(
+                select(Colleague)
+                .where(Colleague.participant_id == assignment.participant_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ).scalar_one_or_none()
+            db.execute(
+                select(Participant)
+                .where(Participant.id == assignment.participant_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ).scalar_one_or_none()
+            assignment = db.execute(
+                select(Assignment)
+                .where(Assignment.id == assignment_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ).scalar_one_or_none()
         if assignment is None:
             raise _error(404, "not_found", "assignment not found")
         task = db.get(Task, assignment.task_id)
@@ -686,6 +716,48 @@ def load_assignment(
         ip=ip,
     )
     return assignment, task
+
+
+def require_replay_executor(
+    db: Session,
+    *,
+    principal: "HarnessPrincipal",
+    assignment_id: uuid.UUID,
+    request_id: str | None = None,
+    ip: str | None = None,
+) -> Assignment | None:
+    """Review: a stored idempotent success must not be replayed blindly.
+
+    Before returning a cached 200 the server re-checks the CURRENT state:
+    the executor is still an active external colleague (participant not
+    archived) and the assignment is still active. If the colleague was
+    disabled or archived after the original call, the replay is refused
+    with the same error a fresh call would get.
+    """
+
+    assignment = db.execute(
+        select(Assignment)
+        .where(Assignment.id == assignment_id)
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
+    if assignment is None:
+        return None
+    task = db.get(Task, assignment.task_id)
+    if task is None:
+        return None
+    _require_active_executor(
+        db,
+        token=principal.token,
+        assignment=assignment,
+        task=task,
+        request_id=request_id,
+        ip=ip,
+    )
+    if assignment.released_at is not None:
+        raise _error(
+            409, "invalid_transition", "the assignment is no longer active"
+        )
+    return assignment
 
 
 def _owns_assignment(principal: HarnessPrincipal, assignment: Assignment) -> bool:

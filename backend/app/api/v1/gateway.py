@@ -1115,6 +1115,10 @@ def create_colleague(
 ) -> dict:
     enforce_scope(principal, "colleagues:write")
     _require_admin(db, principal)
+    # Review #4: the public mention namespace is shared by colleagues,
+    # participants and technical handles; every writer takes the registry
+    # advisory lock before reading or changing any handle or row.
+    db.execute(text("select pg_advisory_xact_lock(hashtext('mention-registry'))"))
     if db.scalar(text("select 1 from reserved_mention where handle=:h"), {"h": body.handle}):
         lead.deny("handle_reserved", 409)
     # DOG-01: clear server-side diagnosis before the generic integrity error.
@@ -1294,6 +1298,8 @@ def patch_colleague(
 
     enforce_scope(principal, "colleagues:write")
     _require_admin(db, principal)
+    # Review #4: registry advisory lock precedes every colleague row lock.
+    db.execute(text("select pg_advisory_xact_lock(hashtext('mention-registry'))"))
     colleague = _colleague_or_404(db, colleague_id)
     db.refresh(colleague, with_for_update=True)
     fields = body.model_fields_set
@@ -2683,6 +2689,7 @@ def transfer_secretary(body: RoleChange, request: Request,
     _require_admin(db, principal)
     if principal.auth_kind != "session":
         lead.deny()
+    db.execute(text("select pg_advisory_xact_lock(hashtext('mention-registry'))"))
     db.execute(text("select pg_advisory_xact_lock(hashtext('secretary-seat'))"))
     current = db.scalar(select(Colleague).where(Colleague.role == "system_secretary").with_for_update())
     if ((current.id if current else None) != body.previous
@@ -2753,6 +2760,7 @@ def link_identity(colleague_id: uuid.UUID, request: Request,
     _require_admin(db, principal)
     if principal.auth_kind != "session":
         lead.deny()
+    db.execute(text("select pg_advisory_xact_lock(hashtext('mention-registry'))"))
     row = db.get(Colleague, colleague_id, with_for_update=True)
     if not row or row.status != "active":
         lead.deny("invalid_candidate",409)
