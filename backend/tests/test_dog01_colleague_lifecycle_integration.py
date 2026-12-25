@@ -1063,7 +1063,7 @@ def test_project_owner_uses_colleague_catalog_without_instance_admin(client):
     active = _create_colleague(client, csrf, kind="internal", config_id=config["id"], persona="You are Alice.", handle="alice", name="Alice")
     disabled = _create_colleague(client, csrf, kind="external", handle="oldie")
     _lifecycle(client, csrf, disabled["id"], "disable")
-    human_id = _create_participant(client, csrf, handle="pm", email="pm@example.com", password="pm long password")
+    human_id = _create_participant(client, csrf, handle="pmm", email="pm@example.com", password="pm long password")
     pm_csrf = _login(client, email="pm@example.com", password="pm long password")
     project = _create_project(client, pm_csrf, slug="pm-proj")
     assert client.get("/api/v1/participants").status_code == 403
@@ -1073,7 +1073,7 @@ def test_project_owner_uses_colleague_catalog_without_instance_admin(client):
     by_handle = {e["handle"]: e for e in entries}
     assert by_handle["alice"]["participant_id"] == active["participant_id"]
     assert by_handle["oldie"]["status"] == "disabled"
-    assert "pm" not in by_handle and OWNER_HANDLE not in by_handle
+    assert "pmm" not in by_handle and OWNER_HANDLE not in by_handle
     for e in entries:
         assert "persona_text" not in e and "model_config_id" not in e
     add_resp = _add_member(client, pm_csrf, project_id=project["id"], participant_id=active["participant_id"])

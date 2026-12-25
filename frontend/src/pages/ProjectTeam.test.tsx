@@ -156,13 +156,19 @@ describe('project team view', () => {
     expect(within(cards).queryByText('Alice')).not.toBeInTheDocument();
   });
 
-  it('falls back to short IDs when the participant list is denied', async () => {
+  it('falls back to short IDs when the participant list is denied and the project catalog fails', async () => {
+    // T3: отказ глобального каталога участников И проектного каталога —
+    // честная ошибка, подсказка и короткие ID вместо подмены пустым списком.
     renderAt(
       '/projects/p1/team',
       teamClient({
         listParticipants: vi
           .fn()
           .mockRejectedValue(new Error('denied')),
+        listProjectColleagues: vi
+          .fn()
+          .mockRejectedValue(new Error('catalog denied')),
+        listColleagues: vi.fn().mockRejectedValue(new Error('colleagues denied')),
       }),
     );
 
@@ -173,6 +179,35 @@ describe('project team view', () => {
     expect(
       screen.queryByRole('tab', { name: ru['pt.filterAi'] }),
     ).not.toBeInTheDocument();
+    // The failure is honest: error state with a retry, not «no participants».
+    expect(screen.getByText('catalog denied')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: ru['common.retry'] }),
+    ).toBeInTheDocument();
+  });
+
+  it('shows an empty successful project catalog as an empty state, not an error', async () => {
+    // T3: пустой успешный проектный каталог — отдельное состояние без
+    // сообщения об ошибке.
+    renderAt(
+      '/projects/p1/team',
+      teamClient({
+        listParticipants: vi
+          .fn()
+          .mockRejectedValue(new Error('denied')),
+        listProjectColleagues: vi.fn().mockResolvedValue([]),
+        listColleagues: vi.fn().mockRejectedValue(new Error('colleagues denied')),
+      }),
+    );
+
+    const cards = await screen.findByTestId('team-cards');
+    expect(within(cards).getByText('11111111')).toBeInTheDocument();
+    // The CATALOG error is not shown: the empty catalog is a success state.
+    expect(screen.queryByText('catalog denied')).not.toBeInTheDocument();
+    // The global colleagues list still failed honestly, next to the empty
+    // form state.
+    expect(screen.getByText('colleagues denied')).toBeInTheDocument();
+    expect(screen.getAllByText(ru['team.noParticipants']).length).toBeGreaterThan(0);
   });
 });
 
@@ -726,12 +761,24 @@ it('сохраняет совмещение функций без повышен
   expect(client.addProjectMember).not.toHaveBeenCalled();
 });
 
-it('блокирует выбор участника-коллеги при отказе загрузки коллег и восстанавливает после повтора', async () => {
+it('блокирует выбор участника-коллеги при отказе загрузки коллег, не отправляет запрос и восстанавливается после повтора', async () => {
   const user = userEvent.setup();
+  // T1: человек ещё не входит в проект — отдельная фикстура (humanPeer
+  // уже участник и отфильтрован из кандидатов).
+  const humanOutside: Participant = {
+    id: '55555555-5555-5555-5555-555555555555',
+    handle: 'nora',
+    kind: 'human',
+    display_name: 'Nora',
+    archived: false,
+    colleague_id: null,
+  };
+  const addProjectMember = vi.fn().mockResolvedValue(memberMember);
   const client = teamClient({
+    addProjectMember,
     listParticipants: vi.fn().mockResolvedValue([
       testParticipant,
-      humanPeer,
+      humanOutside,
       colleagueParticipant('p-ai-unknown', 'col-ai-unknown', 'aiu'),
     ]),
     listColleagues: vi.fn().mockRejectedValue(new Error('boom')),
@@ -739,20 +786,26 @@ it('блокирует выбор участника-коллеги при от�
   renderAt('/projects/p1/team', client);
 
   await screen.findByTestId('team-cards');
+  // Форма остаётся доступной — ошибка показывается рядом с ней (Q1a).
   const select = screen.getByLabelText(ru['team.participant']) as HTMLSelectElement;
   const linked = optionOf(select, 'p-ai-unknown');
   // Связь по colleague_id не разрешима: вариант отключён с честной причиной.
   expect(linked.disabled).toBe(true);
   expect(linked.textContent).toContain(ru['pt.colleagueStatusUnknown']);
   // Явный человек (colleague_id === null) остаётся выбираемым.
-  const human = optionOf(select, humanPeer.id);
+  const human = optionOf(select, humanOutside.id);
   expect(human.disabled).toBe(false);
-  expect(human.textContent).toBe('Max (@max)');
+  expect(human.textContent).toBe('Nora (@nora)');
   // Честная ошибка рядом с формой, а не «участников нет».
   expect(screen.queryByText(ru['team.noParticipants'])).not.toBeInTheDocument();
   expect(screen.getByText('boom')).toBeInTheDocument();
 
-  client.listColleagues.mockResolvedValue([
+  // Недоступного кандидата выбрать нельзя, запрос на добавление не уходит.
+  await user.selectOptions(select, 'p-ai-unknown');
+  await user.click(screen.getByRole('button', { name: ru['team.add'] }));
+  expect(addProjectMember).not.toHaveBeenCalled();
+
+  vi.mocked(client.listColleagues).mockResolvedValue([
     makeColleague({
       id: 'col-ai-unknown',
       name: 'Alice Internal',
@@ -765,6 +818,11 @@ it('блокирует выбор участника-коллеги при от�
 
   await waitFor(() => {
     expect(optionOf(select, 'p-ai-unknown').disabled).toBe(false);
+  });
+  // После восстановления человек по-прежнему доступен, ошибка исчезла.
+  expect(optionOf(select, humanOutside.id).disabled).toBe(false);
+  await waitFor(() => {
+    expect(screen.queryByText('boom')).not.toBeInTheDocument();
   });
 });
 
@@ -795,4 +853,135 @@ it('владелец проекта без прав администратора
   await waitFor(() => expect(optionOf(select, 'pa1').disabled).toBe(false));
   expect(optionOf(select, 'pa1').textContent).toContain('Alice Internal');
   expect(optionOf(select, 'pa2').disabled).toBe(true);
+});
+
+it('ошибка проектного каталога сохраняется, даже если глобальные списки успешны', async () => {
+  const user = userEvent.setup();
+  const listProjectColleagues = vi
+    .fn()
+    .mockRejectedValue(new Error('catalog 500'));
+  const client = teamClient({
+    listParticipants: vi.fn().mockRejectedValue(new Error('403')),
+    // Полный глобальный список коллег: участник pa1 резолвится после
+    // восстановления каталога.
+    listColleagues: vi.fn().mockResolvedValue([
+      makeColleague({
+        id: 'c1',
+        name: 'Alice Internal',
+        handle: 'alice',
+        kind: 'internal',
+        status: 'active',
+        participant_id: 'pa1',
+      }),
+    ]),
+    listProjectColleagues,
+  });
+  renderAt('/projects/p1/team', client);
+
+  // Успешный глобальный список коллег не затирает ошибку проектного каталога.
+  await screen.findByTestId('team-cards');
+  expect(await screen.findByText('catalog 500')).toBeInTheDocument();
+  expect(
+    await screen.findByRole('button', { name: ru['common.retry'] }),
+  ).toBeInTheDocument();
+
+  // Повтор обращается к проектному каталогу текущего проекта ещё раз.
+  vi.mocked(listProjectColleagues).mockResolvedValue([
+    makeColleague({
+      id: 'c1',
+      name: 'Alice Internal',
+      handle: 'alice',
+      kind: 'internal',
+      status: 'active',
+      participant_id: 'pa1',
+    }),
+  ]);
+  await user.click(screen.getByRole('button', { name: ru['common.retry'] }));
+  const select = (await screen.findByLabelText(ru['team.participant'])) as HTMLSelectElement;
+  await waitFor(() => expect(optionOf(select, 'pa1').disabled).toBe(false));
+  await waitFor(() => {
+    expect(screen.queryByText('catalog 500')).not.toBeInTheDocument();
+  });
+  expect(listProjectColleagues).toHaveBeenCalledTimes(2);
+});
+
+it('неполный успешный ответ коллег блокирует связанного AI с неизвестным статусом', async () => {
+  const addProjectMember = vi.fn().mockResolvedValue(memberMember);
+  const user = userEvent.setup();
+  const nora: Participant = {
+    id: '55555555-5555-5555-5555-555555555555',
+    handle: 'nora',
+    kind: 'human',
+    display_name: 'Nora',
+    archived: false,
+    colleague_id: null,
+  };
+  const client = teamClient({
+    addProjectMember,
+    // Участник 200 со связью colleague_id, а список коллег 200 без этой
+    // карточки — связанный кандидат недоступен (Q1a, неполный HTTP 200).
+    listParticipants: vi.fn().mockResolvedValue([
+      testParticipant,
+      nora,
+      colleagueParticipant('p-ai-ghost', 'col-ai-ghost', 'ghost'),
+    ]),
+    listColleagues: vi.fn().mockResolvedValue([]),
+  });
+  renderAt('/projects/p1/team', client);
+
+  await screen.findByTestId('team-cards');
+  const select = screen.getByLabelText(ru['team.participant']) as HTMLSelectElement;
+  const ghost = optionOf(select, 'p-ai-ghost');
+  expect(ghost.disabled).toBe(true);
+  expect(ghost.textContent).toContain(ru['pt.colleagueStatusUnknown']);
+  const human = optionOf(select, nora.id);
+  expect(human.disabled).toBe(false);
+
+  await user.selectOptions(select, 'p-ai-ghost');
+  await user.click(screen.getByRole('button', { name: ru['team.add'] }));
+  expect(addProjectMember).not.toHaveBeenCalled();
+});
+
+it('повторная загрузка со изменившимся статусом выбранного кандидата блокирует отправку', async () => {
+  const user = userEvent.setup();
+  const addProjectMember = vi.fn().mockResolvedValue(memberMember);
+  const aliceCard = makeColleague({
+    id: 'col-alice',
+    name: 'Alice',
+    handle: 'alice',
+    participant_id: 'p-alice',
+    status: 'active',
+  });
+  const client = teamClient({
+    addProjectMember,
+    listParticipants: vi.fn().mockResolvedValue([
+      testParticipant,
+      humanPeer,
+      colleagueParticipant('p-alice', 'col-alice', 'alice'),
+    ]),
+    listColleagues: vi.fn().mockResolvedValue([aliceCard]),
+  });
+  renderAt('/projects/p1/team', client);
+
+  await screen.findByTestId('team-cards');
+  const select = screen.getByLabelText(ru['team.participant']) as HTMLSelectElement;
+  expect(optionOf(select, 'p-alice').disabled).toBe(false);
+  await user.selectOptions(select, 'p-alice');
+
+  // Коллега отключён между загрузками: обновление после действия (или
+  // повтор по ошибке) обязано заново проверить выбранного кандидата.
+  vi.mocked(client.listColleagues).mockResolvedValue([
+    { ...aliceCard, status: 'disabled' },
+  ]);
+  await user.click(screen.getByRole('button', { name: ru['team.add'] }));
+  await waitFor(() => {
+    expect(addProjectMember).toHaveBeenCalledTimes(1);
+  });
+  await waitFor(() => {
+    expect(optionOf(select, 'p-alice').disabled).toBe(true);
+  });
+  const submit = screen.getByRole('button', { name: ru['team.add'] });
+  expect(submit).toBeDisabled();
+  await user.click(submit);
+  expect(addProjectMember).toHaveBeenCalledTimes(1);
 });
