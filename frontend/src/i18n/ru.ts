@@ -1324,6 +1324,7 @@ export const ru = {
   'pt.kindHuman': 'Человек',
   'pt.kindAi': 'ИИ-коллега',
   'pt.kindUnknown': '—',
+  'pt.colleagueStatusUnknown': 'Статус коллеги неизвестен',
   'pt.archived': 'В архиве',
   'pt.colName': 'Имя',
   'pt.colHandle': 'Handle',

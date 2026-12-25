@@ -1324,6 +1324,7 @@ export const en: Record<TranslationKey, string> = {
   'pt.kindHuman': 'Human',
   'pt.kindAi': 'AI colleague',
   'pt.kindUnknown': '—',
+  'pt.colleagueStatusUnknown': 'Colleague status unknown',
   'pt.archived': 'Archived',
   'pt.colName': 'Name',
   'pt.colHandle': 'Handle',

@@ -726,6 +726,48 @@ it('сохраняет совмещение функций без повышен
   expect(client.addProjectMember).not.toHaveBeenCalled();
 });
 
+it('блокирует выбор участника-коллеги при отказе загрузки коллег и восстанавливает после повтора', async () => {
+  const user = userEvent.setup();
+  const client = teamClient({
+    listParticipants: vi.fn().mockResolvedValue([
+      testParticipant,
+      humanPeer,
+      colleagueParticipant('p-ai-unknown', 'col-ai-unknown', 'aiu'),
+    ]),
+    listColleagues: vi.fn().mockRejectedValue(new Error('boom')),
+  });
+  renderAt('/projects/p1/team', client);
+
+  await screen.findByTestId('team-cards');
+  const select = screen.getByLabelText(ru['team.participant']) as HTMLSelectElement;
+  const linked = optionOf(select, 'p-ai-unknown');
+  // Связь по colleague_id не разрешима: вариант отключён с честной причиной.
+  expect(linked.disabled).toBe(true);
+  expect(linked.textContent).toContain(ru['pt.colleagueStatusUnknown']);
+  // Явный человек (colleague_id === null) остаётся выбираемым.
+  const human = optionOf(select, humanPeer.id);
+  expect(human.disabled).toBe(false);
+  expect(human.textContent).toBe('Max (@max)');
+  // Честная ошибка рядом с формой, а не «участников нет».
+  expect(screen.queryByText(ru['team.noParticipants'])).not.toBeInTheDocument();
+  expect(screen.getByText('boom')).toBeInTheDocument();
+
+  client.listColleagues.mockResolvedValue([
+    makeColleague({
+      id: 'col-ai-unknown',
+      name: 'Alice Internal',
+      handle: 'aiu',
+      participant_id: 'p-ai-unknown',
+      status: 'active',
+    }),
+  ]);
+  await user.click(screen.getByRole('button', { name: ru['common.retry'] }));
+
+  await waitFor(() => {
+    expect(optionOf(select, 'p-ai-unknown').disabled).toBe(false);
+  });
+});
+
 it('подтверждает проектный доступ отдельно от выбора менеджера из общей команды', async () => {
   const user = userEvent.setup();
   const client = teamClient();

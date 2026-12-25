@@ -86,7 +86,9 @@ function candidateLabel(
   t: (key: TranslationKey) => string,
 ): string {
   if (!colleague) {
-    return `${participant.display_name} (@${participant.handle})`;
+    return blocked
+      ? `${participant.display_name} (@${participant.handle}) — ${blocked}`
+      : `${participant.display_name} (@${participant.handle})`;
   }
   const kind = colleagueKindLabel(colleague, t);
   return blocked
@@ -107,8 +109,10 @@ export function ProjectTeam() {
   const [membersError, setMembersError] = useState<string | null>(null);
   const [participants, setParticipants] = useState<Participant[] | null>(null);
   // Коллеги — контекст имён, портретов и доступности участников; их отказ не
-  // ломает страницу (инвариант «один коллега — один портрет», UX-01.1).
-  const [colleagues, setColleagues] = useState<Colleague[]>([]);
+  // ломает страницу (UX-01.1). null означает «неизвестно» (отказ загрузки),
+  // пустой массив — «коллег нет».
+  const [colleagues, setColleagues] = useState<Colleague[] | null>(null);
+  const [colleaguesError, setColleaguesError] = useState<string | null>(null);
   // Защита от гонок при смене проекта (CR-03).
   const { enter, isLive, scopeMatches } = useScopeGuard();
   const scope = `project:${id ?? ''}`;
@@ -179,7 +183,8 @@ export function ProjectTeam() {
 
   const loadParticipants = useCallback(async () => {
     // Каталог участников может быть закрыт правами (имена падают до коротких
-    // ID); ошибка загрузки коллег оставляет пустой список — резервный хэш.
+    // ID); отказ загрузки коллег помечается ошибкой, а не подменяется
+    // пустым списком — «коллег нет» и «статус неизвестен» — разные состояния.
     const [participantsRes, colleaguesRes] = await Promise.allSettled([
       client.listParticipants(),
       client.listColleagues(),
@@ -187,14 +192,21 @@ export function ProjectTeam() {
     setParticipants(
       participantsRes.status === 'fulfilled' ? participantsRes.value : null,
     );
-    setColleagues(colleaguesRes.status === 'fulfilled' ? colleaguesRes.value : []);
-  }, [client]);
+    if (colleaguesRes.status === 'fulfilled') {
+      setColleagues(colleaguesRes.value);
+      setColleaguesError(null);
+    } else {
+      setColleagues(null);
+      setColleaguesError(describeApiError(colleaguesRes.reason, t).message);
+    }
+  }, [client, t]);
 
   useEffect(() => {
     setProject(null);
     setProjectError(null);
     setMembers(null);
     setParticipants(null);
+    setColleaguesError(null);
     setManageError(null);
     setInviteError(null);
     setInvitation(null);
@@ -212,17 +224,19 @@ export function ProjectTeam() {
 
   // Индексы коллег строятся один раз, а не на каждый рендер строки списка.
   const colleagueById = useMemo(
-    () => new Map(colleagues.map((colleague) => [colleague.id, colleague] as const)),
+    () => new Map((colleagues ?? []).map((colleague) => [colleague.id, colleague] as const)),
     [colleagues],
   );
   const colleagueByParticipantId = useMemo(
-    () => new Map(colleagues.flatMap((colleague) =>
+    () => new Map((colleagues ?? []).flatMap((colleague) =>
       colleague.participant_id ? [[colleague.participant_id, colleague] as const] : [])),
     [colleagues],
   );
 
   // Коллега участника — только по явной связи: colleague_id участника, а в
-  // старом ответе без него — обратная связь colleague.participant_id.
+  // старом ответе без него — обратная связь colleague.participant_id. При
+  // unknown-состоянии (colleagues === null) связь по colleague_id не
+  // разрешима — неизвестность обрабатывается в candidates.
   const colleagueOf = useCallback(
     (participant: Participant | null): Colleague | null => {
       if (!participant) {
@@ -254,7 +268,7 @@ export function ProjectTeam() {
       row.colleague
         ? portraitForColleague(row.colleague)
         : row.participant
-          ? portraitForParticipant(row.participant, colleagues)
+          ? portraitForParticipant(row.participant, colleagues ?? [])
           : undefined,
     [colleagues],
   );
@@ -344,8 +358,11 @@ export function ProjectTeam() {
       .filter((participant) => !memberIds.has(participant.id) && !participant.archived)
       .map((participant) => {
         const colleague = colleagueOf(participant);
-        const blocked =
-          colleague && colleague.status !== 'active'
+        const unknown =
+          participant.colleague_id != null && colleagues === null;
+        const blocked = unknown
+          ? t('pt.colleagueStatusUnknown')
+          : colleague && colleague.status !== 'active'
             ? colleagueStatusLabel(colleague.status, t)
             : null;
         return {
@@ -355,7 +372,7 @@ export function ProjectTeam() {
           label: candidateLabel(participant, colleague, blocked, t),
         };
       });
-  }, [participants, members, colleagueOf, t]);
+  }, [participants, members, colleagues, colleagueOf, t]);
 
   const selectedCandidate = candidates.find(
     (candidate) => candidate.participant.id === newParticipantId,
@@ -718,7 +735,13 @@ export function ProjectTeam() {
         <>
           <section className="card" id="add-member">
             <h2>{t('team.addMember')}</h2>
-            {participants === null ? (
+            {colleaguesError !== null ? (
+              <ErrorState
+                description={colleaguesError}
+                onRetry={() => void loadParticipants()}
+                retryLabel={t('common.retry')}
+              />
+            ) : participants === null ? (
               <p className="muted">{t('team.noParticipants')}</p>
             ) : candidates.length === 0 ? (
               <p className="muted">{t('team.noParticipants')}</p>
