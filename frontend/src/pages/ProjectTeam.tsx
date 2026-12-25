@@ -13,6 +13,7 @@ import type {
   Invitation,
   Participant,
   Project,
+  ProjectColleagueCatalogEntry,
   ProjectMember,
 } from '../api/types';
 import { useApiClient } from '../auth/AuthProvider';
@@ -60,18 +61,25 @@ interface TeamRow {
   member: ProjectMember;
   participant: Participant | null;
   // Коллега по явной связи с участником (colleague_id / participant_id).
-  colleague: Colleague | null;
+  colleague: TeamColleague | null;
 }
 
 interface Candidate {
   participant: Participant;
-  colleague: Colleague | null;
+  colleague: TeamColleague | null;
   label: string;
   disabled: boolean;
 }
 
+// Карточка коллеги в контексте страницы команды: глобальный список или узкая
+// проекция проектного каталога (DOG-01.5 R2). Поля из ProjectColleagueCatalogEntry.
+type TeamColleague = Pick<
+  Colleague,
+  'id' | 'name' | 'handle' | 'portrait_path' | 'kind' | 'status' | 'participant_id'
+>;
+
 function colleagueKindLabel(
-  colleague: Colleague,
+  colleague: TeamColleague,
   t: (key: TranslationKey) => string,
 ): string {
   return colleague.kind === 'internal'
@@ -81,7 +89,7 @@ function colleagueKindLabel(
 
 function candidateLabel(
   participant: Participant,
-  colleague: Colleague | null,
+  colleague: TeamColleague | null,
   blocked: string | null,
   t: (key: TranslationKey) => string,
 ): string {
@@ -111,8 +119,12 @@ export function ProjectTeam() {
   // Коллеги — контекст имён, портретов и доступности участников; их отказ не
   // ломает страницу (UX-01.1). null означает «неизвестно» (отказ загрузки),
   // пустой массив — «коллег нет».
-  const [colleagues, setColleagues] = useState<Colleague[] | null>(null);
+  const [colleagues, setColleagues] = useState<TeamColleague[] | null>(null);
   const [colleaguesError, setColleaguesError] = useState<string | null>(null);
+  // Отказ проектного каталога коллег — собственное состояние (DOG-01.5 Q5a):
+  // успех глобальных запросов его не затирает, повтор обращается к каталогу
+  // текущего проекта.
+  const [catalogError, setCatalogError] = useState<string | null>(null);
   // Защита от гонок при смене проекта (CR-03).
   const { enter, isLive, scopeMatches } = useScopeGuard();
   const scope = `project:${id ?? ''}`;
@@ -189,21 +201,7 @@ export function ProjectTeam() {
       client.listParticipants(),
       client.listColleagues(),
     ]);
-    if (participantsRes.status === 'fulfilled') {
-      setParticipants(participantsRes.value);
-    } else if (id) {
-      try {
-        const catalog = await client.listProjectColleagues(id);
-        setColleagues(catalog);
-        setColleaguesError(null);
-        setParticipants(catalog.flatMap((entry) => entry.participant_id ? [{ id: entry.participant_id, handle: entry.handle, kind: 'ai', display_name: entry.name, archived: entry.status === 'archived', colleague_id: entry.id, created_at: entry.created_at }] : []));
-        return;
-      } catch {
-        setParticipants(null);
-      }
-    } else {
-      setParticipants(null);
-    }
+    // Глобальный список коллег: собственное состояние ошибки.
     if (colleaguesRes.status === 'fulfilled') {
       setColleagues(colleaguesRes.value);
       setColleaguesError(null);
@@ -211,6 +209,51 @@ export function ProjectTeam() {
       setColleagues(null);
       setColleaguesError(describeApiError(colleaguesRes.reason, t).message);
     }
+    if (participantsRes.status === 'fulfilled') {
+      setParticipants(participantsRes.value);
+      setCatalogError(null);
+      return;
+    }
+    // Глобальный каталог участников недоступен — владелец проекта без прав
+    // instance-admin собирает команду через проектный каталог коллег
+    // текущего проекта (DOG-01.5 Q5a). Ошибка каталога не теряется: она
+    // попадает в отдельное состояние, успех глобальных запросов её не
+    // затирает, а пустой успешный каталог остаётся отдельным состоянием.
+    if (id) {
+      try {
+        const catalog: ProjectColleagueCatalogEntry[] =
+          await client.listProjectColleagues(id);
+        setParticipants(
+          catalog.flatMap((entry) =>
+            entry.participant_id
+              ? [
+                  {
+                    id: entry.participant_id,
+                    handle: entry.handle,
+                    kind: 'ai',
+                    display_name: entry.name,
+                    archived: entry.status === 'archived',
+                    colleague_id: entry.id,
+                  },
+                ]
+              : [],
+        ),
+        );
+        if (colleaguesRes.status === 'rejected') {
+          // Глобальный список коллег недоступен — карточки берём из
+          // проектного каталога.
+          setColleagues(catalog);
+        }
+        setCatalogError(null);
+        return;
+      } catch (err) {
+        setParticipants(null);
+        setCatalogError(describeApiError(err, t).message);
+        return;
+      }
+    }
+    setParticipants(null);
+    setCatalogError(null);
   }, [client, t, id]);
 
   useEffect(() => {
@@ -219,6 +262,7 @@ export function ProjectTeam() {
     setMembers(null);
     setParticipants(null);
     setColleaguesError(null);
+    setCatalogError(null);
     setManageError(null);
     setInviteError(null);
     setInvitation(null);
@@ -250,7 +294,7 @@ export function ProjectTeam() {
   // unknown-состоянии (colleagues === null) связь по colleague_id не
   // разрешима — неизвестность обрабатывается в candidates.
   const colleagueOf = useCallback(
-    (participant: Participant | null): Colleague | null => {
+    (participant: Participant | null): TeamColleague | null => {
       if (!participant) {
         return null;
       }
@@ -370,8 +414,12 @@ export function ProjectTeam() {
       .filter((participant) => !memberIds.has(participant.id) && !participant.archived)
       .map((participant) => {
         const colleague = colleagueOf(participant);
+        // Явно связанный участник с неизвестным статусом недоступен: и при
+        // отказе загрузки коллег, и при неполном успешном ответе, в котором
+        // связанная карточка отсутствует (DOG-01.5 Q1a).
         const unknown =
-          participant.colleague_id != null && colleagues === null;
+          participant.colleague_id != null &&
+          (colleagues === null || !colleagueById.has(participant.colleague_id));
         const blocked = unknown
           ? t('pt.colleagueStatusUnknown')
           : colleague && colleague.status !== 'active'
@@ -747,58 +795,75 @@ export function ProjectTeam() {
         <>
           <section className="card" id="add-member">
             <h2>{t('team.addMember')}</h2>
-            {colleaguesError !== null ? (
-              <ErrorState
-                description={colleaguesError}
-                onRetry={() => void loadParticipants()}
-                retryLabel={t('common.retry')}
-              />
-            ) : participants === null ? (
-              <p className="muted">{t('team.noParticipants')}</p>
-            ) : candidates.length === 0 ? (
-              <p className="muted">{t('team.noParticipants')}</p>
+            {participants === null ? (
+              <>
+                <p className="muted">{t('team.noParticipants')}</p>
+                {catalogError !== null || colleaguesError !== null ? (
+                  <ErrorState
+                    description={(catalogError ?? colleaguesError)!}
+                    onRetry={() => void loadParticipants()}
+                    retryLabel={t('common.retry')}
+                  />
+                ) : null}
+              </>
             ) : (
-              <form className="form" onSubmit={onAddMember}>
-                <FormField label={t('team.participant')} htmlFor="team-add-participant">
-                  <select
-                    id="team-add-participant"
-                    value={newParticipantId}
-                    onChange={(event) => setNewParticipantId(event.target.value)}
-                  >
-                    <option value="">{t('team.selectParticipant')}</option>
-                    {candidates.map((candidate) => (
-                      <option
-                        key={candidate.participant.id}
-                        value={candidate.participant.id}
-                        disabled={candidate.disabled}
+              <>
+                {/* DOG-01.5 Q1a: ошибка загрузки коллег (или проектного
+                    каталога) показывается рядом с формой — доступные люди
+                    остаются доступными для выбора. */}
+                {catalogError !== null || colleaguesError !== null ? (
+                  <ErrorState
+                    description={(catalogError ?? colleaguesError)!}
+                    onRetry={() => void loadParticipants()}
+                    retryLabel={t('common.retry')}
+                  />
+                ) : null}
+                {candidates.length === 0 ? (
+                  <p className="muted">{t('team.noParticipants')}</p>
+                ) : (
+                  <form className="form" onSubmit={onAddMember}>
+                    <FormField label={t('team.participant')} htmlFor="team-add-participant">
+                      <select
+                        id="team-add-participant"
+                        value={newParticipantId}
+                        onChange={(event) => setNewParticipantId(event.target.value)}
                       >
-                        {candidate.label}
-                      </option>
-                    ))}
-                  </select>
-                </FormField>
-                <FormField label={t('team.role')} htmlFor="team-add-role">
-                  <select
-                    id="team-add-role"
-                    value={newRole}
-                    onChange={(event) => setNewRole(event.target.value)}
-                  >
-                    {ASSIGNABLE_ROLES.map((role) => (
-                      <option key={role} value={role}>
-                        {t(PROJECT_ROLE_LABEL[role])}
-                      </option>
-                    ))}
-                  </select>
-                </FormField>
-                <Button
-                  type="submit"
-                  variant="primary"
-                  pending={adding}
-                  disabled={!selectedCandidate || selectedCandidate.disabled}
-                >
-                  {adding ? t('team.adding') : t('team.add')}
-                </Button>
-              </form>
+                        <option value="">{t('team.selectParticipant')}</option>
+                        {candidates.map((candidate) => (
+                          <option
+                            key={candidate.participant.id}
+                            value={candidate.participant.id}
+                            disabled={candidate.disabled}
+                          >
+                            {candidate.label}
+                          </option>
+                        ))}
+                      </select>
+                    </FormField>
+                    <FormField label={t('team.role')} htmlFor="team-add-role">
+                      <select
+                        id="team-add-role"
+                        value={newRole}
+                        onChange={(event) => setNewRole(event.target.value)}
+                      >
+                        {ASSIGNABLE_ROLES.map((role) => (
+                          <option key={role} value={role}>
+                            {t(PROJECT_ROLE_LABEL[role])}
+                          </option>
+                        ))}
+                      </select>
+                    </FormField>
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      pending={adding}
+                      disabled={!selectedCandidate || selectedCandidate.disabled}
+                    >
+                      {adding ? t('team.adding') : t('team.add')}
+                    </Button>
+                  </form>
+                )}
+              </>
             )}
           </section>
 

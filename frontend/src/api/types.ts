@@ -648,6 +648,22 @@ export interface Colleague {
   revision: ColleagueRevision | null;
 }
 
+/**
+ * Узкая проекция коллеги из проектного каталога (DOG-01.5 R2): только
+ * данные, необходимые для выбора коллеги и отображения его состояния.
+ * Без persona, конфигураций моделей, персональных подключений и
+ * справочных сведений исполнительной инфраструктуры.
+ */
+export interface ProjectColleagueCatalogEntry {
+  id: string;
+  name: string;
+  handle: string;
+  portrait_path: string | null;
+  kind: ColleagueKind;
+  status: ColleagueStatus;
+  participant_id: string | null;
+}
+
 export interface ColleagueCreateRequest {
   name: string;
   handle: string;

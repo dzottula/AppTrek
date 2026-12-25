@@ -5,7 +5,7 @@ import {describeApiError} from '../api/errors';
 import {useApiClient, useAuth} from '../auth/AuthProvider';
 import {useI18n} from '../i18n';
 
-export interface ProjectLeadRow {member:ProjectMember; participant:Participant|null; colleague?:Colleague|null}
+export interface ProjectLeadRow {member:ProjectMember; participant:Participant|null; colleague?:Pick<Colleague,'name'|'status'>|null}
 
 export function ProjectLead({project, rows, refresh}:{
   project:Project; rows:ProjectLeadRow[]; refresh:()=>Promise<void>

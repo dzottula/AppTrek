@@ -9,6 +9,7 @@ import type {
   ColleagueHandleAvailability,
   ColleaguePatchRequest,
   ColleagueRepairResult,
+  ProjectColleagueCatalogEntry,
   ColleagueRevision,
   ColleagueRevisionCreateRequest,
   ColleagueRun,
@@ -290,7 +291,7 @@ export interface AppTrekApiClient extends SystemApiClient {
   listJobs: (limit?: number) => Promise<Job[]>;
 
   listColleagues: () => Promise<Colleague[]>;
-  listProjectColleagues: (projectId: string) => Promise<Colleague[]>;
+  listProjectColleagues: (projectId: string) => Promise<ProjectColleagueCatalogEntry[]>;
   getColleague: (colleagueId: string) => Promise<Colleague>;
   listColleagueRevisions: (colleagueId: string) => Promise<ColleagueRevision[]>;
   createColleague: (body: ColleagueCreateRequest) => Promise<Colleague>;
@@ -1049,7 +1050,7 @@ export const apiClient: AppTrekApiClient = {
 
   listProjectColleagues: async (projectId) =>
     unwrap(
-      await request<{ colleagues: Colleague[] }>(
+      await request<{ colleagues: ProjectColleagueCatalogEntry[] }>(
         `/api/v1/projects/${projectId}/colleague-catalog`,
       ),
       'colleagues',

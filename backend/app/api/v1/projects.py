@@ -140,7 +140,20 @@ def list_project_colleague_catalog(project_id: uuid.UUID, principal: Principal =
 
 
 def _colleague_catalog_entry(c) -> dict:
-    return {"id": str(c.id), "name": c.name, "handle": c.handle, "portrait_path": c.portrait_path, "role": c.role, "status": c.status, "archived": c.status == "archived", "kind": c.kind, "participant_id": str(c.participant_id) if c.participant_id else None, "external_model": c.external_model, "external_harness": c.external_harness, "created_at": c.created_at.isoformat() if c.created_at else None, "revision": None}
+    """DOG-01.5 R2: only the data needed to pick a colleague and show its
+    state — identity (id/participant_id), name, handle, avatar, kind and
+    status. Persona, model/provider configuration, personal connections,
+    other projects' private data and executor-infrastructure details are
+    never part of this projection."""
+    return {
+        "id": str(c.id),
+        "name": c.name,
+        "handle": c.handle,
+        "portrait_path": c.portrait_path,
+        "kind": c.kind,
+        "status": c.status,
+        "participant_id": str(c.participant_id) if c.participant_id else None,
+    }
 
 
 @router.put("/projects/{project_id}/functions")
