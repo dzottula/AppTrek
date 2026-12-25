@@ -927,3 +927,36 @@ def test_secretary_and_project_lead_cannot_be_disabled_or_archived(client):
         denied = _lifecycle(client, csrf, lead_colleague["id"], action)
         assert denied.status_code == 409, (action, denied.text)
         assert denied.json()["reason_code"] == "transfer_lead_first"
+
+
+def test_patch_participant_returns_actual_colleague_id(client):
+    csrf, owner_id = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+    config = _create_config(client, csrf, provider["id"])
+
+    colleague = _create_colleague(
+        client, csrf, kind="internal", config_id=config["id"],
+        persona="You are Alice.", handle="alice", name="Alice",
+    )
+
+    participants = client.get("/api/v1/participants").json()["participants"]
+    by_id = {entry["id"]: entry for entry in participants}
+    linked = by_id[colleague["participant_id"]]
+    assert linked["colleague_id"] == colleague["id"]
+
+    patched = client.patch(
+        f"/api/v1/participants/{colleague['participant_id']}",
+        json={"display_name": "Alice Patched"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["participant"]["colleague_id"] == colleague["id"]
+    assert patched.json()["participant"]["colleague_id"] == linked["colleague_id"]
+
+    human = client.patch(
+        f"/api/v1/participants/{owner_id}",
+        json={"display_name": "Owner Patched"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert human.status_code == 200, human.text
+    assert human.json()["participant"]["colleague_id"] is None

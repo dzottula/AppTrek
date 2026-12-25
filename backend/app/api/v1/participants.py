@@ -39,6 +39,11 @@ def _require_instance_admin(db: Session, principal: Principal) -> None:
         )
 
 
+def _colleague_id_for(db: Session, participant_id: uuid.UUID) -> uuid.UUID | None:
+    from app.models.gateway import Colleague
+    return db.scalar(select(Colleague.id).where(Colleague.participant_id == participant_id))
+
+
 def _audit(db: Session, request: Request, *, action: str, result: str, actor, target) -> None:
     record_audit(
         db,
@@ -118,7 +123,7 @@ def create_participant(
         target=participant.id,
     )
     db.commit()
-    return {"participant": participant_dict(participant)}
+    return {"participant": participant_dict(participant, colleague_id=_colleague_id_for(db, participant.id))}
 
 
 @router.patch("/participants/{participant_id}")
@@ -163,7 +168,7 @@ def patch_participant(
         target=participant.id,
     )
     db.commit()
-    return {"participant": participant_dict(participant)}
+    return {"participant": participant_dict(participant, colleague_id=_colleague_id_for(db, participant.id))}
 
 
 @router.post("/participants/{participant_id}/archive")
@@ -196,4 +201,4 @@ def archive_participant(
         target=participant.id,
     )
     db.commit()
-    return {"participant": participant_dict(participant)}
+    return {"participant": participant_dict(participant, colleague_id=_colleague_id_for(db, participant.id))}
