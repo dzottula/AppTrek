@@ -960,3 +960,96 @@ def test_patch_participant_returns_actual_colleague_id(client):
     )
     assert human.status_code == 200, human.text
     assert human.json()["participant"]["colleague_id"] is None
+
+
+def test_participant_archive_path_revokes_assignment_tokens_and_restore_does_not_revive(client):
+    csrf, _ = _bootstrap(client)
+    work = _claimed_work(client, csrf, handle="parch")
+    pid = work["participant_id"]
+    aid = work["assignment_id"]
+    tok = work["raw_token"]
+    token_id = work["token"]["token"]["id"]
+    task_id = work["task"]["id"]
+    colleague_id = work["colleague"]["id"]
+
+    archived = client.post(
+        f"/api/v1/participants/{pid}/archive",
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert archived.status_code == 200, archived.text
+    revoked = _query(
+        client.app, "SELECT revoked_at FROM api_token WHERE id = :t", {"t": token_id}
+    )
+    assert revoked[0][0] is not None
+    for url in (
+        f"/api/v1/harness/assignments/{aid}",
+        f"/api/v1/harness/assignments/{aid}/status",
+    ):
+        refused = client.get(url, headers={"Authorization": f"Bearer {tok}"})
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["reason_code"] == "token_revoked"
+
+    restored = client.patch(
+        f"/api/v1/participants/{pid}",
+        json={"archived": False},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert restored.status_code == 200, restored.text
+    assert client.get(f"/api/v1/colleagues/{colleague_id}").json()["colleague"][
+        "status"
+    ] == "active"
+    revoked_after = _query(
+        client.app, "SELECT revoked_at FROM api_token WHERE id = :t", {"t": token_id}
+    )
+    assert revoked_after[0][0] is not None
+    for url in (
+        f"/api/v1/harness/assignments/{aid}",
+        f"/api/v1/harness/assignments/{aid}/status",
+    ):
+        refused = client.get(url, headers={"Authorization": f"Bearer {tok}"})
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["reason_code"] == "token_revoked"
+    assert _assignment_row(client, task_id)[3] is not None  # released_at
+    task_after = client.get(f"/api/v1/tasks/{task_id}").json()["task"]
+    assert task_after["state"] == "planned"
+
+
+def test_patch_participant_archived_true_revokes_assignment_tokens(client):
+    csrf, _ = _bootstrap(client)
+    work = _claimed_work(client, csrf, handle="parch2")
+    pid = work["participant_id"]
+    aid = work["assignment_id"]
+    tok = work["raw_token"]
+    token_id = work["token"]["token"]["id"]
+
+    archived = client.patch(
+        f"/api/v1/participants/{pid}",
+        json={"archived": True},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert archived.status_code == 200, archived.text
+    revoked = _query(
+        client.app, "SELECT revoked_at FROM api_token WHERE id = :t", {"t": token_id}
+    )
+    assert revoked[0][0] is not None
+    for url in (
+        f"/api/v1/harness/assignments/{aid}",
+        f"/api/v1/harness/assignments/{aid}/status",
+    ):
+        refused = client.get(url, headers={"Authorization": f"Bearer {tok}"})
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["reason_code"] == "token_revoked"
+
+    restored = client.patch(
+        f"/api/v1/participants/{pid}",
+        json={"archived": False},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert restored.status_code == 200, restored.text
+    for url in (
+        f"/api/v1/harness/assignments/{aid}",
+        f"/api/v1/harness/assignments/{aid}/status",
+    ):
+        refused = client.get(url, headers={"Authorization": f"Bearer {tok}"})
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["reason_code"] == "token_revoked"

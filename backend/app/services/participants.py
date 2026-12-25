@@ -204,6 +204,10 @@ def archive_participant(
         )
         .values(revoked_at=now)
     )
+    # Also revoke tokens issued by a human/admin but bound to this executor's
+    # assignments (api_token.participant_id is the issuer, not the executor),
+    # exactly like the colleague archive path does.
+    colleague_lifecycle.revoke_assignment_tokens(db, participant.id, now=now)
     db.execute(
         update(LoginChallenge)
         .where(
