@@ -474,6 +474,7 @@ export function makeApi(
     }),
     listJobs: vi.fn().mockResolvedValue([]),
     listColleagues: vi.fn().mockResolvedValue([]),
+    listProjectColleagues: vi.fn().mockResolvedValue([]),
     getColleague: vi.fn().mockResolvedValue(makeColleague()),
     listColleagueRevisions: vi
       .fn()

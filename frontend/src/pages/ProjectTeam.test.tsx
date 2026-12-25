@@ -780,3 +780,19 @@ it('подтверждает проектный доступ отдельно о
   expect(client.addProjectMember).toHaveBeenCalledWith('p1',aiCandidate.id,'member',
     {require_new:true, initial_function:'manager'});
 });
+
+it('владелец проекта без прав администратора видит каталог коллег проекта', async () => {
+  const client = teamClient({
+    listParticipants: vi.fn().mockRejectedValue(new Error('403')),
+    listColleagues: vi.fn().mockRejectedValue(new Error('403')),
+    listProjectColleagues: vi.fn().mockResolvedValue([
+      makeColleague({ id: 'c1', name: 'Alice Internal', handle: 'alice', kind: 'internal', status: 'active', participant_id: 'pa1' }),
+      makeColleague({ id: 'c2', name: 'Old Runner', handle: 'old-runner', kind: 'external', status: 'disabled', participant_id: 'pa2' }),
+    ]),
+  });
+  renderAt('/projects/p1/team', client);
+  const select = (await screen.findByLabelText(ru['team.participant'])) as HTMLSelectElement;
+  await waitFor(() => expect(optionOf(select, 'pa1').disabled).toBe(false));
+  expect(optionOf(select, 'pa1').textContent).toContain('Alice Internal');
+  expect(optionOf(select, 'pa2').disabled).toBe(true);
+});

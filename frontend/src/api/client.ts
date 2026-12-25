@@ -290,6 +290,7 @@ export interface AppTrekApiClient extends SystemApiClient {
   listJobs: (limit?: number) => Promise<Job[]>;
 
   listColleagues: () => Promise<Colleague[]>;
+  listProjectColleagues: (projectId: string) => Promise<Colleague[]>;
   getColleague: (colleagueId: string) => Promise<Colleague>;
   listColleagueRevisions: (colleagueId: string) => Promise<ColleagueRevision[]>;
   createColleague: (body: ColleagueCreateRequest) => Promise<Colleague>;
@@ -1043,6 +1044,14 @@ export const apiClient: AppTrekApiClient = {
   listColleagues: async () =>
     unwrap(
       await request<{ colleagues: Colleague[] }>('/api/v1/colleagues'),
+      'colleagues',
+    ),
+
+  listProjectColleagues: async (projectId) =>
+    unwrap(
+      await request<{ colleagues: Colleague[] }>(
+        `/api/v1/projects/${projectId}/colleague-catalog`,
+      ),
       'colleagues',
     ),
 

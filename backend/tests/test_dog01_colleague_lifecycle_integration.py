@@ -1053,3 +1053,47 @@ def test_patch_participant_archived_true_revokes_assignment_tokens(client):
         refused = client.get(url, headers={"Authorization": f"Bearer {tok}"})
         assert refused.status_code == 403, refused.text
         assert refused.json()["reason_code"] == "token_revoked"
+
+
+def test_project_owner_uses_colleague_catalog_without_instance_admin(client):
+    """Project owner assembles team from colleague catalog without instance-admin rights."""
+    csrf, owner_id = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+    config = _create_config(client, csrf, provider["id"])
+    active = _create_colleague(client, csrf, kind="internal", config_id=config["id"], persona="You are Alice.", handle="alice", name="Alice")
+    disabled = _create_colleague(client, csrf, kind="external", handle="oldie")
+    _lifecycle(client, csrf, disabled["id"], "disable")
+    human_id = _create_participant(client, csrf, handle="pm", email="pm@example.com", password="pm long password")
+    pm_csrf = _login(client, email="pm@example.com", password="pm long password")
+    project = _create_project(client, pm_csrf, slug="pm-proj")
+    assert client.get("/api/v1/participants").status_code == 403
+    resp = client.get(f"/api/v1/projects/{project['id']}/colleague-catalog")
+    assert resp.status_code == 200, resp.text
+    entries = resp.json()["colleagues"]
+    by_handle = {e["handle"]: e for e in entries}
+    assert by_handle["alice"]["participant_id"] == active["participant_id"]
+    assert by_handle["oldie"]["status"] == "disabled"
+    assert "pm" not in by_handle and OWNER_HANDLE not in by_handle
+    for e in entries:
+        assert "persona_text" not in e and "model_config_id" not in e
+    add_resp = _add_member(client, pm_csrf, project_id=project["id"], participant_id=active["participant_id"])
+    assert add_resp.status_code == 201, add_resp.text
+    add_resp2 = _add_member(client, pm_csrf, project_id=project["id"], participant_id=disabled["participant_id"])
+    assert add_resp2.status_code == 409, add_resp2.text
+    del_resp = client.delete(f"/api/v1/projects/{project['id']}/members/{active['participant_id']}", headers={"X-CSRF-Token": pm_csrf})
+    assert del_resp.status_code == 200, del_resp.text
+    readd = _add_member(client, pm_csrf, project_id=project["id"], participant_id=active["participant_id"])
+    assert readd.status_code == 201, readd.text
+
+
+def test_regular_member_cannot_read_project_colleague_catalog(client):
+    """Regular project member cannot read the colleague catalog."""
+    csrf, owner_id = _bootstrap(client)
+    _create_colleague(client, csrf, kind="external", handle="worker")
+    member_id = _create_participant(client, csrf, handle="mem", email="mem@example.com", password="member long password")
+    project = _create_project(client, csrf, slug="mem-proj")
+    add_resp = _add_member(client, csrf, project_id=project["id"], participant_id=member_id)
+    assert add_resp.status_code == 201, add_resp.text
+    mem_csrf = _login(client, email="mem@example.com", password="member long password")
+    resp = client.get(f"/api/v1/projects/{project['id']}/colleague-catalog")
+    assert resp.status_code == 403, resp.text

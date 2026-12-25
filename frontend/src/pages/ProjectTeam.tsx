@@ -189,9 +189,21 @@ export function ProjectTeam() {
       client.listParticipants(),
       client.listColleagues(),
     ]);
-    setParticipants(
-      participantsRes.status === 'fulfilled' ? participantsRes.value : null,
-    );
+    if (participantsRes.status === 'fulfilled') {
+      setParticipants(participantsRes.value);
+    } else if (id) {
+      try {
+        const catalog = await client.listProjectColleagues(id);
+        setColleagues(catalog);
+        setColleaguesError(null);
+        setParticipants(catalog.flatMap((entry) => entry.participant_id ? [{ id: entry.participant_id, handle: entry.handle, kind: 'ai', display_name: entry.name, archived: entry.status === 'archived', colleague_id: entry.id, created_at: entry.created_at }] : []));
+        return;
+      } catch {
+        setParticipants(null);
+      }
+    } else {
+      setParticipants(null);
+    }
     if (colleaguesRes.status === 'fulfilled') {
       setColleagues(colleaguesRes.value);
       setColleaguesError(null);
@@ -199,7 +211,7 @@ export function ProjectTeam() {
       setColleagues(null);
       setColleaguesError(describeApiError(colleaguesRes.reason, t).message);
     }
-  }, [client, t]);
+  }, [client, t, id]);
 
   useEffect(() => {
     setProject(null);
