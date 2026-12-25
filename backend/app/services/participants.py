@@ -302,6 +302,12 @@ def archive_participant(
         assignments = []
     for assignment in assignments:
         assignment.released_at = now
+        # DOG-01.5 R3: a released assignment never keeps a live-looking
+        # claim lease — the same fields disable clears via release_leases.
+        assignment.claimed_at = None
+        assignment.lease_expires_at = None
+        assignment.claim_token_id = None
+        assignment.claim_spec_revision_id = None
         task = tasks_by_id.get(assignment.task_id)
         if task is None or task.assignee_participant_id != participant.id:
             continue

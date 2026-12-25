@@ -397,7 +397,15 @@ def _release_active_assignments(
             Assignment.task_id == task_id,
             Assignment.released_at.is_(None),
         )
-        .values(released_at=now)
+        # DOG-01.5 R3: a released assignment never keeps a live-looking
+        # claim lease.
+        .values(
+            released_at=now,
+            claimed_at=None,
+            lease_expires_at=None,
+            claim_token_id=None,
+            claim_spec_revision_id=None,
+        )
     )
 
 
