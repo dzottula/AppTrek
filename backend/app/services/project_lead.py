@@ -53,14 +53,18 @@ def lock_project(db, project_id):
 
 
 def eligible(db, project_id, participant_id, expected=None):
-    person = check_actor(db, project_id, participant_id)
     member = membership(db, project_id, participant_id)
     if not member or member.archived_at or member.role not in ("member", "admin", "owner"):
         deny("lead_membership_conflict", 409)
+    # DOG-01.5 H2: canonical order Colleague -> Participant. The AI card (if
+    # any) is locked before the stop/participant rows so this path can never
+    # hold the participant row while a lifecycle change holds the colleague
+    # card (or vice versa).
+    colleague = db.scalar(select(Colleague).where(Colleague.participant_id == participant_id)
+                          .with_for_update(read=True).execution_options(populate_existing=True))
+    person = check_actor(db, project_id, participant_id)
     kind = person.kind
     if kind == "ai":
-        colleague = db.scalar(select(Colleague).where(Colleague.participant_id == person.id)
-                              .with_for_update(read=True).execution_options(populate_existing=True))
         if not colleague or colleague.status != "active":
             deny("invalid_candidate", 409)
         kind = colleague.kind
@@ -151,16 +155,22 @@ def command(db, token, actor, body, now, request_id, ip):
         task = tasks.create_task(**args, project_id=token.project_id, title=body.title,
                                  description=body.description, risk="low", autonomy="a1", formality="l1")
     else:
-        task = scoped_task(db, token.project_id, body.task_id, lock=True)
-        if task.risk != "low" or task.formality != "l1" or task.autonomy != "a1":
-            deny("outside_lead_profile")
         if body.action == "start":
             link = membership(db, token.project_id, body.assignee_id)
             if not link or link.archived_at or link.role == "viewer" or actor.id == body.assignee_id:
                 deny("invalid_assignee")
+            # DOG-01.5 H2: canonical order Colleague -> Participant -> Task.
+            # The assignee's AI card (if any) is locked before their
+            # participant row and before the task row is taken below.
+            db.execute(select(Colleague)
+                       .where(Colleague.participant_id == body.assignee_id)
+                       .with_for_update().execution_options(populate_existing=True))
             person = check_actor(db, token.project_id, body.assignee_id)
             if person.kind == "system":
                 deny("invalid_assignee")
+        task = scoped_task(db, token.project_id, body.task_id, lock=True)
+        if task.risk != "low" or task.formality != "l1" or task.autonomy != "a1":
+            deny("outside_lead_profile")
         task = tasks.run_command(**args, task_id=task.id, command=body.action,
                                  expected_version=body.version,
                                  assignee_participant_id=body.assignee_id, reason=None)

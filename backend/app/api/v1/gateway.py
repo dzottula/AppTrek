@@ -1301,9 +1301,13 @@ def patch_colleague(
     # Review #4: registry advisory lock precedes every colleague row lock.
     db.execute(text("select pg_advisory_xact_lock(hashtext('mention-registry'))"))
     colleague = _colleague_or_404(db, colleague_id)
+    kind_change = body.kind is not None and body.kind != colleague.kind
+    if kind_change:
+        # DOG-01.5 H2: the lead guard locks project rows BEFORE the colleague
+        # row lock — the same order as the lifecycle endpoints.
+        lead.protect(db, colleague.participant_id)
     db.refresh(colleague, with_for_update=True)
     fields = body.model_fields_set
-    kind_change = body.kind is not None and body.kind != colleague.kind
     rename = body.handle is not None and body.handle != colleague.handle
     role_change = body.role is not None and body.role != colleague.role
     name_change = body.name is not None and body.name != colleague.name
@@ -1331,7 +1335,6 @@ def patch_colleague(
 
     previous_kind = colleague.kind
     if kind_change:
-        lead.protect(db, colleague.participant_id)
         if colleague.role == "system_secretary" and body.kind == "external":
             raise _invalid_colleague_config(
                 "the system secretary colleague must be internal"
@@ -1619,10 +1622,13 @@ def disable_colleague(
     enforce_scope(principal, "colleagues:write")
     _require_admin(db, principal)
     colleague = _colleague_or_404(db, colleague_id)
+    # DOG-01.5 H2: the lead guard locks project rows BEFORE the colleague
+    # row, matching the archive paths (project -> Colleague -> Participant
+    # -> Task -> Assignment).
+    lead.protect(db, colleague.participant_id)
     db.refresh(colleague, with_for_update=True)
     if colleague.role == "system_secretary":
         lead.deny("transfer_secretary_first", 409)
-    lead.protect(db, colleague.participant_id)
     changed = colleague_lifecycle.disable(db, colleague, now=utcnow())
     if changed:
         _audit(
@@ -1681,10 +1687,12 @@ def archive_colleague(
     enforce_scope(principal, "colleagues:write")
     _require_admin(db, principal)
     colleague = _colleague_or_404(db, colleague_id)
+    # DOG-01.5 H2: project rows (lead guard) before the colleague row — the
+    # same canonical order the archive service uses internally.
+    lead.protect(db, colleague.participant_id)
     db.refresh(colleague, with_for_update=True)
     if colleague.role == "system_secretary":
         lead.deny("transfer_secretary_first", 409)
-    lead.protect(db, colleague.participant_id)
     changed = colleague_lifecycle.archive(
         db,
         colleague,
@@ -1754,6 +1762,10 @@ def repair_colleague_participants(
     _require_admin(db, principal)
     if principal.auth_kind != "session":
         lead.deny()
+    # DOG-01.5 H4: the mention-registry advisory lock is taken BEFORE any
+    # colleague row lock. PATCH/PUT hold the registry and then wait for the
+    # same rows; a row-first repair could deadlock with them.
+    db.execute(text("select pg_advisory_xact_lock(hashtext('mention-registry'))"))
     rows = list(
         db.execute(
             select(Colleague)

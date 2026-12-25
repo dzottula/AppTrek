@@ -657,20 +657,10 @@ def load_assignment(
     ip: str | None = None,
 ) -> tuple[Assignment, Task]:
     require_scope(principal, scope)
-    stmt = select(Assignment).where(Assignment.id == assignment_id)
-    if lock:
-        # Task commands lock Task before Assignment. Use the same order here
-        # and serialize the pin/check with spec creation.
-        db.execute(
-            select(Task.id).where(
-                Task.id == select(Assignment.task_id).where(
-                    Assignment.id == assignment_id
-                ).scalar_subquery(),
-                Task.project_id == principal.project_id,
-            ).with_for_update()
-        )
-        stmt = stmt.with_for_update().execution_options(populate_existing=True)
-    assignment = db.execute(stmt).scalar_one_or_none()
+    assignment = db.execute(
+        select(Assignment).where(Assignment.id == assignment_id)
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
     if assignment is None:
         raise _error(404, "not_found", "assignment not found")
     task = db.get(Task, assignment.task_id)
@@ -693,6 +683,34 @@ def load_assignment(
             request_id=request_id,
             ip=ip,
         )
+    if lock:
+        # DOG-01.5 H2: canonical lock order is installation -> project ->
+        # Participant -> Task -> Assignment. The stop rows are locked BEFORE
+        # the task/assignment rows, matching the archive entry points
+        # (project -> Colleague -> Participant -> Task -> Assignment), so a
+        # lifecycle change and a harness step can never deadlock: each of
+        # them either completes first or observes the other's committed
+        # result. Everything re-read below happens under the fresh locks.
+        check_stop(
+            db,
+            project_id=task.project_id,
+            participant_id=assignment.participant_id,
+            lock=True,
+        )
+        task = db.execute(
+            select(Task)
+            .where(Task.id == assignment.task_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).scalar_one()
+        assignment = db.execute(
+            select(Assignment)
+            .where(Assignment.id == assignment_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).scalar_one()
+        if assignment is None:
+            raise _error(404, "not_found", "assignment not found")
     _require_owner_membership(
         db, assignment=assignment, token=token, request_id=request_id, ip=ip
     )
@@ -1547,8 +1565,8 @@ def request_review(
     submission = db.get(Submission, submission_id)
     if submission is None:
         raise _error(404, "not_found", "submission not found")
-    task = db.get(Task, submission.task_id, with_for_update=True)
     token = principal.token
+    task = db.get(Task, submission.task_id)
     if task is None or task.project_id != token.project_id:
         _deny(
             db,
@@ -1564,7 +1582,6 @@ def request_review(
             Assignment.task_id == task.id,
             Assignment.released_at.is_(None),
         )
-        .with_for_update()
     ).scalars().first()
     if assignment is None:
         raise _error(409, "not_assigned", "no active assignment for this task")
@@ -1577,6 +1594,31 @@ def request_review(
             request_id=request_id,
             ip=ip,
         )
+    # DOG-01.5 H2: stop rows are locked before the task/assignment rows —
+    # the same canonical order as load_assignment and the archive paths —
+    # then everything is re-read under the fresh locks.
+    check_stop(
+        db,
+        project_id=task.project_id,
+        participant_id=assignment.participant_id,
+        lock=True,
+    )
+    task = db.execute(
+        select(Task)
+        .where(Task.id == task.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).scalar_one()
+    assignment = db.execute(
+        select(Assignment)
+        .where(
+            Assignment.task_id == task.id,
+            Assignment.released_at.is_(None),
+        )
+        .with_for_update()
+    ).scalars().first()
+    if assignment is None:
+        raise _error(409, "not_assigned", "no active assignment for this task")
     _require_owner_membership(
         db, assignment=assignment, token=token, request_id=request_id, ip=ip
     )

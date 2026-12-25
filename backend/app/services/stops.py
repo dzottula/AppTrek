@@ -31,6 +31,13 @@ def check_stop(
     transaction, so a concurrent stop cannot commit between this check and the
     side effect performed immediately afterwards. Locks are taken in the fixed
     order installation → project → participant, matching the policy engine.
+
+    DOG-01.5 (H2): the canonical lock order for every operation that touches
+    assignments is installation → project → Colleague → Participant → Task →
+    Assignment. The stop rows must therefore be locked BEFORE the task and
+    assignment rows (see ``harness.load_assignment`` and ``tasks.run_command``),
+    and lifecycle operations lock the project rows (lead guard) before the
+    colleague/participant rows (see ``participants.archive_participant``).
     """
 
     installation = select(InstanceSettings.stopped_all).where(

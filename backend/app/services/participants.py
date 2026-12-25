@@ -208,18 +208,21 @@ def archive_participant(
 
     from app.services.project_lead import protect, deny
     from app.models.gateway import Colleague
-    # Review #3 / deadlock fix: canonical row-lock order for both archive
-    # entry points is Colleague -> Participant -> Task -> Assignment.
+    # Review #3 / DOG-01.5 H2: canonical row-lock order for both archive
+    # entry points is project -> Colleague -> Participant -> Task ->
+    # Assignment. The lead guard locks the project rows FIRST so this
+    # transaction can never hold the participant row while waiting for a
+    # project row a harness/task command already holds (deadlock H2).
+    protect(db, participant.id)
     db.execute(
         select(Colleague)
         .where(Colleague.participant_id == participant.id)
         .with_for_update()
     ).scalar_one_or_none()
-    db.refresh(participant, with_for_update=True)
-    protect(db, participant.id)
     if db.scalar(select(Colleague.id).where(Colleague.participant_id == participant.id,
                                             Colleague.role == "system_secretary").with_for_update()):
         deny("transfer_secretary_first", 409)
+    db.refresh(participant, with_for_update=True)
     if participant.archived_at is None:
         participant.archived_at = now
     # DOG-01: a colleague linked to an archived participant is archived too;
