@@ -152,11 +152,22 @@ def _validate_linked_participant(
 def _adoptable_participant(
     db: Session, colleague: Colleague, handle: str
 ) -> tuple[Participant | None, str | None]:
-    """May this colleague take the participant holding ``handle``?
+    """May this colleague reuse the participant holding ``handle``?
 
-    ``(participant, None)``: the handle is free, or already held by this
-    colleague. ``(None, reason)``: the handle is occupied by a human or by
-    another colleague's AI participant and must not be reused.
+    ``(participant, None)``: the handle is free (a new participant is created
+    for it) or is already held by this very colleague through an explicit
+    ``colleague.participant_id`` link — that case is defensive only, because
+    the ``_existing_link()`` fast path in ``ensure_colleague_participant``
+    normally returns such a participant before the candidate loop.
+
+    ``(None, reason)``: the handle is occupied by any other existing
+    participant — a human, another colleague's AI participant, or an
+    unlinked (orphan/archived) AI participant. An existing participant is
+    reusable ONLY when it is already explicitly linked to THIS colleague;
+    an unlinked AI participant is never adopted, because reusing it would
+    silently assign its UUID, history and memberships to this colleague.
+    The caller must treat every occupied handle as a conflict and move to
+    the next deterministic candidate, creating a fresh identity instead.
     """
 
     participant = db.execute(
@@ -167,7 +178,10 @@ def _adoptable_participant(
     if participant.kind != "ai":
         return None, "not_ai"
     owner = _linked_owner(db, participant.id)
-    if owner is not None and owner.id != colleague.id:
+    if owner is None:
+        # Orphan/unlinked AI participant: occupied, never adoptable.
+        return None, "orphan"
+    if owner.id != colleague.id:
         return None, "taken"
     return participant, None
 
@@ -180,10 +194,14 @@ def ensure_colleague_participant(
     The colleague ↔ participant link is 1:1 (CR-08, ADR-050): the linked
     participant must exist, have ``kind == 'ai'`` and must belong to no other
     colleague. Anything else is an explicit conflict, never a silent
-    re-binding. Lazy creation is serialized by transaction-scoped advisory
-    locks on both the colleague id and the derived handle candidate, so two
-    colleagues whose handles truncate to the same ``ai_*`` prefix each get
-    their own deterministic participant instead of adopting the same row.
+    re-binding. An existing participant is reused ONLY when it is already
+    explicitly linked to this colleague; an unlinked (orphan) AI participant
+    is occupied and is never adopted — the colleague gets a brand-new
+    identity on the next deterministic free handle instead. Lazy creation is
+    serialized by the transaction-scoped mention registry lock and the
+    colleague row lock, so two colleagues whose handles
+    truncate to the same ``ai_*`` prefix each get their own deterministic
+    participant instead of sharing one row.
     """
 
     def _existing_link() -> Participant | None:
@@ -199,22 +217,17 @@ def ensure_colleague_participant(
     if participant is not None:
         return participant
 
-    candidate = _base_candidate_handle(colleague)
-    # Fixed global acquisition order (colleague id, then handle) cannot
-    # deadlock: the handle lock only ever waits behind id locks of distinct
-    # colleagues, and every caller uses the same order.
-    db.execute(
-        text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
-        {"key": f"colleague_participant:colleague:{colleague.id}"},
-    )
-    db.execute(
-        text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
-        {"key": f"colleague_participant:handle:{candidate}"},
-    )
+    # PUT identity may have linked AND renamed this card while a worker
+    # waited. Re-read the FK and handle after entering the same registry
+    # critical section as repair, before deriving any candidate.
+    db.execute(text("select pg_advisory_xact_lock(hashtext('mention-registry'))"))
+    db.flush()
+    db.refresh(colleague, with_for_update=True)
     participant = _existing_link()
     if participant is not None:
         return participant
 
+    candidate = _base_candidate_handle(colleague)
     previous_participant_id = colleague.participant_id
     last_conflict: str | None = None
     last_integrity_error: Exception | None = None
@@ -222,6 +235,16 @@ def ensure_colleague_participant(
     for handle in _handle_candidates(colleague):
         if registry and db.scalar(text("select 1 from reserved_mention where handle=:h and colleague_id<>:id"),
                      {"h": handle, "id": colleague.id}):
+            continue
+        # One handle namespace for colleagues and participants (review #4):
+        # a technical handle must not coincide with another colleague's
+        # public name, whatever the creation order was.
+        if db.scalar(
+            select(Colleague.id).where(
+                Colleague.handle == handle, Colleague.id != colleague.id
+            )
+        ) is not None:
+            last_conflict = "taken"
             continue
         participant, reason = _adoptable_participant(db, colleague, handle)
         if reason is not None:
@@ -235,6 +258,9 @@ def ensure_colleague_participant(
                         kind="ai",
                         handle=handle,
                         display_name=colleague.name[:200],
+                        # Review #5: an archived colleague gets an archived
+                        # linked participant, never an active one.
+                        archived_at=utcnow() if colleague.status == "archived" else None,
                     )
                     db.add(participant)
                     # Flush the insert first: there is no ORM relationship

@@ -70,7 +70,7 @@ from app.models.membership import Membership
 from app.models.work import Assignment, Review, Submission
 from app.policy.engine import ADMIN_ROLES, READ_ROLES, WRITE_ROLES
 from app.security.crypto import encrypt_secret
-from app.services import gateway, plan_chat, chat_oauth, colleague_runtime
+from app.services import gateway, plan_chat, chat_oauth, colleague_runtime, colleague_lifecycle
 from app.services.auth import utcnow
 from app.services import project_lead as lead
 from app.models.participant import Participant
@@ -1115,8 +1115,15 @@ def create_colleague(
 ) -> dict:
     enforce_scope(principal, "colleagues:write")
     _require_admin(db, principal)
+    # Review #4: the public mention namespace is shared by colleagues,
+    # participants and technical handles; every writer takes the registry
+    # advisory lock before reading or changing any handle or row.
+    db.execute(text("select pg_advisory_xact_lock(hashtext('mention-registry'))"))
     if db.scalar(text("select 1 from reserved_mention where handle=:h"), {"h": body.handle}):
         lead.deny("handle_reserved", 409)
+    # DOG-01: clear server-side diagnosis before the generic integrity error.
+    if colleague_lifecycle.handle_taken(db, body.handle):
+        raise colleague_lifecycle.handle_conflict_error(db, body.handle)
     if body.role == "system_secretary":
         try:
             _reject_second_system_secretary(db)
@@ -1138,6 +1145,10 @@ def create_colleague(
     if body.role == "system_secretary" and body.kind == "external":
         raise _invalid_colleague_config(
             "the system secretary colleague must be internal"
+        )
+    if body.kind == "internal" and (body.external_model or body.external_harness):
+        raise _invalid_colleague_config(
+            "external model/harness info is only for an external colleague"
         )
     if body.kind == "internal":
         # An AppTrek-managed colleague needs a persona and a model binding.
@@ -1171,6 +1182,30 @@ def create_colleague(
     db.add(colleague)
     db.flush()
     revision: ColleagueRevision | None = None
+    # DOG-01: every colleague (internal and external alike) gets its linked AI
+    # participant right away: the 1:1 identity exists for project membership
+    # without a manual "link" step in the card.
+    try:
+        participant = colleague_runtime.ensure_colleague_participant(db, colleague)
+    except DomainError as exc:
+        # No colleague without a usable identity; drop the pending rows so a
+        # 409 does not leave a half-created colleague behind.
+        db.rollback()
+        _audit(
+            db,
+            request,
+            action="colleague.create",
+            result="deny",
+            actor=principal.participant_id,
+            target_type="colleague",
+            details={
+                "reason_code": exc.reason_code,
+                "kind": body.kind,
+            },
+        )
+        db.commit()
+        raise
+    colleague.participant_id = participant.id
     if body.kind == "internal":
         revision = ColleagueRevision(
             id=uuid.uuid4(),
@@ -1183,34 +1218,7 @@ def create_colleague(
             created_by=principal.participant_id,
         )
         db.add(revision)
-    else:
-        # An external colleague must be addable to a project team and get
-        # assignments right away, so its AI participant is created here
-        # instead of lazily at the first mention.
-        try:
-            participant = colleague_runtime.ensure_colleague_participant(
-                db, colleague
-            )
-        except DomainError as exc:
-            # No colleague without a usable identity; drop the pending rows
-            # so a 409 does not leave a half-created colleague behind.
-            db.rollback()
-            _audit(
-                db,
-                request,
-                action="colleague.create",
-                result="deny",
-                actor=principal.participant_id,
-                target_type="colleague",
-                details={
-                    "reason_code": exc.reason_code,
-                    "kind": body.kind,
-                },
-            )
-            db.commit()
-            raise
-        colleague.participant_id = participant.id
-    if body.kind == "external" and body.persona_text:
+    elif body.persona_text:
         revision = ColleagueRevision(
             id=uuid.uuid4(),
             colleague_id=colleague.id,
@@ -1222,6 +1230,9 @@ def create_colleague(
             created_by=principal.participant_id,
         )
         db.add(revision)
+    if body.kind == "external":
+        colleague.external_model = (body.external_model or "").strip() or None
+        colleague.external_harness = (body.external_harness or "").strip() or None
     _audit(
         db,
         request,
@@ -1234,6 +1245,28 @@ def create_colleague(
     )
     _commit(db)
     return {"colleague": colleague_dict(colleague, revision)}
+
+
+@router.get("/colleagues/handle-availability")
+def colleague_handle_availability(
+    handle: str = Query(min_length=3, max_length=32, pattern=r"^[a-z0-9_.-]{3,32}$"),
+    principal: Principal = Depends(get_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Live pre-check for the create/edit form (DOG-01). The server check on
+    save still is the authority; this only makes the conflict visible early."""
+
+    enforce_scope(principal, "colleagues:read")
+    taken = colleague_lifecycle.handle_taken(db, handle)
+    suggestion = (
+        colleague_lifecycle.handle_suggestion(db, handle) if taken else None
+    )
+    return {
+        "handle": handle,
+        "available": not taken,
+        "reason_code": "handle_taken" if taken else None,
+        "suggestion": suggestion,
+    }
 
 
 @router.get("/colleagues/{colleague_id}")
@@ -1256,80 +1289,185 @@ def patch_colleague(
     principal: Principal = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> dict:
-    """Change the colleague kind (ADR-057).
+    """Regular colleague edit (ADR-057 + DOG-01).
 
-    The identity (id, handle, participant), the revision history, runs, links
-    and memberships always persist; only the way the colleague works changes.
-    ``internal → external`` needs no model/persona data; ``external →
-    internal`` requires a usable AppTrek model config (a new one in the body
-    or an active revision that already has one).
+    Kind change follows ADR-057. Name, handle, role (developer ↔ reviewer),
+    avatar and external informational fields are edited here; identity,
+    revisions and links persist. Unset fields stay untouched.
     """
 
     enforce_scope(principal, "colleagues:write")
     _require_admin(db, principal)
+    # Review #4: registry advisory lock precedes every colleague row lock.
+    db.execute(text("select pg_advisory_xact_lock(hashtext('mention-registry'))"))
     colleague = _colleague_or_404(db, colleague_id)
+    kind_change = body.kind is not None and body.kind != colleague.kind
+    if kind_change:
+        # DOG-01.5 H2: the lead guard locks project rows BEFORE the colleague
+        # row lock — the same order as the lifecycle endpoints.
+        lead.protect(db, colleague.participant_id)
     db.refresh(colleague, with_for_update=True)
-    if body.kind is None or body.kind == colleague.kind:
+    fields = body.model_fields_set
+    rename = body.handle is not None and body.handle != colleague.handle
+    role_change = body.role is not None and body.role != colleague.role
+    name_change = body.name is not None and body.name != colleague.name
+    portrait_set = "portrait_path" in fields
+    ext_model_set = "external_model" in fields
+    ext_harness_set = "external_harness" in fields
+    other_change = bool(
+        role_change or name_change or rename or portrait_set
+        or ext_model_set or ext_harness_set
+    )
+    if not kind_change and not other_change:
         # Nothing to change: an honest no-op without an audit event.
         revision = gateway.active_revision(db, colleague.id)
         return {"colleague": colleague_dict(colleague, revision)}
-    lead.protect(db, colleague.participant_id)
-    if colleague.role == "system_secretary" and body.kind == "external":
+
+    if role_change and (
+        colleague.role == "system_secretary" or body.role == "system_secretary"
+    ):
+        # The system secretary seat moves only through PUT /roles/secretary.
+        lead.deny("transfer_secretary_first", 409)
+    if (ext_model_set or ext_harness_set) and (body.kind or colleague.kind) != "external":
         raise _invalid_colleague_config(
-            "the system secretary colleague must be internal"
+            "external model/harness info is only for an external colleague"
         )
 
-    if db.scalar(select(ChatPlan.provider_id).where(ChatPlan.colleague_id == colleague_id, ChatPlan.shared_consent.is_(False))):
-        chat_oauth.deny("chatgpt_access", 403)
     previous_kind = colleague.kind
-    if body.kind == "external":
-        # Only the kind changes; the model binding and persona stay in the
-        # revision history but are not required for an external colleague.
-        if body.model_config_id is not None or body.persona_text is not None:
+    if kind_change:
+        lead.protect(db, colleague.participant_id, lock=False)
+        if colleague.role == "system_secretary" and body.kind == "external":
             raise _invalid_colleague_config(
-                "switching to external must not carry a model config or persona"
+                "the system secretary colleague must be internal"
             )
-        colleague_runtime.ensure_colleague_participant(db, colleague)
-        colleague.kind = "external"
-    else:
-        config_id = body.model_config_id
-        active = gateway.active_revision(db, colleague.id)
-        if config_id is not None:
-            config = _require_enabled_config(db, config_id)
-            persona = (
-                body.persona_text
-                or (active.persona_text if active is not None else None)
-                or colleague.name
-            )
-            revision = ColleagueRevision(
-                id=uuid.uuid4(),
-                colleague_id=colleague.id,
-                revision_number=gateway.next_revision_number(db, colleague.id),
-                persona_text=persona,
-                model_config_id=config.id,
-                temperature=active.temperature if active else Decimal("0.7"),
-                max_tokens=active.max_tokens if active else None,
-                created_by=principal.participant_id,
-            )
-            db.add(revision)
-        else:
-            if active is None or active.model_config_id is None:
+        if db.scalar(select(ChatPlan.provider_id).where(ChatPlan.colleague_id == colleague_id, ChatPlan.shared_consent.is_(False))):
+            chat_oauth.deny("chatgpt_access", 403)
+        if body.kind == "external":
+            # Only the kind changes; the model binding and persona stay in the
+            # revision history but are not required for an external colleague.
+            if body.model_config_id is not None or body.persona_text is not None:
                 raise _invalid_colleague_config(
-                    "internal colleague requires a model config"
+                    "switching to external must not carry a model config or persona"
                 )
-            _require_enabled_config(db, active.model_config_id)
-        colleague.kind = "internal"
+            colleague_runtime.ensure_colleague_participant(db, colleague)
+            colleague.kind = "external"
+        else:
+            config_id = body.model_config_id
+            active = gateway.active_revision(db, colleague.id)
+            if config_id is not None:
+                config = _require_enabled_config(db, config_id)
+                persona = (
+                    body.persona_text
+                    or (active.persona_text if active is not None else None)
+                    or colleague.name
+                )
+                revision = ColleagueRevision(
+                    id=uuid.uuid4(),
+                    colleague_id=colleague.id,
+                    revision_number=gateway.next_revision_number(db, colleague.id),
+                    persona_text=persona,
+                    model_config_id=config.id,
+                    temperature=active.temperature if active else Decimal("0.7"),
+                    max_tokens=active.max_tokens if active else None,
+                    created_by=principal.participant_id,
+                )
+                db.add(revision)
+            else:
+                if active is None or active.model_config_id is None:
+                    raise _invalid_colleague_config(
+                        "internal colleague requires a model config"
+                    )
+                _require_enabled_config(db, active.model_config_id)
+            colleague.kind = "internal"
 
-    _audit(
-        db,
-        request,
-        action="colleague.kind.change",
-        result="allow",
-        actor=principal.participant_id,
-        target_type="colleague",
-        target_id=str(colleague.id),
-        details={"from": previous_kind, "to": colleague.kind},
+    actor = (
+        db.get(Participant, colleague.participant_id)
+        if colleague.participant_id is not None
+        else None
     )
+    if rename:
+        db.execute(text("select pg_advisory_xact_lock(hashtext('mention-registry'))"))
+        exclude_participant = actor.id if actor is not None else None
+        if colleague_lifecycle.handle_taken(
+            db,
+            body.handle,
+            exclude_colleague_id=colleague.id,
+            exclude_participant_id=exclude_participant,
+        ):
+            raise colleague_lifecycle.handle_conflict_error(
+                db,
+                body.handle,
+                exclude_colleague_id=colleague.id,
+                exclude_participant_id=exclude_participant,
+            )
+        old_handles = {colleague.handle}
+        if actor is not None:
+            old_handles.add(actor.handle)
+        for old in old_handles - {body.handle}:
+            db.execute(
+                text("insert into reserved_mention values (:h,:id) on conflict do nothing"),
+                {"h": old, "id": colleague.id},
+            )
+        colleague.handle = body.handle
+        if actor is not None:
+            actor.handle = body.handle
+        _audit(
+            db,
+            request,
+            action="colleague.rename",
+            result="allow",
+            actor=principal.participant_id,
+            target_type="colleague",
+            target_id=str(colleague.id),
+            details={"participant": str(actor.id) if actor is not None else None},
+        )
+    if name_change:
+        colleague.name = body.name
+        if actor is not None:
+            actor.display_name = body.name[:200]
+    if role_change:
+        colleague.role = body.role
+    if portrait_set:
+        colleague.portrait_path = body.portrait_path
+    if ext_model_set:
+        colleague.external_model = (body.external_model or "").strip() or None
+    if ext_harness_set:
+        colleague.external_harness = (body.external_harness or "").strip() or None
+
+    if kind_change:
+        _audit(
+            db,
+            request,
+            action="colleague.kind.change",
+            result="allow",
+            actor=principal.participant_id,
+            target_type="colleague",
+            target_id=str(colleague.id),
+            details={"from": previous_kind, "to": colleague.kind},
+        )
+    if other_change:
+        changed = sorted(
+            name
+            for name, flag in (
+                ("name", name_change),
+                ("handle", rename),
+                ("role", role_change),
+                ("portrait_path", portrait_set),
+                ("external_model", ext_model_set),
+                ("external_harness", ext_harness_set),
+            )
+            if flag
+        )
+        _audit(
+            db,
+            request,
+            action="colleague.update",
+            result="allow",
+            actor=principal.participant_id,
+            target_type="colleague",
+            target_id=str(colleague.id),
+            details={"fields": changed},
+        )
     _commit(db)
     revision = gateway.active_revision(db, colleague.id)
     return {"colleague": colleague_dict(colleague, revision)}
@@ -1480,26 +1618,183 @@ def disable_colleague(
     principal: Principal = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> dict:
+    """Reversible pause (DOG-01): no new assignments, no harness operations."""
+
+    enforce_scope(principal, "colleagues:write")
+    _require_admin(db, principal)
+    colleague = _colleague_or_404(db, colleague_id)
+    # DOG-01.5 H2: the lead guard locks project rows BEFORE the colleague
+    # row, matching the archive paths (project -> Colleague -> Participant
+    # -> Task -> Assignment).
+    lead.protect(db, colleague.participant_id)
+    db.refresh(colleague, with_for_update=True)
+    lead.protect(db, colleague.participant_id, lock=False)
+    if colleague.role == "system_secretary":
+        lead.deny("transfer_secretary_first", 409)
+    changed = colleague_lifecycle.disable(db, colleague, now=utcnow())
+    if changed:
+        _audit(
+            db,
+            request,
+            action="colleague.disable",
+            result="allow",
+            actor=principal.participant_id,
+            target_type="colleague",
+            target_id=str(colleague.id),
+        )
+        _commit(db)
+    revision = gateway.active_revision(db, colleague.id)
+    return {"colleague": colleague_dict(colleague, revision)}
+
+
+@router.post("/colleagues/{colleague_id}/enable")
+def enable_colleague(
+    colleague_id: uuid.UUID,
+    request: Request,
+    principal: Principal = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Return a disabled colleague to active (DOG-01)."""
+
     enforce_scope(principal, "colleagues:write")
     _require_admin(db, principal)
     colleague = _colleague_or_404(db, colleague_id)
     db.refresh(colleague, with_for_update=True)
-    if colleague.role == "system_secretary":
-        lead.deny("transfer_secretary_first", 409)
-    lead.protect(db, colleague.participant_id)
-    colleague.status = "disabled"
-    _audit(
-        db,
-        request,
-        action="colleague.disable",
-        result="allow",
-        actor=principal.participant_id,
-        target_type="colleague",
-        target_id=str(colleague.id),
-    )
-    _commit(db)
+    changed = colleague_lifecycle.enable(db, colleague, now=utcnow())
+    if changed:
+        _audit(
+            db,
+            request,
+            action="colleague.enable",
+            result="allow",
+            actor=principal.participant_id,
+            target_type="colleague",
+            target_id=str(colleague.id),
+        )
+        _commit(db)
     revision = gateway.active_revision(db, colleague.id)
     return {"colleague": colleague_dict(colleague, revision)}
+
+
+@router.post("/colleagues/{colleague_id}/archive")
+def archive_colleague(
+    colleague_id: uuid.UUID,
+    request: Request,
+    principal: Principal = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Team exit with history kept (DOG-01): the linked participant is
+    archived, sessions and tokens are revoked, active assignments released."""
+
+    enforce_scope(principal, "colleagues:write")
+    _require_admin(db, principal)
+    colleague = _colleague_or_404(db, colleague_id)
+    # DOG-01.5 H2: project rows (lead guard) before the colleague row — the
+    # same canonical order the archive service uses internally.
+    lead.protect(db, colleague.participant_id)
+    db.refresh(colleague, with_for_update=True)
+    lead.protect(db, colleague.participant_id, lock=False)
+    if colleague.role == "system_secretary":
+        lead.deny("transfer_secretary_first", 409)
+    changed = colleague_lifecycle.archive(
+        db,
+        colleague,
+        actor_id=principal.participant_id,
+        now=utcnow(),
+        request_id=request_id_var.get(),
+        ip=client_ip(request),
+    )
+    if changed:
+        _audit(
+            db,
+            request,
+            action="colleague.archive",
+            result="allow",
+            actor=principal.participant_id,
+            target_type="colleague",
+            target_id=str(colleague.id),
+        )
+        _commit(db)
+    revision = gateway.active_revision(db, colleague.id)
+    return {"colleague": colleague_dict(colleague, revision)}
+
+
+@router.post("/colleagues/{colleague_id}/restore")
+def restore_colleague(
+    colleague_id: uuid.UUID,
+    request: Request,
+    principal: Principal = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Restore an archived colleague as active (DOG-01). Old assignments,
+    leases and revoked tokens are never revived."""
+
+    enforce_scope(principal, "colleagues:write")
+    _require_admin(db, principal)
+    colleague = _colleague_or_404(db, colleague_id)
+    db.refresh(colleague, with_for_update=True)
+    changed = colleague_lifecycle.restore(db, colleague)
+    if changed:
+        _audit(
+            db,
+            request,
+            action="colleague.restore",
+            result="allow",
+            actor=principal.participant_id,
+            target_type="colleague",
+            target_id=str(colleague.id),
+        )
+        _commit(db)
+    revision = gateway.active_revision(db, colleague.id)
+    return {"colleague": colleague_dict(colleague, revision)}
+
+
+@router.post("/colleagues/participants/repair")
+def repair_colleague_participants(
+    request: Request,
+    principal: Principal = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Idempotent repair of legacy colleagues created without an AI identity.
+
+    Existing records are not deleted: a missing 1:1 participant is created
+    deterministically. A second call links nothing.
+    """
+
+    enforce_scope(principal, "colleagues:write")
+    _require_admin(db, principal)
+    if principal.auth_kind != "session":
+        lead.deny()
+    # DOG-01.5 H4: the mention-registry advisory lock is taken BEFORE any
+    # colleague row lock. PATCH/PUT hold the registry and then wait for the
+    # same rows; a row-first repair could deadlock with them.
+    db.execute(text("select pg_advisory_xact_lock(hashtext('mention-registry'))"))
+    rows = list(
+        db.execute(
+            select(Colleague)
+            .where(Colleague.participant_id.is_(None))
+            .order_by(Colleague.created_at)
+            .with_for_update()
+        ).scalars()
+    )
+    linked: list[str] = []
+    for row in rows:
+        participant = colleague_runtime.ensure_colleague_participant(db, row)
+        if row.participant_id == participant.id:
+            linked.append(str(row.id))
+    if linked:
+        _audit(
+            db,
+            request,
+            action="colleague.participants.repair",
+            result="allow",
+            actor=principal.participant_id,
+            target_type="colleague",
+            details={"linked": linked},
+        )
+        _commit(db)
+    total = db.scalar(select(func.count()).select_from(Colleague).where(Colleague.participant_id.is_not(None)))
+    return {"linked": linked, "linked_count": len(linked), "with_participant": int(total or 0)}
 
 
 @router.post("/colleagues/{colleague_id}/complete")
@@ -2409,6 +2704,7 @@ def transfer_secretary(body: RoleChange, request: Request,
     _require_admin(db, principal)
     if principal.auth_kind != "session":
         lead.deny()
+    db.execute(text("select pg_advisory_xact_lock(hashtext('mention-registry'))"))
     db.execute(text("select pg_advisory_xact_lock(hashtext('secretary-seat'))"))
     current = db.scalar(select(Colleague).where(Colleague.role == "system_secretary").with_for_update())
     if ((current.id if current else None) != body.previous
@@ -2479,6 +2775,7 @@ def link_identity(colleague_id: uuid.UUID, request: Request,
     _require_admin(db, principal)
     if principal.auth_kind != "session":
         lead.deny()
+    db.execute(text("select pg_advisory_xact_lock(hashtext('mention-registry'))"))
     row = db.get(Colleague, colleague_id, with_for_update=True)
     if not row or row.status != "active":
         lead.deny("invalid_candidate",409)

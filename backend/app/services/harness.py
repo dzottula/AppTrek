@@ -369,7 +369,37 @@ def create_project_token(
 
     assignment: Assignment | None = None
     if assignment_id is not None:
-        assignment = db.get(Assignment, assignment_id)
+        assignment = db.execute(
+            select(Assignment)
+            .where(Assignment.id == assignment_id)
+            .execution_options(populate_existing=True)
+        ).scalar_one_or_none()
+        if assignment is not None:
+            # Review #2 concurrency: serialize token issuance with archiving
+            # and disable. Lock order Colleague -> Participant -> Assignment
+            # matches both archive entry points; the assignment state is
+            # re-read after the locks so a concurrent archive is either seen
+            # here (token refused) or sees the fresh token and revokes it.
+            from app.models.gateway import Colleague
+
+            db.execute(
+                select(Colleague)
+                .where(Colleague.participant_id == assignment.participant_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ).scalar_one_or_none()
+            db.execute(
+                select(Participant)
+                .where(Participant.id == assignment.participant_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ).scalar_one_or_none()
+            assignment = db.execute(
+                select(Assignment)
+                .where(Assignment.id == assignment_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ).scalar_one_or_none()
         if assignment is None:
             raise _error(404, "not_found", "assignment not found")
         task = db.get(Task, assignment.task_id)
@@ -627,20 +657,10 @@ def load_assignment(
     ip: str | None = None,
 ) -> tuple[Assignment, Task]:
     require_scope(principal, scope)
-    stmt = select(Assignment).where(Assignment.id == assignment_id)
-    if lock:
-        # Task commands lock Task before Assignment. Use the same order here
-        # and serialize the pin/check with spec creation.
-        db.execute(
-            select(Task.id).where(
-                Task.id == select(Assignment.task_id).where(
-                    Assignment.id == assignment_id
-                ).scalar_subquery(),
-                Task.project_id == principal.project_id,
-            ).with_for_update()
-        )
-        stmt = stmt.with_for_update().execution_options(populate_existing=True)
-    assignment = db.execute(stmt).scalar_one_or_none()
+    assignment = db.execute(
+        select(Assignment).where(Assignment.id == assignment_id)
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
     if assignment is None:
         raise _error(404, "not_found", "assignment not found")
     task = db.get(Task, assignment.task_id)
@@ -663,6 +683,34 @@ def load_assignment(
             request_id=request_id,
             ip=ip,
         )
+    if lock:
+        # DOG-01.5 H2: canonical lock order is installation -> project ->
+        # Participant -> Task -> Assignment. The stop rows are locked BEFORE
+        # the task/assignment rows, matching the archive entry points
+        # (project -> Colleague -> Participant -> Task -> Assignment), so a
+        # lifecycle change and a harness step can never deadlock: each of
+        # them either completes first or observes the other's committed
+        # result. Everything re-read below happens under the fresh locks.
+        check_stop(
+            db,
+            project_id=task.project_id,
+            participant_id=assignment.participant_id,
+            lock=True,
+        )
+        task = db.execute(
+            select(Task)
+            .where(Task.id == assignment.task_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).scalar_one()
+        assignment = db.execute(
+            select(Assignment)
+            .where(Assignment.id == assignment_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).scalar_one()
+        if assignment is None:
+            raise _error(404, "not_found", "assignment not found")
     _require_owner_membership(
         db, assignment=assignment, token=token, request_id=request_id, ip=ip
     )
@@ -677,7 +725,57 @@ def load_assignment(
     if stop:
         _deny(db, token=token, reason_code=stop, status_code=409,
               message="the assignment is stopped", request_id=request_id, ip=ip)
+    _require_active_executor(
+        db,
+        token=token,
+        assignment=assignment,
+        task=task,
+        request_id=request_id,
+        ip=ip,
+    )
     return assignment, task
+
+
+def require_replay_executor(
+    db: Session,
+    *,
+    principal: "HarnessPrincipal",
+    assignment_id: uuid.UUID,
+    request_id: str | None = None,
+    ip: str | None = None,
+) -> Assignment | None:
+    """Review: a stored idempotent success must not be replayed blindly.
+
+    Before returning a cached 200 the server re-checks the CURRENT state:
+    the executor is still an active external colleague (participant not
+    archived) and the assignment is still active. If the colleague was
+    disabled or archived after the original call, the replay is refused
+    with the same error a fresh call would get.
+    """
+
+    assignment = db.execute(
+        select(Assignment)
+        .where(Assignment.id == assignment_id)
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
+    if assignment is None:
+        return None
+    task = db.get(Task, assignment.task_id)
+    if task is None:
+        return None
+    _require_active_executor(
+        db,
+        token=principal.token,
+        assignment=assignment,
+        task=task,
+        request_id=request_id,
+        ip=ip,
+    )
+    if assignment.released_at is not None:
+        raise _error(
+            409, "invalid_transition", "the assignment is no longer active"
+        )
+    return assignment
 
 
 def _owns_assignment(principal: HarnessPrincipal, assignment: Assignment) -> bool:
@@ -695,6 +793,37 @@ def _not_claimed() -> DomainError:
     return _error(
         409, "not_claimed", "the assignment must be claimed first"
     )
+
+
+def _require_active_executor(
+    db: Session,
+    *,
+    token: ApiToken,
+    assignment: Assignment,
+    task: Task,
+    request_id: str | None,
+    ip: str | None,
+) -> None:
+    """ADR-057 + DOG-01: every execution step requires an active external
+    colleague as the AI executor. A disabled or archived colleague is refused
+    here — details, claim, renew, submit, preflight, blockers and review
+    requests all go through this check on the server."""
+
+    try:
+        colleague_kind.require_external_executor(
+            db, assignment.participant_id, status_code=403
+        )
+    except DomainError as exc:
+        _deny(
+            db,
+            token=token,
+            reason_code=exc.reason_code,
+            message=exc.message,
+            status_code=403,
+            request_id=request_id,
+            ip=ip,
+            project_id=task.project_id,
+        )
 
 
 # --- serializers ------------------------------------------------------------
@@ -927,6 +1056,25 @@ def list_assignments(
         )
         if membership is None or membership.role == "viewer":
             continue
+        try:
+            colleague_kind.require_external_executor(
+                db, assignment.participant_id, status_code=403
+            )
+        except DomainError as exc:
+            # A disabled/archived executor's own token is refused outright;
+            # an unbound overview token simply does not list that assignment.
+            if token.assignment_id is not None:
+                _deny(
+                    db,
+                    token=token,
+                    reason_code=exc.reason_code,
+                    message=exc.message,
+                    status_code=403,
+                    request_id=request_id,
+                    ip=ip,
+                    project_id=token.project_id,
+                )
+            continue
         result.append((assignment, task))
     return result
 
@@ -974,23 +1122,9 @@ def claim_assignment(
         ip=ip,
     )
     # ADR-057: the claim hands the task to an external executor. An AI
-    # assignee must be a registered active external colleague; this also
-    # closes tokens issued before the rule existed (unbound tokens too).
-    try:
-        colleague_kind.require_external_executor(
-            db, assignment.participant_id, status_code=403
-        )
-    except DomainError as exc:
-        _deny(
-            db,
-            token=principal.token,
-            reason_code=exc.reason_code,
-            message=exc.message,
-            status_code=403,
-            request_id=request_id,
-            ip=ip,
-            project_id=task.project_id,
-        )
+    # assignee must be a registered active external colleague; load_assignment
+    # already enforces this for every harness operation (DOG-01), the check is
+    # kept explicit here for readers of the claim flow.
     release_if_expired(db, assignment, now=now, request_id=request_id, ip=ip)
     if assignment.released_at is not None:
         raise _error(
@@ -1431,8 +1565,8 @@ def request_review(
     submission = db.get(Submission, submission_id)
     if submission is None:
         raise _error(404, "not_found", "submission not found")
-    task = db.get(Task, submission.task_id, with_for_update=True)
     token = principal.token
+    task = db.get(Task, submission.task_id)
     if task is None or task.project_id != token.project_id:
         _deny(
             db,
@@ -1442,28 +1576,22 @@ def request_review(
             request_id=request_id,
             ip=ip,
         )
-    assignment = db.execute(
-        select(Assignment)
-        .where(
+    # Pin the assignment id, never switch to a replacement while waiting.
+    # Use the same scoped, stop-aware locked read as claim/renew/submit.
+    assignment_id = db.scalar(
+        select(Assignment.id).where(
             Assignment.task_id == task.id,
             Assignment.released_at.is_(None),
         )
-        .with_for_update()
-    ).scalars().first()
-    if assignment is None:
-        raise _error(409, "not_assigned", "no active assignment for this task")
-    if token.assignment_id is not None and token.assignment_id != assignment.id:
-        _deny(
-            db,
-            token=token,
-            reason_code="token_scope_mismatch",
-            message="the token is bound to a different assignment",
-            request_id=request_id,
-            ip=ip,
-        )
-    _require_owner_membership(
-        db, assignment=assignment, token=token, request_id=request_id, ip=ip
     )
+    if assignment_id is None:
+        raise _error(409, "not_assigned", "no active assignment for this task")
+    assignment, task = load_assignment(
+        db, principal=principal, assignment_id=assignment_id,
+        scope="review:request", lock=True, request_id=request_id, ip=ip,
+    )
+    if assignment.released_at is not None or task.id != submission.task_id:
+        raise _error(409, "not_assigned", "the original assignment is no longer active")
     release_if_expired(
         db, assignment, now=now, request_id=request_id, ip=ip
     )

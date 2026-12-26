@@ -357,7 +357,16 @@ def test_create_internal_and_external_colleagues(client: TestClient):
         handle="alice",
     )
     assert internal["kind"] == "internal"
-    assert internal["participant_id"] is None
+    # DOG-01: an internal colleague gets its linked AI participant right away,
+    # just like an external one — no manual "link" step is needed.
+    assert internal["participant_id"] is not None
+    linked = _query(
+        client.app,
+        "SELECT kind, handle FROM participant WHERE id = :p",
+        {"p": internal["participant_id"]},
+    )
+    assert linked == [("ai", "ai_alice")]
+    assert internal["archived"] is False
     assert internal["revision"]["model_config_id"] == config["id"]
     assert internal["revision"]["persona_text"] == "You are Alice."
 
@@ -578,12 +587,16 @@ def test_stats_are_honest(client: TestClient, session_factory):
     provider = _create_provider(client, csrf)
     config = _create_config(client, csrf, provider["id"])
 
-    # Internal colleague without a participant: no work data exists at all.
-    lonely = _create_colleague(
-        client, csrf, kind="internal", config_id=config["id"],
-        persona="p", handle="lonely",
+    # Legacy internal colleague without a participant (created before DOG-01,
+    # simulated directly in the DB): no work data exists at all.
+    lonely_id = str(uuid.uuid4())
+    _run(
+        client.app,
+        "INSERT INTO colleague (id, name, handle, role, kind, status, created_by) "
+        "VALUES (:id, 'Lonely', 'lonely', 'developer', 'internal', 'active', :owner)",
+        {"id": lonely_id, "owner": owner},
     )
-    stats = client.get(f"/api/v1/colleagues/{lonely['id']}/stats").json()["stats"]
+    stats = client.get(f"/api/v1/colleagues/{lonely_id}/stats").json()["stats"]
     assert stats["kind"] == "internal"
     assert stats["assignments_total"] is None
     assert stats["submissions_total"] is None

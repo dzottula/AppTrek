@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
+import { ApiError } from '../api/client';
 import { App } from '../App';
 import { I18nProvider } from '../i18n';
 import { ThemeProvider } from '../theme/ThemeProvider';
@@ -63,26 +64,39 @@ function teamClient(
   });
 }
 
+function colleagueCard(cards: HTMLElement, name: string): HTMLElement {
+  return within(cards).getByRole('button', {
+    name: `${ru['tg.openProfile']}: ${name}`,
+  });
+}
+
+async function openCreateDialog(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole('button', { name: ru['tg.createAi'] }));
+  return screen.findByRole('dialog', { name: ru['tg.createTitle'] });
+}
+
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
 });
 
 describe('global team page', () => {
-  it('shows one portrait per colleague: participant rows match colleague rows', async () => {
+  it('shows a colleague once: the linked participant is not a second row', async () => {
     const dashaParticipant: Participant = {
       id: 'p-dasha',
-      handle: 'dasha',
+      handle: 'ai_dasha',
       kind: 'ai',
       display_name: 'Даша',
       archived: false,
+      colleague_id: 'col-dasha',
     };
     const aliceParticipant: Participant = {
       id: 'p-alice',
-      handle: 'alice-2',
+      handle: 'ai_alice-2',
       kind: 'ai',
       display_name: 'Alice',
       archived: false,
+      colleague_id: 'col-alice',
     };
     renderTeam(
       teamClient({
@@ -112,26 +126,55 @@ describe('global team page', () => {
 
     const cards = await screen.findByTestId('team-cards');
 
-    // Даша-участник получает постоянный портрет Даши, а не библиотечный.
+    // Одна карточка на коллегу: участник с colleague_id не дублирует строку.
     const dashaAvatars = within(cards).getAllByRole('img', { name: 'Даша' });
-    expect(dashaAvatars.length).toBe(2);
-    dashaAvatars.forEach((avatar) => {
-      expect(avatar.querySelector('img')).toHaveAttribute('src', DASHA_PORTRAIT);
-    });
+    expect(dashaAvatars).toHaveLength(1);
+    expect(dashaAvatars[0].querySelector('img')).toHaveAttribute('src', DASHA_PORTRAIT);
 
-    // Портрет участника совпадает с портретом его коллеги (portrait_path).
+    // Портрет — портрет коллеги (portrait_path), handle — коллеги, не технический.
     const aliceAvatars = within(cards).getAllByRole('img', { name: 'Alice' });
-    expect(aliceAvatars.length).toBe(2);
-    aliceAvatars.forEach((avatar) => {
-      expect(avatar.querySelector('img')).toHaveAttribute(
-        'src',
-        '/portraits/alice.webp',
-      );
-    });
+    expect(aliceAvatars).toHaveLength(1);
+    expect(aliceAvatars[0].querySelector('img')).toHaveAttribute(
+      'src',
+      '/portraits/alice.webp',
+    );
+    expect(within(cards).getByText('@alice-2')).toBeInTheDocument();
+    expect(within(cards).queryByText('@ai_alice-2')).not.toBeInTheDocument();
+    expect(within(cards).queryByText('@ai_dasha')).not.toBeInTheDocument();
 
-    // Человек остаётся монограммой, даже если рядом есть коллеги.
+    // Человек остаётся строкой-участником с монограммой; всего три строки.
     const ownerAvatar = within(cards).getByRole('img', { name: 'Owner' });
     expect(ownerAvatar.querySelector('img')).toBeNull();
+    expect(
+      within(cards).getAllByRole('button', { name: new RegExp(`^${ru['tg.openProfile']}:`) }),
+    ).toHaveLength(2);
+    expect(within(cards).getAllByRole('listitem')).toHaveLength(1);
+  });
+
+  it('does not merge rows by name or handle without an explicit link', async () => {
+    renderTeam(
+      teamClient({
+        listColleagues: vi.fn().mockResolvedValue([
+          makeColleague({ id: 'col-alice', name: 'Alice', handle: 'alice', participant_id: null }),
+        ]),
+        listParticipants: vi.fn().mockResolvedValue([
+          testParticipant,
+          {
+            // Совпадает именем, но без colleague_id: это отдельная строка.
+            id: 'p-other',
+            handle: 'alice',
+            kind: 'ai',
+            display_name: 'Alice',
+            archived: false,
+            colleague_id: null,
+          },
+        ]),
+      }),
+    );
+
+    const cards = await screen.findByTestId('team-cards');
+    expect(within(cards).getAllByRole('img', { name: 'Alice' })).toHaveLength(2);
+    expect(within(cards).getAllByText('@alice')).toHaveLength(2);
   });
 
   it('renders AI colleague and human cards with project roles', async () => {
@@ -142,21 +185,89 @@ describe('global team page', () => {
     expect(cards).toHaveTextContent('Alice');
     expect(cards).toHaveTextContent('@alice');
     expect(cards).toHaveTextContent(ru['colleagues.role.developer']);
-    // Тип коллеги показывается маленьким чипом.
+    // Тип коллеги показывается маленьким чипом, статус — тремя состояниями.
     expect(
       within(cards).getAllByText(ru['tg.kindBadgeInternal']).length,
     ).toBeGreaterThan(0);
+    expect(
+      within(colleagueCard(cards, 'Alice')).getByTestId('colleague-status'),
+    ).toHaveTextContent(ru['colleagues.status.active']);
     // Модель на основной карточке не показывается.
     expect(cards).not.toHaveTextContent(ru['models.displayName']);
     expect(cards).toHaveTextContent('Owner');
     // Проекты участника резолвятся по membership (загрузка членства асинхронна).
     expect(await within(cards).findByText('Alpha')).toBeInTheDocument();
+    // У colleagues без участника проектов нет — честно.
+    expect(
+      within(colleagueCard(cards, 'Alice')).getAllByText(ru['tg.noProjects']).length,
+    ).toBeGreaterThan(0);
+  });
+
+  it('resolves colleague projects by participant_id, never by colleague id', async () => {
+    renderTeam(
+      teamClient({
+        listColleagues: vi.fn().mockResolvedValue([
+          makeColleague({ id: 'col-alice', name: 'Alice', handle: 'alice', participant_id: 'p-alice' }),
+          makeColleague({ id: 'col-bob', name: 'Bob', handle: 'bob', participant_id: null }),
+          // id коллеги совпадает с участником проекта, но связи нет.
+          makeColleague({ id: testParticipant.id, name: 'Eve', handle: 'eve', participant_id: null }),
+        ]),
+        listProjectMembers: vi.fn().mockResolvedValue([
+          member(testParticipant.id, 'owner'),
+          member('p-alice', 'admin'),
+        ]),
+      }),
+    );
+
+    const cards = await screen.findByTestId('team-cards');
+    const alice = colleagueCard(cards, 'Alice');
+    expect(await within(alice).findByText('Alpha')).toBeInTheDocument();
+    expect(within(alice).getByTestId('row-projects')).toHaveTextContent(
+      `Alpha · ${ru['team.roleAdmin']}`,
+    );
+    expect(within(colleagueCard(cards, 'Bob')).getByText(ru['tg.noProjects'])).toBeInTheDocument();
+    expect(within(colleagueCard(cards, 'Eve')).getByText(ru['tg.noProjects'])).toBeInTheDocument();
+  });
+
+  it('shows external model and harness on an external colleague card', async () => {
+    renderTeam(
+      teamClient({
+        listColleagues: vi.fn().mockResolvedValue([
+          makeColleague({
+            kind: 'external',
+            participant_id: 'p-ext',
+            external_model: 'gpt-5',
+            external_harness: 'codex-cli',
+          }),
+        ]),
+      }),
+    );
+
+    const cards = await screen.findByTestId('team-cards');
+    const card = colleagueCard(cards, 'Alice');
+    expect(within(card).getByTestId('colleague-external-info')).toHaveTextContent(
+      'gpt-5 · codex-cli',
+    );
+    expect(within(card).getByTestId('colleague-kind-external')).toHaveTextContent(
+      ru['tg.kindBadgeExternal'],
+    );
   });
 
   it('filters tabs by people, AI and archive, and searches', async () => {
     const user = userEvent.setup();
     renderTeam(
       teamClient({
+        listColleagues: vi.fn().mockResolvedValue([
+          makeColleague(),
+          makeColleague({ id: 'col2', name: 'Rob', handle: 'rob', status: 'disabled' }),
+          makeColleague({
+            id: 'col3',
+            name: 'Vera',
+            handle: 'vera',
+            status: 'archived',
+            archived: true,
+          }),
+        ]),
         listParticipants: vi.fn().mockResolvedValue([
           testParticipant,
           {
@@ -173,16 +284,32 @@ describe('global team page', () => {
     const cards = await screen.findByTestId('team-cards');
     await within(cards).findByText('Alice');
 
+    // «Все»: неархивные коллеги (активные и отключённые) и неархивные люди.
+    expect(within(cards).getByText('Owner')).toBeInTheDocument();
+    expect(within(cards).getByText('Rob')).toBeInTheDocument();
+    expect(within(cards).queryByText('Vera')).not.toBeInTheDocument();
+    expect(within(cards).queryByText('Gone')).not.toBeInTheDocument();
+    expect(
+      within(colleagueCard(cards, 'Rob')).getByTestId('colleague-status'),
+    ).toHaveTextContent(ru['colleagues.status.disabled']);
+
     await user.click(screen.getByRole('tab', { name: ru['tg.tabHumans'] }));
     expect(within(cards).getByText('Owner')).toBeInTheDocument();
     expect(within(cards).queryByText('Alice')).not.toBeInTheDocument();
 
+    // «ИИ»: неархивные коллеги — и активные, и отключённые.
     await user.click(screen.getByRole('tab', { name: ru['tg.tabAi'] }));
     expect(within(cards).getByText('Alice')).toBeInTheDocument();
+    expect(within(cards).getByText('Rob')).toBeInTheDocument();
     expect(within(cards).queryByText('Owner')).not.toBeInTheDocument();
 
+    // «Архив»: архивные коллеги и архивные люди; отключённый — не архивный.
     await user.click(screen.getByRole('tab', { name: ru['tg.tabArchive'] }));
     expect(within(cards).getByText('Gone')).toBeInTheDocument();
+    expect(
+      within(colleagueCard(cards, 'Vera')).getByTestId('colleague-status'),
+    ).toHaveTextContent(ru['colleagues.status.archived']);
+    expect(within(cards).queryByText('Rob')).not.toBeInTheDocument();
     expect(within(cards).queryByText('Alice')).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('tab', { name: ru['tg.tabAll'] }));
@@ -206,6 +333,9 @@ describe('global team page', () => {
     // Колонка «Тип» различает внутреннего и внешнего ИИ-коллегу.
     expect(table).toHaveTextContent(ru['tg.kindAiInternal']);
     expect(table).toHaveTextContent(ru['tg.colProjects']);
+    // Колонка «Статус» — три состояния; коллега без участника — без проектов.
+    expect(table).toHaveTextContent(ru['colleagues.status.active']);
+    expect(table).toHaveTextContent(ru['tg.noProjects']);
   });
 
   it('opens the colleague panel by clicking the card', async () => {
@@ -226,6 +356,58 @@ describe('global team page', () => {
       const headings = within(drawer).getAllByRole('heading', { name: /Alice/ });
       expect(headings.length).toBeGreaterThan(0);
     });
+  });
+
+  it('opens disabled and archived colleagues by click like active ones', async () => {
+    const user = userEvent.setup();
+    const colleagues = [
+      makeColleague({
+        id: 'col2',
+        name: 'Rob',
+        handle: 'rob',
+        status: 'disabled',
+        participant_id: 'p-rob',
+      }),
+      makeColleague({
+        id: 'col3',
+        name: 'Vera',
+        handle: 'vera',
+        status: 'archived',
+        archived: true,
+        participant_id: 'p-vera',
+      }),
+    ];
+    const getColleague = vi.fn((id: string) =>
+      Promise.resolve(colleagues.find((colleague) => colleague.id === id) ?? colleagues[0]),
+    );
+    renderTeam(
+      teamClient({
+        listColleagues: vi.fn().mockResolvedValue(colleagues),
+        listParticipants: vi.fn().mockResolvedValue([
+          testParticipant,
+          { ...testParticipant, id: 'p-rob', handle: 'ai_rob', display_name: 'Rob', colleague_id: 'col2' },
+          { ...testParticipant, id: 'p-vera', handle: 'ai_vera', display_name: 'Vera', colleague_id: 'col3' },
+        ]),
+        getColleague,
+      }),
+    );
+
+    await user.click(await screen.findByRole('button', { name: `${ru['tg.openProfile']}: Rob` }));
+    await waitFor(() =>
+      expect(screen.getByTestId('entity-drawer')).toHaveAttribute('data-entity-id', 'col2'),
+    );
+    expect(getColleague).toHaveBeenCalledWith('col2');
+    await user.click(screen.getByRole('button', { name: ru['common.close'] }));
+    await waitFor(() =>
+      expect(screen.queryByTestId('entity-drawer')).not.toBeInTheDocument(),
+    );
+
+    // Архивная карточка доступна на вкладке «Архив» и тоже открывается.
+    await user.click(screen.getByRole('tab', { name: ru['tg.tabArchive'] }));
+    await user.click(await screen.findByRole('button', { name: `${ru['tg.openProfile']}: Vera` }));
+    await waitFor(() =>
+      expect(screen.getByTestId('entity-drawer')).toHaveAttribute('data-entity-id', 'col3'),
+    );
   });
 
   it('keeps colleagues visible with an honest note when the participant list is denied', async () => {
@@ -255,6 +437,10 @@ describe('global team page', () => {
       screen.queryByRole('button', { name: ru['tg.createAi'] }),
     ).not.toBeInTheDocument();
     expect(screen.getByText(ru['tg.createAiDenied'])).toBeInTheDocument();
+    // Служебное восстановление связей — только админу.
+    expect(
+      screen.queryByRole('button', { name: ru['tg.repairLinks'] }),
+    ).not.toBeInTheDocument();
   });
 
   it('honestly warns about missing models but still allows the external kind', async () => {
@@ -278,6 +464,10 @@ describe('global team page', () => {
     expect(
       within(dialog).getByRole('button', { name: ru['common.create'] }),
     ).toBeDisabled();
+    const select = within(dialog).getByLabelText(ru['colleagues.model']) as HTMLSelectElement;
+    expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
+      ru['colleagues.modelNoneAvailable'],
+    ]);
     // Переключение на внешний тип открывает создание без модели.
     await user.selectOptions(
       within(dialog).getByLabelText(ru['tg.colleagueKind']),
@@ -328,6 +518,7 @@ describe('global team page', () => {
     expect(
       within(dialog).queryByLabelText(ru['tg.gender']),
     ).not.toBeInTheDocument();
+    expect(within(dialog).getByText(ru['colleagues.externalFieldsHint'])).toBeInTheDocument();
 
     await user.click(
       within(dialog).getByRole('button', { name: ru['common.create'] }),
@@ -338,6 +529,9 @@ describe('global team page', () => {
     expect(body.kind).toBe('external');
     expect(body.model_config_id).toBeNull();
     expect(body.persona_text).toBeNull();
+    // Пустые справочные поля не отправляются.
+    expect(body).not.toHaveProperty('external_model');
+    expect(body).not.toHaveProperty('external_harness');
     await waitFor(() =>
       expect(screen.getByTestId('entity-drawer')).toHaveAttribute(
         'data-entity-id',
@@ -346,7 +540,56 @@ describe('global team page', () => {
     );
   });
 
-  it('offers only active models in the create form', async () => {
+  it('sends optional external model and harness for an external colleague', async () => {
+    const user = userEvent.setup();
+    const createColleague = vi
+      .fn()
+      .mockResolvedValue(
+        makeColleague({
+          id: 'col-ext',
+          kind: 'external',
+          participant_id: 'p-ext',
+          external_model: 'gpt-5',
+          external_harness: 'codex-cli',
+        }),
+      );
+    renderTeam(
+      teamClient({
+        createColleague,
+        getColleague: vi.fn((id: string) =>
+          Promise.resolve(makeColleague({ id, kind: 'external', participant_id: 'p-ext' })),
+        ),
+      }),
+    );
+
+    const dialog = await openCreateDialog(user);
+    await user.selectOptions(
+      within(dialog).getByLabelText(ru['tg.colleagueKind']),
+      'external',
+    );
+    await user.type(
+      within(dialog).getByLabelText(ru['colleagues.externalModel']),
+      'gpt-5',
+    );
+    await user.type(
+      within(dialog).getByLabelText(ru['colleagues.externalHarness']),
+      'codex-cli',
+    );
+    await user.click(
+      within(dialog).getByRole('button', { name: ru['common.create'] }),
+    );
+
+    await waitFor(() => expect(createColleague).toHaveBeenCalledTimes(1));
+    expect(createColleague).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'external',
+        external_model: 'gpt-5',
+        external_harness: 'codex-cli',
+      }),
+    );
+  });
+
+  it('shows every configured model; unavailable ones are disabled with a reason', async () => {
     const user = userEvent.setup();
     renderTeam(
       teamClient({
@@ -358,16 +601,75 @@ describe('global team page', () => {
             display_name: 'GLM 5.4',
             is_enabled: false,
           }),
+          makeConfig({
+            id: 'cfg-orphan',
+            provider_id: 'prov-x',
+            model_id: 'llama-3',
+            display_name: 'Llama 3',
+          }),
+          makeConfig({
+            id: 'cfg-consent',
+            provider_id: 'prov-plan',
+            model_id: 'gpt-5',
+            display_name: 'GPT 5',
+          }),
+          makeConfig({
+            id: 'cfg-account',
+            provider_id: 'prov-plan-ok',
+            model_id: 'gpt-5-mini',
+            display_name: 'GPT 5 mini',
+          }),
+          makeConfig({
+            id: 'cfg-provider-off',
+            provider_id: 'prov-off',
+            model_id: 'mistral',
+            display_name: 'Mistral',
+          }),
+        ]),
+        listModelProviders: vi.fn().mockResolvedValue([
+          makeProvider(),
+          makeProvider({
+            id: 'prov-plan',
+            name: 'ChatGPT Plan',
+            kind: 'chatgpt_plan',
+            shared_consent: false,
+            account_connected: false,
+          }),
+          makeProvider({
+            id: 'prov-plan-ok',
+            name: 'ChatGPT Plan',
+            kind: 'chatgpt_plan',
+            shared_consent: true,
+            account_connected: false,
+          }),
+          makeProvider({ id: 'prov-off', name: 'Old', is_enabled: false }),
         ]),
       }),
     );
 
-    await user.click(await screen.findByRole('button', { name: ru['tg.createAi'] }));
-    const select = screen.getByLabelText(ru['colleagues.model']) as HTMLSelectElement;
-    expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
+    const dialog = await openCreateDialog(user);
+    const select = within(dialog).getByLabelText(ru['colleagues.model']) as HTMLSelectElement;
+    const options = Array.from(select.options);
+    // Ничего не скрыто молча: причина видна в тексте опции.
+    expect(options.map((option) => option.textContent)).toEqual([
       'Qwen (qwen4-35b-a3b)',
+      `GLM 5.4 (glm-5.4) — ${ru['models.unavailable.model_disabled']}`,
+      `Llama 3 (llama-3) — ${ru['models.unavailable.provider_missing']}`,
+      `GPT 5 (gpt-5) — ${ru['models.unavailable.consent_required']}`,
+      `GPT 5 mini (gpt-5-mini) — ${ru['models.unavailable.account_not_connected']}`,
+      `Mistral (mistral) — ${ru['models.unavailable.provider_disabled']}`,
     ]);
+    expect(options.map((option) => option.disabled)).toEqual([
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+    ]);
+    // По умолчанию подставляется только доступная модель.
     expect(select.value).toBe('cfg1');
+    expect(screen.queryByTestId('tg-no-active-models')).not.toBeInTheDocument();
   });
 
   it('blocks internal creation but allows external when the provider is disabled', async () => {
@@ -383,12 +685,45 @@ describe('global team page', () => {
     expect(await screen.findByTestId('tg-no-active-models')).toHaveTextContent(
       ru['tg.noActiveModels'],
     );
-    await user.click(screen.getByRole('button', { name: ru['tg.createAi'] }));
-    const dialog = within(await screen.findByRole('dialog', { name: ru['tg.createTitle'] }));
-    expect(within(dialog.getByLabelText(ru['colleagues.model'])).queryAllByRole('option')).toHaveLength(0);
-    expect(dialog.getByRole('button', {name: ru['common.create']})).toBeDisabled();
-    await user.selectOptions(dialog.getByLabelText(ru['tg.colleagueKind']), 'external');
-    expect(dialog.getByRole('button', {name: ru['common.create']})).toBeEnabled();
+    const dialog = await openCreateDialog(user);
+    const select = within(dialog).getByLabelText(ru['colleagues.model']) as HTMLSelectElement;
+    // Модель не исчезает: она показана заблокированной с причиной.
+    const options = Array.from(select.options);
+    expect(options.map((option) => option.textContent)).toEqual([
+      ru['colleagues.modelNoneAvailable'],
+      `Qwen (qwen4-35b-a3b) — ${ru['models.unavailable.provider_disabled']}`,
+    ]);
+    expect(options[1].disabled).toBe(true);
+    expect(select.value).toBe('');
+    expect(within(dialog).getByRole('button', { name: ru['common.create'] })).toBeDisabled();
+    await user.selectOptions(within(dialog).getByLabelText(ru['tg.colleagueKind']), 'external');
+    expect(within(dialog).getByRole('button', { name: ru['common.create'] })).toBeEnabled();
+  });
+
+  it('does not turn a provider load failure into an empty model list', async () => {
+    const user = userEvent.setup();
+    renderTeam(
+      teamClient({
+        listModelProviders: vi.fn().mockRejectedValue(new Error('providers down')),
+      }),
+    );
+
+    // Ошибка провайдеров показана отдельно от списка моделей.
+    expect(await screen.findByTestId('tg-providers-error')).toHaveTextContent(
+      `${ru['models.providersLoadError']} providers down`,
+    );
+    const dialog = await openCreateDialog(user);
+    const select = within(dialog).getByLabelText(ru['colleagues.model']) as HTMLSelectElement;
+    const options = Array.from(select.options);
+    expect(options.map((option) => option.textContent)).toEqual([
+      ru['colleagues.modelNoneAvailable'],
+      `Qwen (qwen4-35b-a3b) — ${ru['models.unavailable.providers_unavailable']}`,
+    ]);
+    expect(options[1].disabled).toBe(true);
+    expect(within(dialog).getByRole('button', { name: ru['common.create'] })).toBeDisabled();
+    // Внешний коллега создаётся и без провайдеров.
+    await user.selectOptions(within(dialog).getByLabelText(ru['tg.colleagueKind']), 'external');
+    expect(within(dialog).getByRole('button', { name: ru['common.create'] })).toBeEnabled();
   });
 
   it('creates an AI colleague with the generated persona and opens the profile', async () => {
@@ -406,9 +741,7 @@ describe('global team page', () => {
       }),
     );
 
-    await user.click(await screen.findByRole('button', { name: ru['tg.createAi'] }));
-
-    const dialog = await screen.findByRole('dialog', { name: ru['tg.createTitle'] });
+    const dialog = await openCreateDialog(user);
     // Персона согласована: имя, род, handle и тексты заполнены.
     const nameInput = within(dialog).getByLabelText(ru['colleagues.name']) as HTMLInputElement;
     expect(nameInput.value.length).toBeGreaterThan(0);
@@ -467,15 +800,134 @@ describe('global team page', () => {
       }),
     );
 
-    await user.click(await screen.findByRole('button', { name: ru['tg.createAi'] }));
-    const dialog = await screen.findByRole('dialog', { name: ru['tg.createTitle'] });
+    const dialog = await openCreateDialog(user);
     await user.click(
       within(dialog).getByRole('button', { name: ru['common.create'] }),
     );
 
-    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(await screen.findByText('boom')).toBeInTheDocument();
     // Форма остаётся открытой: фиктивного успеха нет.
     expect(screen.getByRole('dialog', { name: ru['tg.createTitle'] })).toBeInTheDocument();
+  });
+
+  it('checks the handle while typing and applies the free suggestion', async () => {
+    const user = userEvent.setup();
+    const checkColleagueHandle = vi.fn((handle: string) =>
+      Promise.resolve(
+        handle === 'alice'
+          ? { handle, available: false, reason_code: 'handle_taken' as const, suggestion: 'alice-2' }
+          : { handle, available: true, reason_code: null, suggestion: null },
+      ),
+    );
+    const createColleague = vi
+      .fn()
+      .mockResolvedValue(makeColleague({ id: 'col-new', handle: 'alice-2' }));
+    renderTeam(
+      teamClient({
+        checkColleagueHandle,
+        createColleague,
+        getColleague: vi.fn((id: string) => Promise.resolve(makeColleague({ id }))),
+      }),
+    );
+
+    const dialog = await openCreateDialog(user);
+    const handle = within(dialog).getByLabelText(ru['colleagues.handle']) as HTMLInputElement;
+    await user.clear(handle);
+    await user.type(handle, 'alice');
+
+    // Ранняя проверка: конфликт показан у поля вместе с подсказкой.
+    const conflict = await within(dialog).findByTestId('handle-conflict');
+    expect(conflict).toHaveTextContent(ru['error.handle_taken']);
+    expect(conflict).toHaveTextContent(ru['colleagues.handleSuggestion']);
+    expect(conflict).toHaveTextContent('alice-2');
+    // debounced-запрос один на введённый handle, не на каждый символ.
+    expect(checkColleagueHandle).toHaveBeenCalledTimes(1);
+    expect(checkColleagueHandle).toHaveBeenCalledWith('alice');
+
+    await user.click(
+      within(conflict).getByRole('button', { name: ru['colleagues.handleApply'] }),
+    );
+    expect(handle).toHaveValue('alice-2');
+    expect(await within(dialog).findByTestId('handle-note')).toHaveTextContent(
+      ru['colleagues.handleAvailable'],
+    );
+    expect(within(dialog).queryByTestId('handle-conflict')).not.toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: ru['common.create'] }));
+    await waitFor(() =>
+      expect(createColleague).toHaveBeenCalledWith(
+        expect.objectContaining({ handle: 'alice-2' }),
+      ),
+    );
+  });
+
+  it('shows a server-side handle conflict at the field with the suggestion', async () => {
+    const user = userEvent.setup();
+    // Код причины лежит в reasons[0], верхний reason_code общий.
+    const createColleague = vi.fn().mockRejectedValue(
+      new ApiError(409, 'http_409', 'handle is taken, try alice-2', [
+        { reason_code: 'handle_taken' },
+      ]),
+    );
+    renderTeam(teamClient({ createColleague }));
+
+    const dialog = await openCreateDialog(user);
+    await user.click(
+      within(dialog).getByRole('button', { name: ru['common.create'] }),
+    );
+
+    const fieldError = await within(dialog).findByTestId('handle-server-error');
+    expect(fieldError).toHaveTextContent(ru['error.handle_taken']);
+    expect(fieldError).toHaveTextContent('alice-2');
+    // Форма остаётся открытой; общий баннер не дублирует ошибку поля.
+    expect(screen.getByRole('dialog', { name: ru['tg.createTitle'] })).toBeInTheDocument();
+    expect(within(dialog).getAllByRole('alert')).toHaveLength(1);
+  });
+
+  it('offers the participant-link repair only for colleagues without a participant', async () => {
+    const user = userEvent.setup();
+    const repairColleagueParticipants = vi.fn().mockResolvedValue({
+      linked: ['col1'],
+      linked_count: 1,
+      with_participant: 1,
+    });
+    renderTeam(teamClient({ repairColleagueParticipants }));
+
+    expect(await screen.findByText('Alice')).toBeInTheDocument();
+    // makeColleague() без participant_id — кнопка показана.
+    await user.click(await screen.findByRole('button', { name: ru['tg.repairLinks'] }));
+    await waitFor(() => expect(repairColleagueParticipants).toHaveBeenCalledTimes(1));
+    expect(await screen.findByTestId('tg-repair-done')).toHaveTextContent(
+      `${ru['tg.repairDone']} 1`,
+    );
+  });
+
+  it('hides the repair button when every colleague already has a participant', async () => {
+    renderTeam(
+      teamClient({
+        listColleagues: vi.fn().mockResolvedValue([
+          makeColleague({ participant_id: 'p-alice' }),
+        ]),
+      }),
+    );
+
+    expect(await screen.findByText('Alice')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: ru['tg.repairLinks'] }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('reports a failed participant-link repair as text', async () => {
+    const user = userEvent.setup();
+    renderTeam(
+      teamClient({
+        repairColleagueParticipants: vi.fn().mockRejectedValue(new Error('repair denied')),
+      }),
+    );
+
+    await user.click(await screen.findByRole('button', { name: ru['tg.repairLinks'] }));
+    expect(await screen.findByText('repair denied')).toBeInTheDocument();
+    expect(screen.queryByTestId('tg-repair-done')).not.toBeInTheDocument();
   });
 
   it('returns to the team when the colleague panel is closed', async () => {

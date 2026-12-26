@@ -135,6 +135,43 @@ def _replay(replay: dict) -> JSONResponse:
     )
 
 
+def _replay_guard(
+    db: Session,
+    principal: service.HarnessPrincipal,
+    replay: dict,
+) -> None:
+    """Verify the current state before replaying a stored success response.
+
+    A claim/renew/submit that succeeded before a disable or archive must not
+    be reported as success again: the executor and the assignment state are
+    re-checked first, and a stored assignment version that no longer matches
+    the current row is stale.
+    """
+
+    payload = replay.get("body") or {}
+    info = payload.get("assignment") if isinstance(payload, dict) else None
+    if not isinstance(info, dict):
+        db.commit()
+        return
+    assignment_ref = info.get("id")
+    if assignment_ref:
+        assignment = service.require_replay_executor(
+            db,
+            principal=principal,
+            assignment_id=uuid.UUID(str(assignment_ref)),
+            request_id=request_id_var.get(),
+            ip=None,
+        )
+        stored_version = info.get("version")
+        if (
+            assignment is not None
+            and stored_version is not None
+            and int(stored_version) != assignment.version
+        ):
+            raise service._stale_version()
+    db.commit()
+
+
 # --- scoped token management (session API) ---------------------------------
 
 
@@ -395,7 +432,7 @@ def lead_command(body: LeadCommand, request: Request,
     guard, replay = _begin_idem(db, request=request, actor_id=principal.token.id,
                                 key=idempotency_key, body=body, settings=settings)
     if replay is not None:
-        db.commit()
+        _replay_guard(db, principal, replay)
         return _replay(replay)
     try:
         result = project_lead.command(db, principal.token, actor, body, utcnow(),
@@ -515,7 +552,7 @@ def _lease_change(operation, assignment_id, body, request, idempotency_key,
         settings=settings,
     )
     if replay is not None:
-        db.commit()
+        _replay_guard(db, principal, replay)
         return _replay(replay)
     now = utcnow()
     try:
@@ -567,7 +604,7 @@ def submit_assignment(
         settings=settings,
     )
     if replay is not None:
-        db.commit()
+        _replay_guard(db, principal, replay)
         return _replay(replay)
     now = utcnow()
     try:
@@ -620,7 +657,7 @@ def create_blocker(
         settings=settings,
     )
     if replay is not None:
-        db.commit()
+        _replay_guard(db, principal, replay)
         return _replay(replay)
     now = utcnow()
     try:
@@ -671,7 +708,7 @@ def request_review(
         settings=settings,
     )
     if replay is not None:
-        db.commit()
+        _replay_guard(db, principal, replay)
         return _replay(replay)
     now = utcnow()
     try:

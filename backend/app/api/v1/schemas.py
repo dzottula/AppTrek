@@ -531,16 +531,32 @@ class ColleagueCreateRequest(BaseModel):
     model_config_id: uuid.UUID | None = None
     temperature: float = Field(default=0.7, ge=0, le=2)
     max_tokens: int | None = Field(default=None, ge=1, le=200000)
+    # DOG-01: informational external fields (external colleagues only).
+    external_model: Annotated[str | None, Field(default=None, max_length=200)] = None
+    external_harness: Annotated[str | None, Field(default=None, max_length=200)] = None
 
 
 class ColleaguePatchRequest(BaseModel):
-    """Authorized kind change (ADR-057). Identity, revisions and links persist."""
+    """Authorized colleague edit (ADR-057 + DOG-01).
+
+    Kind change follows ADR-057; name, handle, role, avatar and external
+    info are the regular editing controls. Identity, revisions and links
+    persist. Unset fields are left untouched; ``portrait_path``,
+    ``external_model`` and ``external_harness`` accept an explicit ``null``
+    to clear the value.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     kind: ColleagueKind | None = None
     model_config_id: uuid.UUID | None = None
     persona_text: Annotated[str | None, Field(min_length=1)] = None
+    name: Annotated[str | None, Field(min_length=1, max_length=200)] = None
+    handle: Handle | None = None
+    role: Literal["developer", "reviewer"] | None = None
+    portrait_path: Annotated[str | None, Field(default=None, max_length=500)] = None
+    external_model: Annotated[str | None, Field(default=None, max_length=200)] = None
+    external_harness: Annotated[str | None, Field(default=None, max_length=200)] = None
 
 
 class ColleagueRevisionCreateRequest(BaseModel):

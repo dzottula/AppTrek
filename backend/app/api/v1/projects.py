@@ -130,6 +130,32 @@ def list_project_members(
     return {"members": [membership_dict(m) for m in rows]}
 
 
+@router.get("/projects/{project_id}/colleague-catalog")
+def list_project_colleague_catalog(project_id: uuid.UUID, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)) -> dict:
+    enforce_scope(principal, "projects:members:read")
+    _require_project_admin(db, principal, project_id)
+    from app.models.gateway import Colleague
+    rows = list(db.execute(select(Colleague).order_by(Colleague.created_at, Colleague.id)).scalars())
+    return {"colleagues": [_colleague_catalog_entry(c) for c in rows]}
+
+
+def _colleague_catalog_entry(c) -> dict:
+    """DOG-01.5 R2: only the data needed to pick a colleague and show its
+    state — identity (id/participant_id), name, handle, avatar, kind and
+    status. Persona, model/provider configuration, personal connections,
+    other projects' private data and executor-infrastructure details are
+    never part of this projection."""
+    return {
+        "id": str(c.id),
+        "name": c.name,
+        "handle": c.handle,
+        "portrait_path": c.portrait_path,
+        "kind": c.kind,
+        "status": c.status,
+        "participant_id": str(c.participant_id) if c.participant_id else None,
+    }
+
+
 @router.put("/projects/{project_id}/functions")
 def set_functions(
     project_id: uuid.UUID,
@@ -189,6 +215,10 @@ def add_project_member(
         raise HTTPException(status_code=404, detail="participant not found")
     if participant.archived_at is not None:
         raise HTTPException(status_code=400, detail="participant is archived")
+    from app.models.gateway import Colleague
+    colleague = db.execute(select(Colleague).where(Colleague.participant_id == participant.id)).scalar_one_or_none()
+    if colleague is not None and colleague.status != "active":
+        raise HTTPException(status_code=409, detail="colleague is not active")
 
     now = utcnow()
     existing = find_membership(

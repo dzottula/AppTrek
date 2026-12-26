@@ -39,6 +39,11 @@ def _require_instance_admin(db: Session, principal: Principal) -> None:
         )
 
 
+def _colleague_id_for(db: Session, participant_id: uuid.UUID) -> uuid.UUID | None:
+    from app.models.gateway import Colleague
+    return db.scalar(select(Colleague.id).where(Colleague.participant_id == participant_id))
+
+
 def _audit(db: Session, request: Request, *, action: str, result: str, actor, target) -> None:
     record_audit(
         db,
@@ -60,8 +65,21 @@ def list_participants(
 ) -> dict:
     enforce_scope(principal, "participants:read")
     _require_instance_admin(db, principal)
-    rows = db.execute(select(Participant).order_by(Participant.created_at)).scalars()
-    return {"participants": [participant_dict(p) for p in rows]}
+    rows = list(db.execute(select(Participant).order_by(Participant.created_at)).scalars())
+    from app.models.gateway import Colleague
+
+    links = dict(
+        db.execute(
+            select(Colleague.participant_id, Colleague.id).where(
+                Colleague.participant_id.is_not(None)
+            )
+        ).all()
+    )
+    return {
+        "participants": [
+            participant_dict(p, colleague_id=links.get(p.id)) for p in rows
+        ]
+    }
 
 
 @router.post("/participants", status_code=201)
@@ -105,7 +123,7 @@ def create_participant(
         target=participant.id,
     )
     db.commit()
-    return {"participant": participant_dict(participant)}
+    return {"participant": participant_dict(participant, colleague_id=_colleague_id_for(db, participant.id))}
 
 
 @router.patch("/participants/{participant_id}")
@@ -123,8 +141,9 @@ def patch_participant(
     if participant is None:
         raise HTTPException(status_code=404, detail="participant not found")
 
-    if body.display_name is not None:
-        participant.display_name = body.display_name
+    from app.models.gateway import Colleague
+    from app.services import colleague_lifecycle
+
     if body.archived is True:
         archive_participant_service(
             db,
@@ -135,7 +154,20 @@ def patch_participant(
             ip=client_ip(request),
         )
     elif body.archived is False:
+        # Canonical lock order Colleague -> Participant: lock the colleague
+        # card (if any) before the participant row is changed.
+        db.execute(
+            select(Colleague)
+            .where(Colleague.participant_id == participant.id)
+            .with_for_update()
+        ).scalar_one_or_none()
+        db.refresh(participant, with_for_update=True)
         participant.archived_at = None
+        # DOG-01: restoring a participant restores its linked colleague as
+        # active as well; old assignments and revoked tokens stay gone.
+        colleague_lifecycle.on_participant_restored(db, participant.id)
+    if body.display_name is not None:
+        participant.display_name = body.display_name
     _audit(
         db,
         request,
@@ -145,7 +177,7 @@ def patch_participant(
         target=participant.id,
     )
     db.commit()
-    return {"participant": participant_dict(participant)}
+    return {"participant": participant_dict(participant, colleague_id=_colleague_id_for(db, participant.id))}
 
 
 @router.post("/participants/{participant_id}/archive")
@@ -178,4 +210,4 @@ def archive_participant(
         target=participant.id,
     )
     db.commit()
-    return {"participant": participant_dict(participant)}
+    return {"participant": participant_dict(participant, colleague_id=_colleague_id_for(db, participant.id))}

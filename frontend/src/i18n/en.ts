@@ -822,6 +822,14 @@ export const en: Record<TranslationKey, string> = {
   'error.network': 'Cannot reach the server. Check your network and retry.',
   'error.session_expired': 'Session expired. Please sign in again.',
   'error.forbidden': 'This action is forbidden.',
+  'error.handle_taken': 'This handle is already taken.',
+  'error.handle_reserved': 'This handle is reserved by the system.',
+  'error.transfer_secretary_first':
+    'Transfer the system secretary role to another internal colleague first.',
+  'error.transfer_lead_first':
+    'Transfer the project lead role to another participant first.',
+  'error.colleague_archived':
+    'The colleague is archived: restore it from the archive first.',
   'gateway.loading': 'Loading…',
   'gateway.refresh': 'Refresh',
   'gateway.cancel': 'Cancel',
@@ -901,6 +909,14 @@ export const en: Record<TranslationKey, string> = {
   'models.stateProviderOff': 'Provider disabled',
   'models.stateChecked': 'Checked',
   'models.stateCallError': 'Call error',
+  'models.unavailable.model_disabled': 'model disabled',
+  'models.unavailable.provider_missing': 'provider missing',
+  'models.unavailable.provider_disabled': 'provider disabled',
+  'models.unavailable.consent_required': 'shared ChatGPT Plan consent required',
+  'models.unavailable.account_not_connected': 'ChatGPT account not connected',
+  'models.unavailable.providers_unavailable': 'provider list failed to load',
+  'models.providersLoadError':
+    'Failed to load the provider list: models cannot be selected for now.',
   'models.activityOf': 'Activity: {name}',
   'models.testShort': 'Test',
   'models.providerEditor': 'Provider settings',
@@ -1044,6 +1060,20 @@ export const en: Record<TranslationKey, string> = {
   'colleagues.role.system_secretary': 'System secretary',
   'colleagues.role.developer': 'Developer',
   'colleagues.role.reviewer': 'Reviewer',
+  'colleagues.status.active': 'Active',
+  'colleagues.status.disabled': 'Disabled',
+  'colleagues.status.archived': 'Archived',
+  'colleagues.modelNoneAvailable': '— no available model',
+  'colleagues.handleChecking': 'Checking the handle…',
+  'colleagues.handleAvailable': 'The handle is available.',
+  'colleagues.handleCheckFailed':
+    'Could not check the handle. The server will validate it on save.',
+  'colleagues.handleSuggestion': 'Available option',
+  'colleagues.handleApply': 'Use it',
+  'colleagues.externalModel': 'External model',
+  'colleagues.externalHarness': 'Harness/runtime',
+  'colleagues.externalFieldsHint':
+    'Reference information about the external colleague: it is neither a connection to an AppTrek provider nor a confirmation of the actual model.',
   'gateway.budget.title': 'Model budget',
   'gateway.budget.limit': 'Monthly limit',
   'gateway.budget.spent': 'Spent',
@@ -1294,6 +1324,7 @@ export const en: Record<TranslationKey, string> = {
   'pt.kindHuman': 'Human',
   'pt.kindAi': 'AI colleague',
   'pt.kindUnknown': '—',
+  'pt.colleagueStatusUnknown': 'Colleague status unknown',
   'pt.archived': 'Archived',
   'pt.colName': 'Name',
   'pt.colHandle': 'Handle',
@@ -1307,6 +1338,11 @@ export const en: Record<TranslationKey, string> = {
     'The participant loses access to the project. The identity and global data are kept.',
   'pt.ownerProtected':
     'The project owner cannot be removed: ownership is transferred separately.',
+  'pt.kindInternalColleague': 'Internal AI colleague',
+  'pt.kindExternalColleague': 'External AI colleague',
+  'pt.statusArchivedHuman': 'Archived',
+  'pt.removeColleagueNote':
+    'The colleague stays in the global team: removal from the project neither disables nor archives it.',
 
   'ps.title': 'Statistics',
   'ps.subtitle':
@@ -1473,6 +1509,9 @@ export const en: Record<TranslationKey, string> = {
     'External colleague (ADR-057): a name, handle and role are enough — no model, temperature or persona required. It cannot be connected to an AppTrek model.',
   'tg.noModelsNote':
     'Creating an internal colleague requires a model; an external colleague can be created without one.',
+  'tg.noProjects': 'No projects',
+  'tg.repairLinks': 'Restore participant links',
+  'tg.repairDone': 'Linked colleagues:',
 
   'cp.loading': 'Loading colleague…',
   'cp.backToTeam': 'Back to team',
@@ -1540,6 +1579,34 @@ export const en: Record<TranslationKey, string> = {
   'cp.statsNoParticipant':
     'The colleague has no AI participant yet: no work statistics were collected (not zero — “no data”).',
   'cp.statsExternalRuns': 'AppTrek never ran a model for an external colleague.',
+  'cp.manageDenied':
+    'Editing and lifecycle actions are available to the installation administrator.',
+  'cp.noteDisabled':
+    'The colleague is disabled: new assignments and harness work are blocked, the history is kept.',
+  'cp.noteArchived':
+    'The colleague is archived: the card is read-only. Restore the colleague to edit it.',
+  'cp.lifecycle.disable': 'Disable',
+  'cp.lifecycle.disableTitle': 'Disable the colleague?',
+  'cp.lifecycle.disableText':
+    'A reversible pause: the colleague is not deleted and the history is kept, but new assignments and harness work are blocked. The colleague can be enabled again at any time.',
+  'cp.lifecycle.enable': 'Enable',
+  'cp.lifecycle.enableTitle': 'Enable the colleague?',
+  'cp.lifecycle.enableText':
+    'The colleague returns to the active status and can receive assignments again.',
+  'cp.lifecycle.archive': 'Archive',
+  'cp.lifecycle.archiveTitle': 'Archive the colleague?',
+  'cp.lifecycle.archiveText':
+    'The colleague leaves the team: history, revisions and statistics are kept, assignments are released, bound tokens are revoked. Previous permissions are not restored after recovery.',
+  'cp.lifecycle.restore': 'Restore',
+  'cp.lifecycle.restoreTitle': 'Restore the colleague from the archive?',
+  'cp.lifecycle.restoreText':
+    'The colleague returns from the archive. Previous assignments and accesses are not restored — grant them again if needed.',
+  'cp.editTitle': 'Editing',
+  'cp.editSaved': 'Changes saved.',
+  'cp.roleLocked':
+    'The system secretary role changes only through a role transfer to another colleague.',
+  'cp.newRevisionInactive':
+    'A new revision is available only for an active colleague.',
 
   'skills.title': 'Skills',
   'skills.subtitle': 'Shared and project skills of colleagues: catalogue, versions, checks.',

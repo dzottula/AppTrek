@@ -31,13 +31,16 @@ def alternative_evidence(db, publication):
     return evidence_dict(evidence) if evidence is not None else None
 
 
-def participant_dict(participant) -> dict:
+def participant_dict(participant, colleague_id=None) -> dict:
     return {
         "id": str(participant.id),
         "handle": participant.handle,
         "kind": participant.kind,
         "display_name": participant.display_name,
         "archived": participant.archived_at is not None,
+        # DOG-01: explicit 1:1 link to the colleague card (never guessed by
+        # name or handle). ``None`` for a person or a not-yet-linked identity.
+        "colleague_id": str(colleague_id) if colleague_id is not None else None,
         "created_at": participant.created_at.isoformat()
         if participant.created_at
         else None,
@@ -417,7 +420,12 @@ def colleague_dict(colleague, revision=None) -> dict:
         "role": colleague.role,
         "seat_version": colleague.seat_version,
         "status": colleague.status,
+        "archived": colleague.status == "archived",
         "kind": colleague.kind,
+        # Informational only (DOG-01): declared external model/harness, not a
+        # confirmed execution model and not an AppTrek provider binding.
+        "external_model": getattr(colleague, "external_model", None),
+        "external_harness": getattr(colleague, "external_harness", None),
         # The AI participant identity; ``null`` until lazily created.
         "participant_id": str(colleague.participant_id)
         if colleague.participant_id

@@ -45,6 +45,7 @@ from app.policy.engine import (
     latest_policy,
     task_subject_snapshot,
 )
+from app.services import colleague_lifecycle
 from app.services.audit import record_audit
 from app.services.membership import active_membership
 from app.services.outbox import record_event
@@ -339,7 +340,9 @@ def _load_task(
 ) -> tuple[Task, Membership]:
     stmt = select(Task).where(Task.id == task_id)
     if lock:
-        stmt = stmt.with_for_update()
+        # DOG-01.5 H1: a pre-loaded Task object must never serve a stale
+        # version here — the locked read always refreshes the identity map.
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
     task = db.execute(stmt).scalar_one_or_none()
     if task is None:
         raise _not_found()
@@ -394,7 +397,15 @@ def _release_active_assignments(
             Assignment.task_id == task_id,
             Assignment.released_at.is_(None),
         )
-        .values(released_at=now)
+        # DOG-01.5 R3: a released assignment never keeps a live-looking
+        # claim lease.
+        .values(
+            released_at=now,
+            claimed_at=None,
+            lease_expires_at=None,
+            claim_token_id=None,
+            claim_spec_revision_id=None,
+        )
     )
 
 
@@ -667,7 +678,7 @@ def patch_task(
     request_id: str | None = None,
     ip: str | None = None,
 ) -> Task:
-    task, membership = _load_task(db, actor=actor, task_id=task_id, lock=True)
+    task, membership = _load_task(db, actor=actor, task_id=task_id, lock=False)
     _enforce_policy(
         db,
         action="patch_task",
@@ -681,6 +692,10 @@ def patch_task(
         ip=ip,
         membership=membership,
     )
+    # H2: the authoritative read happens under the row lock, after the
+    # stop/policy locks — a concurrent lifecycle change is either observed
+    # here or refused by the version check.
+    task, membership = _load_task(db, actor=actor, task_id=task_id, lock=True)
     if task.version != expected_version:
         raise _stale_version()
     if task.archived_at is not None:
@@ -764,7 +779,7 @@ def change_profile(
     human administrator decision with a reason and is always audited.
     """
 
-    task, membership = _load_task(db, actor=actor, task_id=task_id, lock=True)
+    task, membership = _load_task(db, actor=actor, task_id=task_id, lock=False)
     _enforce_policy(
         db,
         action="change_profile",
@@ -778,6 +793,8 @@ def change_profile(
         ip=ip,
         membership=membership,
     )
+    # H2: authoritative read under the row lock, after the stop/policy locks.
+    task, membership = _load_task(db, actor=actor, task_id=task_id, lock=True)
     if task.version != expected_version:
         raise _stale_version()
     if task.archived_at is not None:
@@ -1215,7 +1232,27 @@ def run_command(
             message=f"unknown command '{command}'",
         )
 
-    task, membership = _load_task(db, actor=actor, task_id=task_id, lock=True)
+    if command == "start":
+        # Review #3 / DOG-01.5 H1+H2: canonical lock order for `start` is
+        # installation -> project -> Colleague -> Task -> Assignment. The
+        # implicit executor is derived from a column-only pre-read (a full
+        # ORM load here would pin a stale object in the identity map), the
+        # stop/policy locks are taken before the colleague row, the colleague
+        # row before the task row, and the task is re-read under the locks.
+        candidate = assignee_participant_id
+        if candidate is None:
+            team = db.execute(
+                select(Task.team).where(Task.id == task_id)
+            ).scalar_one_or_none()
+            if team:
+                coder = team.get("coder")
+                if coder:
+                    try:
+                        candidate = uuid.UUID(str(coder))
+                    except (TypeError, ValueError):
+                        candidate = None
+
+    task, membership = _load_task(db, actor=actor, task_id=task_id, lock=False)
     _enforce_policy(
         db,
         action=command,
@@ -1229,8 +1266,40 @@ def run_command(
         ip=ip,
         membership=membership,
     )
+    if command == "start" and candidate is not None:
+        from app.models.gateway import Colleague
+
+        db.execute(
+            select(Colleague)
+            .where(Colleague.participant_id == candidate)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).scalar_one_or_none()
+    # The locked re-read below is authoritative: whatever happened between
+    # the pre-read and the locks is either observed here or refused.
+    task, membership = _load_task(db, actor=actor, task_id=task_id, lock=True)
     if task.version != expected_version:
         raise _stale_version()
+    if command == "start":
+        # H1: the implicit executor was chosen from the pre-lock team. Under
+        # the locks it must still match the fresh task and the locked
+        # colleague; any drift is the contract version conflict, never a
+        # silently accepted stale start.
+        fresh_coder: uuid.UUID | None = None
+        if task.team:
+            raw = task.team.get("coder")
+            if raw:
+                try:
+                    fresh_coder = uuid.UUID(str(raw))
+                except (TypeError, ValueError):
+                    fresh_coder = None
+        if assignee_participant_id is None:
+            if fresh_coder is None:
+                candidate = None
+            elif candidate != fresh_coder:
+                raise _stale_version()
+            else:
+                candidate = fresh_coder
 
     if command == "archive":
         if task.archived_at is not None:
@@ -1334,6 +1403,10 @@ def run_command(
                 reason_code="invalid_assignee",
                 message="assignee must be an active member of the project",
             )
+        # DOG-01: a disabled or archived colleague never receives a new
+        # assignment (previously `start` created one the harness could not
+        # claim).
+        colleague_lifecycle.require_assignable(db, assignee_participant_id)
         _release_active_assignments(db, task_id=task.id, now=now)
         db.add(
             Assignment(
@@ -1514,7 +1587,7 @@ def create_spec_revision(
     request_id: str | None = None,
     ip: str | None = None,
 ) -> SpecRevision:
-    task, membership = _load_task(db, actor=actor, task_id=task_id, lock=True)
+    task, membership = _load_task(db, actor=actor, task_id=task_id, lock=False)
     _enforce_policy(
         db,
         action="spec_revision",
@@ -1528,6 +1601,8 @@ def create_spec_revision(
         ip=ip,
         membership=membership,
     )
+    # H2: authoritative read under the row lock, after the stop/policy locks.
+    task, membership = _load_task(db, actor=actor, task_id=task_id, lock=True)
     if task.version != expected_version:
         raise _stale_version()
     if task.archived_at is not None:

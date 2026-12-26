@@ -72,7 +72,9 @@ function isLocalPortraitPath(path: string | null | undefined): path is string {
 
 export interface ColleaguePortraitSource {
   id: string;
-  role: ColleagueRole;
+  // Проектный каталог коллег (DOG-01.5 R2) роль не отдаёт: без роли
+  // портрет системного секретаря просто не применяется.
+  role?: ColleagueRole;
   participant_id?: string | null;
   portrait_path?: string | null;
 }

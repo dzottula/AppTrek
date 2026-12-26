@@ -821,6 +821,14 @@ export const ru = {
   'error.network': 'Нет связи с сервером. Проверьте сеть и повторите.',
   'error.session_expired': 'Сессия истекла. Войдите снова.',
   'error.forbidden': 'Действие запрещено.',
+  'error.handle_taken': 'Такой handle уже занят.',
+  'error.handle_reserved': 'Такой handle зарезервирован системой.',
+  'error.transfer_secretary_first':
+    'Сначала передайте роль системного секретаря другому внутреннему коллеге.',
+  'error.transfer_lead_first':
+    'Сначала передайте руководство проектом другому участнику.',
+  'error.colleague_archived':
+    'Коллега в архиве: сначала восстановите его из архива.',
   'gateway.loading': 'Загрузка…',
   'gateway.refresh': 'Обновить',
   'gateway.cancel': 'Отмена',
@@ -900,6 +908,14 @@ export const ru = {
   'models.stateProviderOff': 'Провайдер отключён',
   'models.stateChecked': 'Проверена',
   'models.stateCallError': 'Ошибка вызова',
+  'models.unavailable.model_disabled': 'модель отключена',
+  'models.unavailable.provider_missing': 'провайдер не найден',
+  'models.unavailable.provider_disabled': 'провайдер отключён',
+  'models.unavailable.consent_required': 'нужно общее согласие на ChatGPT Plan',
+  'models.unavailable.account_not_connected': 'аккаунт ChatGPT не подключён',
+  'models.unavailable.providers_unavailable': 'список провайдеров не загрузился',
+  'models.providersLoadError':
+    'Не удалось загрузить список провайдеров: модели временно недоступны для выбора.',
   'models.activityOf': 'Активность: {name}',
   'models.testShort': 'Тест',
   'models.providerEditor': 'Настройки провайдера',
@@ -1043,6 +1059,20 @@ export const ru = {
   'colleagues.role.system_secretary': 'Системный секретарь',
   'colleagues.role.developer': 'Разработчик',
   'colleagues.role.reviewer': 'Ревьюер',
+  'colleagues.status.active': 'Активен',
+  'colleagues.status.disabled': 'Отключён',
+  'colleagues.status.archived': 'Архивный',
+  'colleagues.modelNoneAvailable': '— нет доступной модели',
+  'colleagues.handleChecking': 'Проверяем handle…',
+  'colleagues.handleAvailable': 'Handle свободен.',
+  'colleagues.handleCheckFailed':
+    'Не удалось проверить handle. Сервер проверит его при сохранении.',
+  'colleagues.handleSuggestion': 'Свободный вариант',
+  'colleagues.handleApply': 'Подставить',
+  'colleagues.externalModel': 'Внешняя модель',
+  'colleagues.externalHarness': 'Harness/среда исполнения',
+  'colleagues.externalFieldsHint':
+    'Справочная информация о внешнем коллеге: это не подключение к провайдеру AppTrek и не подтверждение фактической модели.',
   'gateway.budget.title': 'Бюджет моделей',
   'gateway.budget.limit': 'Месячный лимит',
   'gateway.budget.spent': 'Израсходовано',
@@ -1294,6 +1324,7 @@ export const ru = {
   'pt.kindHuman': 'Человек',
   'pt.kindAi': 'ИИ-коллега',
   'pt.kindUnknown': '—',
+  'pt.colleagueStatusUnknown': 'Статус коллеги неизвестен',
   'pt.archived': 'В архиве',
   'pt.colName': 'Имя',
   'pt.colHandle': 'Handle',
@@ -1307,6 +1338,11 @@ export const ru = {
     'Участник потеряет доступ к проекту. Личность и глобальные данные сохраняются.',
   'pt.ownerProtected':
     'Владельца проекта исключить нельзя: владелец передаётся отдельно.',
+  'pt.kindInternalColleague': 'Внутренний ИИ-коллега',
+  'pt.kindExternalColleague': 'Внешний ИИ-коллега',
+  'pt.statusArchivedHuman': 'Архивен',
+  'pt.removeColleagueNote':
+    'Коллега остаётся в общей команде: исключение из проекта не отключает и не архивирует его.',
 
   'ps.title': 'Статистика',
   'ps.subtitle':
@@ -1474,6 +1510,9 @@ export const ru = {
     'Внешний коллега (ADR-057): достаточно имени, handle и роли — модель, температура и персона не требуются. Подключить его к модели AppTrek нельзя.',
   'tg.noModelsNote':
     'Создание внутреннего коллеги требует модель; внешний коллега может быть создан без неё.',
+  'tg.noProjects': 'Нет проектов',
+  'tg.repairLinks': 'Восстановить связи участников',
+  'tg.repairDone': 'Связано коллег:',
 
   'cp.loading': 'Загрузка коллеги…',
   'cp.backToTeam': 'К команде',
@@ -1541,6 +1580,34 @@ export const ru = {
   'cp.statsNoParticipant':
     'У коллеги пока нет ИИ-участника: рабочая статистика не собиралась (не ноль, а «нет данных»).',
   'cp.statsExternalRuns': 'AppTrek не запускал модель для внешнего коллеги.',
+  'cp.manageDenied':
+    'Изменение коллеги и действия с ним доступны администратору установки.',
+  'cp.noteDisabled':
+    'Коллега отключён: новые назначения и работа harness заблокированы, история сохраняется.',
+  'cp.noteArchived':
+    'Коллега в архиве: карточка доступна только для просмотра. Восстановите коллегу, чтобы редактировать.',
+  'cp.lifecycle.disable': 'Отключить',
+  'cp.lifecycle.disableTitle': 'Отключить коллегу?',
+  'cp.lifecycle.disableText':
+    'Обратимая пауза: коллега не удаляется и история сохраняется, но новые назначения и работа harness блокируются. Включить коллегу можно в любой момент.',
+  'cp.lifecycle.enable': 'Включить',
+  'cp.lifecycle.enableTitle': 'Включить коллегу?',
+  'cp.lifecycle.enableText':
+    'Коллега вернётся в активный статус и снова сможет получать назначения.',
+  'cp.lifecycle.archive': 'Архивировать',
+  'cp.lifecycle.archiveTitle': 'Архивировать коллегу?',
+  'cp.lifecycle.archiveText':
+    'Коллега выходит из команды: история, ревизии и статистика сохраняются, назначения освобождаются, привязанные токены отзываются. Прежние полномочия после восстановления не возвращаются.',
+  'cp.lifecycle.restore': 'Восстановить',
+  'cp.lifecycle.restoreTitle': 'Восстановить коллегу из архива?',
+  'cp.lifecycle.restoreText':
+    'Коллега вернётся из архива. Прежние назначения и доступы не восстанавливаются — при необходимости выдайте их заново.',
+  'cp.editTitle': 'Редактирование',
+  'cp.editSaved': 'Изменения сохранены.',
+  'cp.roleLocked':
+    'Роль системного секретаря меняется только передачей роли другому коллеге.',
+  'cp.newRevisionInactive':
+    'Новая ревизия доступна только активному коллеге.',
 
   'skills.title': 'Навыки',
   'skills.subtitle': 'Общие и проектные навыки коллег: каталог, версии, проверки.',
