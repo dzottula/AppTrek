@@ -155,10 +155,11 @@ def upgrade():
             sa.text(
                 "INSERT INTO audit_event (id, actor_participant_id, action, "
                 "result, target_type, target_id, project_id, reason, details) "
-                "VALUES (gen_random_uuid(), :participant_id, "
+                "VALUES (gen_random_uuid(), NULL, "
                 "'task.unassign', 'allow', 'task', :task_uuid, :project_id, "
                 "'participant archived (migration 0035)', "
-                "'{\"migration\": \"0035_archive_pair_assignments\"}'::jsonb)"
+                "jsonb_build_object('migration', '0035_archive_pair_assignments', "
+                "'former_assignee', CAST(:participant_id AS uuid)))"
             ),
             {
                 "participant_id": row["participant_id"],

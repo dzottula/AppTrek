@@ -437,7 +437,12 @@ def test_migration_0035_fixes_database_already_on_0034(
     )
     # After the reconciliation a restore does not revive the old assignment:
     # even a fresh token on the old assignment is refused.
-    _exec(engine, "UPDATE participant SET archived_at = NULL WHERE id = :p", {"p": participant_id})
+    restored = client.post(
+        f"/api/v1/colleagues/{colleague['id']}/restore", headers={"X-CSRF-Token": csrf}
+    )
+    assert restored.status_code == 200
+    assert restored.json()["colleague"]["status"] == "active"
+    assert _query(app, "SELECT archived_at FROM participant WHERE id=:p", {"p": participant_id})[0][0] is None
     response = client.post(
         f"/api/v1/projects/{project['id']}/tokens",
         json={
@@ -609,3 +614,40 @@ def test_archive_clears_claim_lease_of_released_assignment(client, engine):
         {"t": task["id"]},
     )[0]
     assert state == ("planned", None)
+
+
+@pytest.mark.parametrize("scenario", ["reverse", "released", "normal", "already_0035"])
+def test_reconcile_archive_in_both_directions(app, client, postgres_url, engine, scenario):
+    csrf, _ = _bootstrap(client)
+    card, _, task, _, aid, _ = _archived_executor_chain(client, csrf, handle="archive", engine=engine)
+    source = "0035_archive_pair_assignments" if scenario == "already_0035" else "0034_colleague_lifecycle"
+    cfg = Config(str(BACKEND_DIR / "alembic.ini"))
+    command.downgrade(cfg, source)
+    _exec(engine, "UPDATE colleague SET status='archived' WHERE id=:c", {"c": card["id"]})
+    if scenario not in ("reverse", "already_0035"):
+        _exec(engine, "UPDATE participant SET archived_at=now() WHERE id=:p", {"p": card["participant_id"]})
+    if scenario == "released":
+        _exec(engine, "UPDATE assignment SET released_at=now() WHERE id=:a", {"a": aid})
+    _exec(engine, "UPDATE task SET state='in_review' WHERE id=:t", {"t": task["id"]})
+
+    def snapshot():
+        return tuple(_query(app, """
+            SELECT p.archived_at IS NOT NULL, a.released_at IS NOT NULL,
+                   a.claimed_at IS NULL AND a.lease_expires_at IS NULL
+                     AND a.claim_token_id IS NULL AND a.claim_spec_revision_id IS NULL,
+                   k.revoked_at IS NOT NULL, t.state, t.version,
+                   (SELECT count(*) FROM task_event WHERE task_id=t.id AND command='unassign'),
+                   (SELECT count(*) FROM audit_event WHERE target_id=CAST(t.id AS text)
+                    AND action='task.unassign' AND actor_participant_id IS NULL)
+            FROM assignment a JOIN participant p ON p.id=a.participant_id
+            JOIN task t ON t.id=a.task_id JOIN api_token k ON k.assignment_id=a.id
+            WHERE a.id=:a
+        """, {"a": aid})[0])
+
+    command.upgrade(cfg, "head")
+    before = snapshot()
+    # Data downgrade is intentionally a no-op. Execute the reconciliation again.
+    command.downgrade(cfg, source)
+    command.upgrade(cfg, "head")
+    assert snapshot() == before
+    assert before == (True, True, True, True, "planned", 5, 1, 1)
