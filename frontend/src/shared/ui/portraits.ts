@@ -32,6 +32,23 @@ export const COLLEAGUE_PORTRAITS: readonly string[] = [
 ];
 
 /**
+ * Разбиение библиотеки по роду (UX-01.3): состав половин зафиксирован по самим
+ * изображениям и менять его нельзя. Вместе половины покрывают все 19 портретов
+ * без пересечений; `dasha.webp` вне разбиения.
+ */
+export const FEMALE_PORTRAITS: readonly string[] = [
+  '/portraits/p01.webp', '/portraits/p03.webp', '/portraits/p04.webp', '/portraits/p05.webp',
+  '/portraits/p07.webp', '/portraits/p10.webp', '/portraits/p13.webp', '/portraits/p14.webp',
+  '/portraits/p17.webp', '/portraits/p19.webp',
+];
+
+export const MALE_PORTRAITS: readonly string[] = [
+  '/portraits/p02.webp', '/portraits/p06.webp', '/portraits/p08.webp', '/portraits/p09.webp',
+  '/portraits/p11.webp', '/portraits/p12.webp', '/portraits/p15.webp', '/portraits/p16.webp',
+  '/portraits/p18.webp',
+];
+
+/**
  * Детерминированный индекс портрета по строковому ключу (FNV-1a, uint32).
  * Без Math.random и Date: назначение вычисляется из идентификатора, поэтому
  * портрет не меняется при перезагрузке, смене темы или переименовании коллеги.
@@ -47,10 +64,22 @@ export function portraitIndexForKey(key: string): number {
 
 /**
  * Портрет для нового коллеги в форме создания: детерминированно по ключу
- * (handle, иначе имя). Одна функция и для предпросмотра, и для сохранения,
- * чтобы показанный и отправленный `portrait_path` не разъехались.
+ * (handle, иначе имя) из половины библиотеки, соответствующей выбранному роду
+ * (UX-01.3). Без рода — прежний выбор по полной библиотеке, чтобы старые
+ * вызовы и тесты остались валидными. Одна функция и для предпросмотра, и для
+ * сохранения, чтобы показанный и отправленный `portrait_path` не разъехались.
+ * Без Math.random и Date: выбор вычисляется из ключа.
  */
-export function portraitForNewColleague(key: string): string {
+export function portraitForNewColleague(
+  key: string,
+  gender?: 'male' | 'female' | null,
+): string {
+  if (gender === 'female') {
+    return FEMALE_PORTRAITS[portraitIndexForKey(key) % FEMALE_PORTRAITS.length];
+  }
+  if (gender === 'male') {
+    return MALE_PORTRAITS[portraitIndexForKey(key) % MALE_PORTRAITS.length];
+  }
   return COLLEAGUE_PORTRAITS[portraitIndexForKey(key)];
 }
 

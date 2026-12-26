@@ -17,7 +17,18 @@ import {
   testParticipant,
 } from '../test-utils';
 import type { MeResponse, Participant, ProjectMember } from '../api/types';
-import { COLLEAGUE_PORTRAITS, DASHA_PORTRAIT, portraitForNewColleague } from '../shared/ui/portraits';
+import type { PersonaGender } from '../app/personaGenerator';
+import {
+  COLLEAGUE_PORTRAITS,
+  DASHA_PORTRAIT,
+  FEMALE_PORTRAITS,
+  MALE_PORTRAITS,
+  portraitForNewColleague,
+} from '../shared/ui/portraits';
+
+// Списки из personaGenerator (не экспортируются): имена всегда согласованы с родом.
+const FEMALE_NAMES = ['Эмма', 'Алиса', 'Елена', 'Ника', 'Вера', 'Софья', 'Мира', 'Даря'];
+const MALE_NAMES = ['Марк', 'Оливер', 'Тимур', 'Артём', 'Виктор', 'Лев', 'Глеб', 'Данила'];
 
 function adminSession(): MeResponse {
   return {
@@ -803,18 +814,27 @@ describe('global team page', () => {
     const src = img?.getAttribute('src') ?? '';
     expect(COLLEAGUE_PORTRAITS).toContain(src);
 
-    // Портрет детерминирован ключом (handle, иначе имя) — как при сохранении.
+    // Портрет детерминирован ключом (handle, иначе имя) и родом формы —
+    // как при сохранении (UX-01.3).
     const handleInput = within(dialog).getByLabelText(
       ru['colleagues.handle'],
     ) as HTMLInputElement;
     const nameInput = within(dialog).getByLabelText(
       ru['colleagues.name'],
     ) as HTMLInputElement;
+    const genderSelect = within(dialog).getByLabelText(
+      ru['tg.gender'],
+    ) as HTMLSelectElement;
+    const gender = genderSelect.value as PersonaGender;
     expect(src).toBe(
       portraitForNewColleague(
         handleInput.value.trim() || nameInput.value.trim() || 'new',
+        gender,
       ),
     );
+    expect(
+      gender === 'female' ? FEMALE_PORTRAITS : MALE_PORTRAITS,
+    ).toContain(src);
   });
 
   it('recomputes the form portrait when the persona is regenerated', async () => {
@@ -833,11 +853,15 @@ describe('global team page', () => {
     const nameInput = within(dialog).getByLabelText(
       ru['colleagues.name'],
     ) as HTMLInputElement;
+    const genderSelect = within(dialog).getByLabelText(
+      ru['tg.gender'],
+    ) as HTMLSelectElement;
     const img = within(dialog).getByRole('img').querySelector('img');
     expect(img).not.toBeNull();
     expect(img?.getAttribute('src')).toBe(
       portraitForNewColleague(
         handleInput.value.trim() || nameInput.value.trim() || 'new',
+        genderSelect.value as PersonaGender,
       ),
     );
   });
@@ -870,6 +894,133 @@ describe('global team page', () => {
     expect(body.portrait_path).toBe(shownSrc);
   });
 
+  it('shows a form portrait strictly matching the selected gender field', async () => {
+    // UX-01.3 (a): src аватара ∈ FEMALE/MALE строго по полю «Род» формы.
+    const user = userEvent.setup();
+    renderTeam(teamClient());
+
+    const dialog = await openCreateDialog(user);
+    const img = () =>
+      within(dialog).getByRole('img').querySelector('img')?.getAttribute('src') ?? '';
+    const key = () => {
+      const handleInput = within(dialog).getByLabelText(
+        ru['colleagues.handle'],
+      ) as HTMLInputElement;
+      const nameInput = within(dialog).getByLabelText(
+        ru['colleagues.name'],
+      ) as HTMLInputElement;
+      return handleInput.value.trim() || nameInput.value.trim() || 'new';
+    };
+    const genderSelect = within(dialog).getByLabelText(
+      ru['tg.gender'],
+    ) as HTMLSelectElement;
+
+    const initialGender = genderSelect.value as PersonaGender;
+    expect(img()).toBe(portraitForNewColleague(key(), initialGender));
+    expect(initialGender === 'female' ? FEMALE_PORTRAITS : MALE_PORTRAITS).toContain(img());
+
+    // Смена рода сразу ведёт портрет за выбранным родом, имя не трогает.
+    const nameInput = within(dialog).getByLabelText(
+      ru['colleagues.name'],
+    ) as HTMLInputElement;
+    const nameBefore = nameInput.value;
+    const otherGender: PersonaGender = initialGender === 'female' ? 'male' : 'female';
+    await user.selectOptions(genderSelect, otherGender);
+    expect(img()).toBe(portraitForNewColleague(key(), otherGender));
+    expect(otherGender === 'female' ? FEMALE_PORTRAITS : MALE_PORTRAITS).toContain(img());
+    expect(nameInput.value).toBe(nameBefore);
+  });
+
+  it('regenerates the persona per gender with a matching half of the library', async () => {
+    // UX-01.3 (b): «Она» → женское имя и женский портрет; «Он» → мужские.
+    const user = userEvent.setup();
+    renderTeam(teamClient());
+
+    const dialog = await openCreateDialog(user);
+    const nameInput = () =>
+      within(dialog).getByLabelText(ru['colleagues.name']) as HTMLInputElement;
+    const img = () =>
+      within(dialog).getByRole('img').querySelector('img')?.getAttribute('src') ?? '';
+    const genderSelect = within(dialog).getByLabelText(
+      ru['tg.gender'],
+    ) as HTMLSelectElement;
+
+    await user.selectOptions(genderSelect, 'female');
+    await user.click(
+      within(dialog).getByRole('button', { name: ru['tg.genderRegenerate'] }),
+    );
+    expect(FEMALE_NAMES).toContain(nameInput().value);
+    expect(FEMALE_PORTRAITS).toContain(img());
+
+    await user.selectOptions(genderSelect, 'male');
+    await user.click(
+      within(dialog).getByRole('button', { name: ru['tg.genderRegenerate'] }),
+    );
+    expect(MALE_NAMES).toContain(nameInput().value);
+    expect(MALE_PORTRAITS).toContain(img());
+  });
+
+  it('saves the shown portrait for a female colleague as portrait_path', async () => {
+    // UX-01.3 (c): portrait_path в теле создания равен показанному src.
+    const user = userEvent.setup();
+    const createColleague = vi
+      .fn()
+      .mockResolvedValue(makeColleague({ id: 'col-new' }));
+    renderTeam(
+      teamClient({
+        createColleague,
+        getColleague: vi.fn((id: string) => Promise.resolve(makeColleague({ id }))),
+      }),
+    );
+
+    const dialog = await openCreateDialog(user);
+    await user.selectOptions(
+      within(dialog).getByLabelText(ru['tg.gender']),
+      'female',
+    );
+    const shownSrc =
+      within(dialog).getByRole('img').querySelector('img')?.getAttribute('src') ?? '';
+    expect(FEMALE_PORTRAITS).toContain(shownSrc);
+
+    await user.click(
+      within(dialog).getByRole('button', { name: ru['common.create'] }),
+    );
+    await waitFor(() => expect(createColleague).toHaveBeenCalledTimes(1));
+    const body = createColleague.mock.calls[0][0];
+    expect(body.kind).toBe('internal');
+    expect(body.portrait_path).toBe(shownSrc);
+  });
+
+  it('saves the shown portrait for a male colleague as portrait_path', async () => {
+    const user = userEvent.setup();
+    const createColleague = vi
+      .fn()
+      .mockResolvedValue(makeColleague({ id: 'col-new' }));
+    renderTeam(
+      teamClient({
+        createColleague,
+        getColleague: vi.fn((id: string) => Promise.resolve(makeColleague({ id }))),
+      }),
+    );
+
+    const dialog = await openCreateDialog(user);
+    await user.selectOptions(
+      within(dialog).getByLabelText(ru['tg.gender']),
+      'male',
+    );
+    const shownSrc =
+      within(dialog).getByRole('img').querySelector('img')?.getAttribute('src') ?? '';
+    expect(MALE_PORTRAITS).toContain(shownSrc);
+
+    await user.click(
+      within(dialog).getByRole('button', { name: ru['common.create'] }),
+    );
+    await waitFor(() => expect(createColleague).toHaveBeenCalledTimes(1));
+    const body = createColleague.mock.calls[0][0];
+    expect(body.kind).toBe('internal');
+    expect(body.portrait_path).toBe(shownSrc);
+  });
+
   it('sends portrait_path for an external colleague too', async () => {
     const user = userEvent.setup();
     const createColleague = vi
@@ -887,6 +1038,12 @@ describe('global team page', () => {
     );
 
     const dialog = await openCreateDialog(user);
+    // Род выбирается для внутреннего типа; после смены типа он сохраняется
+    // в форме и продолжает определять портрет (UX-01.3).
+    const genderSelect = within(dialog).getByLabelText(
+      ru['tg.gender'],
+    ) as HTMLSelectElement;
+    const gender = genderSelect.value as PersonaGender;
     await user.selectOptions(
       within(dialog).getByLabelText(ru['tg.colleagueKind']),
       'external',
@@ -907,6 +1064,7 @@ describe('global team page', () => {
     expect(body.portrait_path).toBe(
       portraitForNewColleague(
         handleInput.value.trim() || nameInput.value.trim() || 'new',
+        gender,
       ),
     );
   });

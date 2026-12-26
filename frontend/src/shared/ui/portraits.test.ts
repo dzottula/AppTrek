@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import {
   COLLEAGUE_PORTRAITS,
   DASHA_PORTRAIT,
+  FEMALE_PORTRAITS,
+  MALE_PORTRAITS,
   buildColleagueIndex,
   colleagueByParticipantId,
   portraitForColleague,
@@ -200,6 +202,67 @@ describe('portraits', () => {
     expect(portraitForNewColleague('k')).toBe(
       COLLEAGUE_PORTRAITS[portraitIndexForKey('k')],
     );
+  });
+
+  it('splits the library by gender: 10 female and 9 male portraits', () => {
+    // Порядок и состав половин зафиксированы по самим изображениям (UX-01.3).
+    expect(FEMALE_PORTRAITS).toHaveLength(10);
+    expect(FEMALE_PORTRAITS).toEqual([
+      '/portraits/p01.webp', '/portraits/p03.webp', '/portraits/p04.webp', '/portraits/p05.webp',
+      '/portraits/p07.webp', '/portraits/p10.webp', '/portraits/p13.webp', '/portraits/p14.webp',
+      '/portraits/p17.webp', '/portraits/p19.webp',
+    ]);
+    expect(MALE_PORTRAITS).toHaveLength(9);
+    expect(MALE_PORTRAITS).toEqual([
+      '/portraits/p02.webp', '/portraits/p06.webp', '/portraits/p08.webp', '/portraits/p09.webp',
+      '/portraits/p11.webp', '/portraits/p12.webp', '/portraits/p15.webp', '/portraits/p16.webp',
+      '/portraits/p18.webp',
+    ]);
+    // Обе половины — подмножества библиотеки без пересечений; объединение — все 19.
+    for (const portrait of FEMALE_PORTRAITS) {
+      expect(COLLEAGUE_PORTRAITS).toContain(portrait);
+    }
+    for (const portrait of MALE_PORTRAITS) {
+      expect(COLLEAGUE_PORTRAITS).toContain(portrait);
+    }
+    for (const portrait of FEMALE_PORTRAITS) {
+      expect(MALE_PORTRAITS).not.toContain(portrait);
+    }
+    for (const portrait of MALE_PORTRAITS) {
+      expect(FEMALE_PORTRAITS).not.toContain(portrait);
+    }
+    expect(
+      [...FEMALE_PORTRAITS, ...MALE_PORTRAITS].sort(),
+    ).toEqual([...COLLEAGUE_PORTRAITS].sort());
+    // Даша — постоянный портрет системного секретаря, вне разбиения.
+    expect(FEMALE_PORTRAITS).not.toContain(DASHA_PORTRAIT);
+    expect(MALE_PORTRAITS).not.toContain(DASHA_PORTRAIT);
+  });
+
+  it('picks the new-colleague portrait from the half matching the gender', () => {
+    const keys = Array.from({ length: 50 }, (_, i) => `new-colleague-${i}`);
+    for (const key of keys) {
+      const female = portraitForNewColleague(key, 'female');
+      expect(FEMALE_PORTRAITS).toContain(female);
+      expect(female).toBe(
+        FEMALE_PORTRAITS[portraitIndexForKey(key) % FEMALE_PORTRAITS.length],
+      );
+      const male = portraitForNewColleague(key, 'male');
+      expect(MALE_PORTRAITS).toContain(male);
+      expect(male).toBe(
+        MALE_PORTRAITS[portraitIndexForKey(key) % MALE_PORTRAITS.length],
+      );
+      // Детерминирован: тот же ключ — тот же портрет.
+      expect(portraitForNewColleague(key, 'female')).toBe(female);
+      expect(portraitForNewColleague(key, 'male')).toBe(male);
+      // Без рода (или null) — прежнее поведение по полной библиотеке.
+      expect(portraitForNewColleague(key)).toBe(
+        COLLEAGUE_PORTRAITS[portraitIndexForKey(key)],
+      );
+      expect(portraitForNewColleague(key, null)).toBe(
+        COLLEAGUE_PORTRAITS[portraitIndexForKey(key)],
+      );
+    }
   });
 
   it('maps any key into the library bounds', () => {

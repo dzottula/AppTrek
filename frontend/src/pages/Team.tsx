@@ -156,6 +156,16 @@ function formFromPersona(
   };
 }
 
+// Портрет в форме создания: детерминирован по handle/имени с учётом выбранного
+// рода (UX-01.3). Один хелпер для предпросмотра и для сохранённого
+// portrait_path — показанный и отправленный портрет не могут разойтись.
+function formPortrait(form: PersonaFormState): string {
+  return portraitForNewColleague(
+    form.handle.trim() || form.name.trim() || 'new',
+    form.gender,
+  );
+}
+
 export function Team() {
   const { t } = useI18n();
   const client = useApiClient();
@@ -507,11 +517,10 @@ export function Team() {
     // harness — справочные поля, уходят только если заполнены.
     const externalModel = form.externalModel.trim();
     const externalHarness = form.externalHarness.trim();
-    // Тот же портрет, что показан в форме: детерминирован по handle/имени,
-    // поэтому предпросмотр и сохранённый portrait_path совпадают (UX-01.2).
-    const portraitPath = portraitForNewColleague(
-      form.handle.trim() || form.name.trim() || 'new',
-    );
+    // Тот же портрет, что показан в форме: детерминирован по handle/имени
+    // с учётом рода, поэтому предпросмотр и сохранённый portrait_path
+    // совпадают (UX-01.2, UX-01.3).
+    const portraitPath = formPortrait(form);
     const body: ColleagueCreateRequest =
       form.kind === 'internal'
         ? {
@@ -941,9 +950,7 @@ export function Team() {
                   <Avatar
                     name={form.name || '?'}
                     size={76}
-                    portrait={portraitForNewColleague(
-                      form.handle.trim() || form.name.trim() || 'new',
-                    )}
+                    portrait={formPortrait(form)}
                   />
                   <Button onClick={regenerate}>{t('tg.regenerate')}</Button>
                 </div>
