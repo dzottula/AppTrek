@@ -600,7 +600,7 @@ describe('global team page', () => {
     );
   });
 
-  it('shows every configured model; unavailable ones are disabled with a reason', async () => {
+  it('shows only active models in the create form', async () => {
     const user = userEvent.setup();
     renderTeam(
       teamClient({
@@ -661,24 +661,13 @@ describe('global team page', () => {
     const dialog = await openCreateDialog(user);
     const select = within(dialog).getByLabelText(ru['colleagues.model']) as HTMLSelectElement;
     const options = Array.from(select.options);
-    // Ничего не скрыто молча: причина видна в тексте опции.
+    // В форме создания только активные модели: заблокированных строк и причин нет.
     expect(options.map((option) => option.textContent)).toEqual([
       'Qwen (qwen4-35b-a3b)',
-      `GLM 5.4 (glm-5.4) — ${ru['models.unavailable.model_disabled']}`,
-      `Llama 3 (llama-3) — ${ru['models.unavailable.provider_missing']}`,
-      `GPT 5 (gpt-5) — ${ru['models.unavailable.consent_required']}`,
-      `GPT 5 mini (gpt-5-mini) — ${ru['models.unavailable.account_not_connected']}`,
-      `Mistral (mistral) — ${ru['models.unavailable.provider_disabled']}`,
     ]);
-    expect(options.map((option) => option.disabled)).toEqual([
-      false,
-      true,
-      true,
-      true,
-      true,
-      true,
-    ]);
-    // По умолчанию подставляется только доступная модель.
+    expect(options[0].disabled).toBe(false);
+    expect(options.every((option) => !option.hasAttribute('data-reason'))).toBe(true);
+    // По умолчанию подставляется доступная модель.
     expect(select.value).toBe('cfg1');
     expect(screen.queryByTestId('tg-no-active-models')).not.toBeInTheDocument();
   });
@@ -698,13 +687,11 @@ describe('global team page', () => {
     );
     const dialog = await openCreateDialog(user);
     const select = within(dialog).getByLabelText(ru['colleagues.model']) as HTMLSelectElement;
-    // Модель не исчезает: она показана заблокированной с причиной.
+    // Заблокированных опций в форме нет: только честная пустая строка выбора.
     const options = Array.from(select.options);
     expect(options.map((option) => option.textContent)).toEqual([
       ru['colleagues.modelNoneAvailable'],
-      `Qwen (qwen4-35b-a3b) — ${ru['models.unavailable.provider_disabled']}`,
     ]);
-    expect(options[1].disabled).toBe(true);
     expect(select.value).toBe('');
     expect(within(dialog).getByRole('button', { name: ru['common.create'] })).toBeDisabled();
     await user.selectOptions(within(dialog).getByLabelText(ru['tg.colleagueKind']), 'external');
@@ -728,9 +715,7 @@ describe('global team page', () => {
     const options = Array.from(select.options);
     expect(options.map((option) => option.textContent)).toEqual([
       ru['colleagues.modelNoneAvailable'],
-      `Qwen (qwen4-35b-a3b) — ${ru['models.unavailable.providers_unavailable']}`,
     ]);
-    expect(options[1].disabled).toBe(true);
     expect(within(dialog).getByRole('button', { name: ru['common.create'] })).toBeDisabled();
     // Внешний коллега создаётся и без провайдеров.
     await user.selectOptions(within(dialog).getByLabelText(ru['tg.colleagueKind']), 'external');

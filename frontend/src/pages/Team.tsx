@@ -215,8 +215,8 @@ export function Team() {
     [session?.memberships],
   );
 
-  // Доступность моделей определяется по правилам modelOptionsAvailability:
-  // все настроенные модели видны, недоступные заблокированы с причиной.
+  // Доступность моделей определяется по правилам modelOptionsAvailability;
+  // в форме создания показываются только активные модели.
   const availability = useMemo(
     () => modelOptionsAvailability(configs ?? [], providers),
     [configs, providers],
@@ -254,7 +254,7 @@ export function Team() {
       setParticipantsDenied(true);
     }
     // Конфиги и провайдеры загружаются независимо: отказ провайдеров не
-    // превращается в пустой список моделей — они блокируются с причиной.
+    // теряет список моделей, ошибка провайдеров показывается отдельно.
     if (configsRes.status === 'fulfilled') {
       setConfigs(configsRes.value);
       setConfigsError(null);
@@ -1084,7 +1084,7 @@ export function Team() {
                     onChange={(modelConfigId) =>
                       setForm({ ...form, modelConfigId })
                     }
-                    configs={configs ?? []}
+                    configs={availableConfigs}
                     availability={availability}
                     required
                   />
