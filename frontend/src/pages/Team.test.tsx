@@ -17,7 +17,7 @@ import {
   testParticipant,
 } from '../test-utils';
 import type { MeResponse, Participant, ProjectMember } from '../api/types';
-import { DASHA_PORTRAIT } from '../shared/ui/portraits';
+import { COLLEAGUE_PORTRAITS, DASHA_PORTRAIT, portraitForNewColleague } from '../shared/ui/portraits';
 
 function adminSession(): MeResponse {
   return {
@@ -788,6 +788,125 @@ describe('global team page', () => {
       expect(screen.getByTestId('entity-drawer')).toHaveAttribute(
         'data-entity-id',
         'col-new',
+      ),
+    );
+  });
+
+  it('shows a real library portrait in the create form instead of a monogram', async () => {
+    const user = userEvent.setup();
+    renderTeam(teamClient());
+
+    const dialog = await openCreateDialog(user);
+    // Аватар в форме рисует <img> из библиотеки, а не монограмму.
+    const img = within(dialog).getByRole('img').querySelector('img');
+    expect(img).not.toBeNull();
+    const src = img?.getAttribute('src') ?? '';
+    expect(COLLEAGUE_PORTRAITS).toContain(src);
+
+    // Портрет детерминирован ключом (handle, иначе имя) — как при сохранении.
+    const handleInput = within(dialog).getByLabelText(
+      ru['colleagues.handle'],
+    ) as HTMLInputElement;
+    const nameInput = within(dialog).getByLabelText(
+      ru['colleagues.name'],
+    ) as HTMLInputElement;
+    expect(src).toBe(
+      portraitForNewColleague(
+        handleInput.value.trim() || nameInput.value.trim() || 'new',
+      ),
+    );
+  });
+
+  it('recomputes the form portrait when the persona is regenerated', async () => {
+    const user = userEvent.setup();
+    renderTeam(teamClient());
+
+    const dialog = await openCreateDialog(user);
+    await user.click(
+      within(dialog).getByRole('button', { name: ru['tg.regenerate'] }),
+    );
+
+    // Новый handle → новый ключ → соответствующий портрет библиотеки.
+    const handleInput = within(dialog).getByLabelText(
+      ru['colleagues.handle'],
+    ) as HTMLInputElement;
+    const nameInput = within(dialog).getByLabelText(
+      ru['colleagues.name'],
+    ) as HTMLInputElement;
+    const img = within(dialog).getByRole('img').querySelector('img');
+    expect(img).not.toBeNull();
+    expect(img?.getAttribute('src')).toBe(
+      portraitForNewColleague(
+        handleInput.value.trim() || nameInput.value.trim() || 'new',
+      ),
+    );
+  });
+
+  it('saves the shown portrait as portrait_path for an internal colleague', async () => {
+    const user = userEvent.setup();
+    const createColleague = vi
+      .fn()
+      .mockResolvedValue(makeColleague({ id: 'col-new' }));
+    renderTeam(
+      teamClient({
+        createColleague,
+        getColleague: vi.fn((id: string) => Promise.resolve(makeColleague({ id }))),
+      }),
+    );
+
+    const dialog = await openCreateDialog(user);
+    const shownSrc =
+      within(dialog).getByRole('img').querySelector('img')?.getAttribute('src') ??
+      '';
+    expect(shownSrc).not.toBe('');
+
+    await user.click(
+      within(dialog).getByRole('button', { name: ru['common.create'] }),
+    );
+    await waitFor(() => expect(createColleague).toHaveBeenCalledTimes(1));
+    const body = createColleague.mock.calls[0][0];
+    expect(body.kind).toBe('internal');
+    // Сохранённый путь совпадает с портретом, показанным в форме.
+    expect(body.portrait_path).toBe(shownSrc);
+  });
+
+  it('sends portrait_path for an external colleague too', async () => {
+    const user = userEvent.setup();
+    const createColleague = vi
+      .fn()
+      .mockResolvedValue(
+        makeColleague({ id: 'col-ext', kind: 'external', participant_id: 'p-ext' }),
+      );
+    renderTeam(
+      teamClient({
+        createColleague,
+        getColleague: vi.fn((id: string) =>
+          Promise.resolve(makeColleague({ id, kind: 'external', participant_id: 'p-ext' })),
+        ),
+      }),
+    );
+
+    const dialog = await openCreateDialog(user);
+    await user.selectOptions(
+      within(dialog).getByLabelText(ru['tg.colleagueKind']),
+      'external',
+    );
+    const handleInput = within(dialog).getByLabelText(
+      ru['colleagues.handle'],
+    ) as HTMLInputElement;
+    const nameInput = within(dialog).getByLabelText(
+      ru['colleagues.name'],
+    ) as HTMLInputElement;
+
+    await user.click(
+      within(dialog).getByRole('button', { name: ru['common.create'] }),
+    );
+    await waitFor(() => expect(createColleague).toHaveBeenCalledTimes(1));
+    const body = createColleague.mock.calls[0][0];
+    expect(body.kind).toBe('external');
+    expect(body.portrait_path).toBe(
+      portraitForNewColleague(
+        handleInput.value.trim() || nameInput.value.trim() || 'new',
       ),
     );
   });

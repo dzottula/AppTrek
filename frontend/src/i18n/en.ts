@@ -1488,7 +1488,7 @@ export const en: Record<TranslationKey, string> = {
   'tg.traits': 'Character',
   'tg.legendLabel': 'Legend',
   'tg.personaPreview': 'Final persona (persona_text)',
-  'tg.portraitsNote': 'Portraits are a visual backlog; a monogram is used.',
+  'tg.portraitsNote': 'The portrait is picked automatically from the local library and saved with the colleague.',
   'tg.advanced': 'Advanced',
   'tg.genderChangeNote':
     'When the gender changes, a consistent name, legend and character can be regenerated. Your edits are never wiped silently.',

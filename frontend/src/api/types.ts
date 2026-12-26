@@ -673,6 +673,8 @@ export interface ColleagueCreateRequest {
   model_config_id: string | null;
   temperature?: number;
   max_tokens?: number | null;
+  /** Локальный путь портрета из библиотеки `/portraits/*.webp`; может быть null. */
+  portrait_path?: string | null;
   /** Только для kind: "external"; для внутреннего сервер отвечает 422. */
   external_model?: string | null;
   external_harness?: string | null;

@@ -58,6 +58,7 @@ import {
 import {
   buildColleagueIndex,
   portraitForColleague,
+  portraitForNewColleague,
   portraitForParticipant,
   type ColleaguePortraitContext,
 } from '../shared/ui/portraits';
@@ -506,6 +507,11 @@ export function Team() {
     // harness — справочные поля, уходят только если заполнены.
     const externalModel = form.externalModel.trim();
     const externalHarness = form.externalHarness.trim();
+    // Тот же портрет, что показан в форме: детерминирован по handle/имени,
+    // поэтому предпросмотр и сохранённый portrait_path совпадают (UX-01.2).
+    const portraitPath = portraitForNewColleague(
+      form.handle.trim() || form.name.trim() || 'new',
+    );
     const body: ColleagueCreateRequest =
       form.kind === 'internal'
         ? {
@@ -517,6 +523,7 @@ export function Team() {
             model_config_id: form.modelConfigId,
             temperature: Number(form.temperature) || 0.7,
             max_tokens: form.maxTokens.trim() ? Number(form.maxTokens) : null,
+            portrait_path: portraitPath,
           }
         : {
             name: form.name.trim(),
@@ -525,6 +532,7 @@ export function Team() {
             kind: 'external',
             persona_text: null,
             model_config_id: null,
+            portrait_path: portraitPath,
             ...(externalModel ? { external_model: externalModel } : {}),
             ...(externalHarness ? { external_harness: externalHarness } : {}),
           };
@@ -930,7 +938,13 @@ export function Team() {
               <>
                 <p className="muted">{t('tg.portraitsNote')}</p>
                 <div className="row">
-                  <Avatar name={form.name || '?'} size={76} />
+                  <Avatar
+                    name={form.name || '?'}
+                    size={76}
+                    portrait={portraitForNewColleague(
+                      form.handle.trim() || form.name.trim() || 'new',
+                    )}
+                  />
                   <Button onClick={regenerate}>{t('tg.regenerate')}</Button>
                 </div>
               </>
