@@ -223,6 +223,7 @@ def archive_participant(
                                             Colleague.role == "system_secretary").with_for_update()):
         deny("transfer_secretary_first", 409)
     db.refresh(participant, with_for_update=True)
+    protect(db, participant.id, lock=False)
     if participant.archived_at is None:
         participant.archived_at = now
     # DOG-01: a colleague linked to an archived participant is archived too;

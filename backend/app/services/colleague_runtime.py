@@ -198,8 +198,8 @@ def ensure_colleague_participant(
     explicitly linked to this colleague; an unlinked (orphan) AI participant
     is occupied and is never adopted — the colleague gets a brand-new
     identity on the next deterministic free handle instead. Lazy creation is
-    serialized by transaction-scoped advisory locks on both the colleague id
-    and the derived handle candidate, so two colleagues whose handles
+    serialized by the transaction-scoped mention registry lock and the
+    colleague row lock, so two colleagues whose handles
     truncate to the same ``ai_*`` prefix each get their own deterministic
     participant instead of sharing one row.
     """
@@ -217,25 +217,17 @@ def ensure_colleague_participant(
     if participant is not None:
         return participant
 
-    candidate = _base_candidate_handle(colleague)
-    # Fixed global acquisition order: the shared mention registry first, then
-    # the colleague id, then the derived handle. Every creator/renamer of a
-    # public name (colleagues, humans, technical handles) takes the registry
-    # lock before touching any row, so handle uniqueness spans both namespace
-    # spaces and cannot deadlock.
+    # PUT identity may have linked AND renamed this card while a worker
+    # waited. Re-read the FK and handle after entering the same registry
+    # critical section as repair, before deriving any candidate.
     db.execute(text("select pg_advisory_xact_lock(hashtext('mention-registry'))"))
-    db.execute(
-        text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
-        {"key": f"colleague_participant:colleague:{colleague.id}"},
-    )
-    db.execute(
-        text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
-        {"key": f"colleague_participant:handle:{candidate}"},
-    )
+    db.flush()
+    db.refresh(colleague, with_for_update=True)
     participant = _existing_link()
     if participant is not None:
         return participant
 
+    candidate = _base_candidate_handle(colleague)
     previous_participant_id = colleague.participant_id
     last_conflict: str | None = None
     last_integrity_error: Exception | None = None

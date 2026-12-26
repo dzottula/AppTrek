@@ -224,10 +224,11 @@ def _set_team(
     assert response.status_code == 200, response.text
 
 
-def _spec(client: TestClient, csrf: str, task_id: str, expected_version: int) -> dict:
+def _spec(client: TestClient, csrf: str, task_id: str, expected_version: int, *, criteria=False) -> dict:
     response = client.post(
         f"/api/v1/tasks/{task_id}/spec-revisions",
-        json={"body": "spec", "expected_version": expected_version},
+        json={"body": "spec", "expected_version": expected_version,
+              "criteria": [{"key": "docs", "title": "Check docs"}] if criteria else []},
         headers={"X-CSRF-Token": csrf},
     )
     assert response.status_code == 201, response.text
@@ -304,6 +305,11 @@ def _wait_relation_lock(db_engine, pid: int, relation: str, timeout: float = 30.
     return False
 
 
+def _wait_held(box: dict, timeout: float = 30.0) -> bool:
+    """A table lock can be a plain pre-read. Wait for the service to return."""
+    return box["held"].wait(timeout) and "error" not in box
+
+
 def _run_in_session(session_factory, fn, hold_event=None):
     """Run ``fn(db)`` in a dedicated session/thread; expose pid and outcome.
 
@@ -311,7 +317,7 @@ def _run_in_session(session_factory, fn, hold_event=None):
     test sets the event — deterministic ordering without sleeps.
     """
 
-    box: dict = {}
+    box: dict = {"held": threading.Event()}
 
     def target():
         db = session_factory()
@@ -319,12 +325,13 @@ def _run_in_session(session_factory, fn, hold_event=None):
             box["pid"] = db.execute(text("SELECT pg_backend_pid()")).scalar()
             box["result"] = fn(db)
             if hold_event is not None:
-                box["held"] = True
+                box["held"].set()
                 if not hold_event.wait(timeout=120):
                     box["error"] = TimeoutError("hold event timed out")
             db.commit()
         except BaseException as exc:  # noqa: BLE001 - forwarded to the test
             box["error"] = exc
+            box["held"].set()
             db.rollback()
         finally:
             db.close()
@@ -360,7 +367,7 @@ def _assignment_row(app, task_id: str):
     return rows[0] if rows else None
 
 
-def _started_chain(client: TestClient, csrf: str, handle: str):
+def _started_chain(client: TestClient, csrf: str, handle: str, *, criteria=False):
     """External colleague + project + started task + spec + bound token."""
 
     colleague = _create_colleague(client, csrf, handle=handle)
@@ -381,7 +388,7 @@ def _started_chain(client: TestClient, csrf: str, handle: str):
         2,
         assignee_participant_id=colleague["participant_id"],
     )
-    spec = _spec(client, csrf, task["id"], 3)
+    spec = _spec(client, csrf, task["id"], 3, criteria=criteria)
     assignment_id = str(_assignment_row(client.app, task["id"])[0])
     raw_token = _issue_token(
         client, csrf, project_id=project["id"], assignment_id=assignment_id
@@ -419,7 +426,7 @@ def _token_row(db, assignment_uuid):
     ).scalar_one()
 
 
-def _harness_step(db, step, principal, assignment_id, settings, now):
+def _harness_step(db, step, principal, assignment_id, settings, now, *, criteria=False):
     if step == "claim":
         return harness.claim_assignment(
             db,
@@ -452,7 +459,7 @@ def _harness_step(db, step, principal, assignment_id, settings, now):
                 head_sha="a" * 40,
                 branch="main",
                 summary=None,
-                criteria=[],
+                criteria=[SimpleNamespace(key="docs", status="passed")] if criteria else [],
                 evidence=[],
             ),
             now=now,
@@ -632,6 +639,7 @@ def test_lifecycle_vs_harness_step_both_orders(
     gate_a = threading.Event()
     thread_a, box_a = _run_in_session(session_factory, step_first, hold_event=gate_a)
     pid_a = _wait_pid(box_a)
+    assert _wait_held(box_a), box_a.get("error")
     # Deterministic order: wait until the step transaction verifiably holds
     # the task/assignment rows before the lifecycle session starts.
     assert _wait_relation_lock(engine, pid_a, "assignment"), (
@@ -689,6 +697,7 @@ def test_lifecycle_vs_harness_step_both_orders(
         owner_uuid, hold_event=gate_c,
     )
     pid_c = _wait_pid(box_c)
+    assert _wait_held(box_c), box_c.get("error")
     # The lifecycle session must be inside its critical section before the
     # step starts: archive holds the participant rows, disable the assignment.
     assert _wait_relation_lock(
@@ -761,6 +770,7 @@ def test_token_issue_first_then_archive_revokes_token(client, session_factory, e
         session_factory, issue_in_own_session, hold_event=gate_a
     )
     pid_a = _wait_pid(box_a)
+    assert _wait_held(box_a), box_a.get("error")
     assert _wait_relation_lock(engine, pid_a, "colleague"), (
         "token issuance never reached its critical section"
     )
@@ -809,6 +819,7 @@ def test_archive_first_then_token_issue_is_refused(client, session_factory, engi
         hold_event=gate_b,
     )
     pid_b = _wait_pid(box_b)
+    assert _wait_held(box_b), box_b.get("error")
     assert _wait_relation_lock(engine, pid_b, "colleague"), (
         "archive never reached its critical section"
     )
@@ -863,9 +874,9 @@ def test_archive_first_then_token_issue_is_refused(client, session_factory, engi
 # ------------------------------------------------------ H2 start vs archive
 
 
-def test_start_first_then_archive_releases_assignment(client, session_factory, engine):
-    """start wins the race against archive; the archive then releases the
-    fresh assignment — no assignment to an archived executor survives."""
+@pytest.mark.parametrize("operation", ["disable", "archive"])
+def test_start_first_then_lifecycle(client, session_factory, engine, operation):
+    """Start commits first. Only archive releases the new assignment."""
 
     csrf, owner_id = _bootstrap(client)
     colleague = _create_colleague(client, csrf, handle="startfirst")
@@ -896,17 +907,18 @@ def test_start_first_then_archive_releases_assignment(client, session_factory, e
         session_factory, start_in_own_session, hold_event=gate_a
     )
     pid_a = _wait_pid(box_a)
+    assert _wait_held(box_a), box_a.get("error")
     assert _wait_relation_lock(engine, pid_a, "task"), (
         "start never reached its critical section"
     )
     thread_b, box_b = _lifecycle_in_session(
         session_factory,
-        "archive",
+        operation,
         uuid.UUID(colleague["participant_id"]),
         uuid.UUID(owner_id),
     )
     pid_b = _wait_pid(box_b)
-    assert _wait_blocked(engine, pid_b), "archive must block while start holds the card"
+    assert _wait_blocked(engine, pid_b), f"{operation} must block while start holds the card"
     gate_a.set()
     thread_a.join(timeout=60)
     assert not thread_a.is_alive()
@@ -916,6 +928,9 @@ def test_start_first_then_archive_releases_assignment(client, session_factory, e
     assert "error" not in box_b, box_b.get("error")
 
     row = _assignment_row(client.app, task["id"])
+    if operation == "disable":
+        assert row is not None and all(field is None for field in row[2:])
+        return
     assert row is not None and row[3] is not None, "archive must release the assignment"
     state = _query(
         client.app,
@@ -967,6 +982,7 @@ def test_implicit_start_vs_archive_both_orders(client, session_factory, engine):
         hold_event=gate_a,
     )
     pid_a = _wait_pid(box_a)
+    assert _wait_held(box_a), box_a.get("error")
     assert _wait_relation_lock(engine, pid_a, "task"), (
         "start never reached its critical section"
     )
@@ -997,6 +1013,7 @@ def test_implicit_start_vs_archive_both_orders(client, session_factory, engine):
         hold_event=gate_c,
     )
     pid_c = _wait_pid(box_c)
+    assert _wait_held(box_c), box_c.get("error")
     assert _wait_relation_lock(engine, pid_c, "colleague"), (
         "archive never reached its critical section"
     )
@@ -1088,6 +1105,7 @@ def test_lead_start_vs_archive_both_orders(client, session_factory, engine):
     gate_a = threading.Event()
     thread_a, box_a = _run_in_session(session_factory, lead_start, hold_event=gate_a)
     pid_a = _wait_pid(box_a)
+    assert _wait_held(box_a), box_a.get("error")
     assert _wait_relation_lock(engine, pid_a, "task"), (
         "lead start never reached its critical section"
     )
@@ -1113,6 +1131,7 @@ def test_lead_start_vs_archive_both_orders(client, session_factory, engine):
         session_factory, "archive", assignee_uuid, owner_uuid, hold_event=gate_c
     )
     pid_c = _wait_pid(box_c)
+    assert _wait_held(box_c), box_c.get("error")
     assert _wait_relation_lock(engine, pid_c, "participant"), (
         "archive never reached its critical section"
     )
@@ -1295,3 +1314,157 @@ def test_repair_and_patch_rename_do_not_deadlock(client, session_factory, engine
         {"c": colleague["id"]},
     )[0][0]
     assert int(strays) == 0, "the race must not create a second technical identity"
+
+
+@pytest.mark.parametrize("occupied", [False, True])
+def test_lazy_identity_waits_for_rename(client, session_factory, engine, occupied):
+    """A worker already holds a stale card as PUT identity creates its link."""
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+    from app.services.colleague_runtime import ensure_colleague_participant
+
+    csrf, _ = _bootstrap(client)
+    card = _create_colleague(client, csrf, handle="fox")
+    cid = uuid.UUID(card["id"])
+    _exec(engine, "UPDATE colleague SET participant_id=NULL WHERE id=:c", {"c": cid})
+    if not occupied:
+        _exec(engine, "DELETE FROM participant WHERE id=:p", {"p": card["participant_id"]})
+    before = _query(client.app, "SELECT count(*) FROM participant")[0][0]
+    start, ready = threading.Event(), threading.Event()
+
+    def worker(db):
+        obj = db.get(Colleague, cid)
+        ready.set()
+        assert start.wait(60)
+        return ensure_colleague_participant(db, obj).id
+
+    thread, box = _run_in_session(session_factory, worker)
+    assert ready.wait(30)
+
+    def before_commit(session):
+        if not start.is_set() and any(
+            isinstance(obj, Colleague) and obj.id == cid and obj.handle == "newfox"
+            for obj in session.identity_map.values()
+        ):
+            start.set()
+            assert _wait_blocked(engine, box["pid"])
+
+    event.listen(Session, "before_commit", before_commit)
+    try:
+        response = client.put(
+            f"/api/v1/colleagues/{cid}/identity",
+            json={"previous": "fox", "handle": "newfox", "name": "New Fox"},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert response.status_code == 200, response.text
+        assert start.is_set()
+    finally:
+        event.remove(Session, "before_commit", before_commit)
+        start.set()
+        thread.join(60)
+    assert not thread.is_alive() and "error" not in box, box
+    assert _query(client.app, "SELECT count(*) FROM participant")[0][0] == before + 1
+    assert _query(
+        client.app, "SELECT participant_id FROM colleague WHERE id=:c", {"c": cid}
+    )[0][0] == box["result"]
+    assert str(box["result"]) == response.json()["colleague"]["participant_id"]
+
+
+def _submitted_for_review(client, session_factory, settings):
+    csrf, _ = _bootstrap(client)
+    card, _, task, _, aid, raw = _started_chain(client, csrf, "reviewer", criteria=True)
+    aid = uuid.UUID(aid)
+    _claim_committed(session_factory, settings, aid)
+    with session_factory() as db:
+        token = _token_row(db, aid)
+        principal = _principal(db, token, db.get(Participant, token.participant_id))
+        submission, assignment, _ = _harness_step(
+            db, "submit", principal, aid, settings, utcnow(), criteria=True
+        )
+        result = card, task, aid, raw, submission.id, assignment.version
+        db.commit()
+        return result
+
+
+def test_review_checks_executor_stop(client, session_factory, settings, engine):
+    card, task, aid, raw, sid, version = _submitted_for_review(client, session_factory, settings)
+    _exec(engine, "UPDATE participant SET stopped=true WHERE id=:p", {"p": card["participant_id"]})
+    response = client.post(
+        f"/api/v1/harness/submissions/{sid}/review",
+        json={"version": version},
+        headers={"Authorization": f"Bearer {raw}", "Idempotency-Key": uuid.uuid4().hex},
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["reason_code"] == "stopped_participant"
+    assert _assignment_row(client.app, task["id"])[1] == version
+    assert _query(client.app, "SELECT state FROM task WHERE id=:t", {"t": task["id"]})[0][0] == "in_progress"
+
+
+def test_review_waiting_for_renew_rejects_old_version(client, session_factory, settings, engine):
+    _, task, aid, _, sid, version = _submitted_for_review(client, session_factory, settings)
+
+    def review(db):
+        token = _token_row(db, aid)
+        return harness.request_review(
+            db, principal=_principal(db, token, db.get(Participant, token.participant_id)),
+            submission_id=sid, expected_version=version, now=utcnow(), settings=settings,
+        )
+
+    with session_factory() as writer:
+        writer.execute(text("SELECT id FROM task WHERE id=:t FOR UPDATE"), {"t": task["id"]})
+        thread, box = _run_in_session(session_factory, review)
+        assert _wait_blocked(engine, _wait_pid(box)), box
+        token = _token_row(writer, aid)
+        harness.renew_assignment(
+            writer, principal=_principal(writer, token, writer.get(Participant, token.participant_id)),
+            assignment_id=aid, expected_version=version, now=utcnow(), settings=settings,
+            request_id="renew", ip=None,
+        )
+        writer.commit()
+    thread.join(60)
+    assert not thread.is_alive()
+    assert isinstance(box.get("error"), DomainError), box
+    assert box["error"].reason_code == "stale_version"
+    assert _assignment_row(client.app, task["id"])[1] == version + 1
+    assert _query(client.app, "SELECT state FROM task WHERE id=:t", {"t": task["id"]})[0][0] == "in_progress"
+
+
+@pytest.mark.parametrize("action", ["disable", "archive", "participant_archive", "kind"])
+def test_lead_transfer_blocks_late_lifecycle(client, session_factory, engine, action):
+    """Transfer is uncommitted when the competing request checks project roles."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    csrf, _ = _bootstrap(client)
+    card = _create_colleague(client, csrf, handle="futurelead")
+    project = _create_project(client, csrf, slug="leadguard")
+    pid = uuid.UUID(card["participant_id"])
+    _add_member(client, csrf, project_id=project["id"], participant_id=str(pid))
+    headers = {"X-CSRF-Token": csrf}
+    url = f"/api/v1/colleagues/{card['id']}"
+
+    def change():
+        if action == "kind":
+            return client.patch(url, json={"kind": "internal"}, headers=headers)
+        if action == "participant_archive":
+            return client.post(f"/api/v1/participants/{pid}/archive", headers=headers)
+        return client.post(f"{url}/{action}", headers=headers)
+
+    with ThreadPoolExecutor(max_workers=1) as pool, session_factory() as db:
+        row = project_lead.lock_project(db, uuid.UUID(project["id"]))
+        row.lead_id = project_lead.eligible(db, row.id, pid).id
+        row.lead_version += 1
+        db.flush()
+        blocker = db.scalar(text("SELECT pg_backend_pid()"))
+        future = pool.submit(change)
+        deadline = time.monotonic() + 30
+        while not _exec_query(
+            engine, "SELECT 1 FROM pg_stat_activity WHERE :pid=ANY(pg_blocking_pids(pid))",
+            {"pid": blocker},
+        ):
+            assert not future.done() and time.monotonic() < deadline
+            time.sleep(0.02)
+        db.commit()
+        response = future.result(timeout=60)
+    assert response.status_code == 409, response.text
+    assert response.json()["reason_code"] == "transfer_lead_first"
+    assert _query(client.app, "SELECT status FROM colleague WHERE id=:c", {"c": card["id"]})[0][0] == "active"

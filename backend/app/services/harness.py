@@ -1576,60 +1576,22 @@ def request_review(
             request_id=request_id,
             ip=ip,
         )
-    assignment = db.execute(
-        select(Assignment)
-        .where(
+    # Pin the assignment id, never switch to a replacement while waiting.
+    # Use the same scoped, stop-aware locked read as claim/renew/submit.
+    assignment_id = db.scalar(
+        select(Assignment.id).where(
             Assignment.task_id == task.id,
             Assignment.released_at.is_(None),
         )
-    ).scalars().first()
-    if assignment is None:
+    )
+    if assignment_id is None:
         raise _error(409, "not_assigned", "no active assignment for this task")
-    if token.assignment_id is not None and token.assignment_id != assignment.id:
-        _deny(
-            db,
-            token=token,
-            reason_code="token_scope_mismatch",
-            message="the token is bound to a different assignment",
-            request_id=request_id,
-            ip=ip,
-        )
-    # DOG-01.5 H2: stop rows are locked before the task/assignment rows —
-    # the same canonical order as load_assignment and the archive paths —
-    # then everything is re-read under the fresh locks.
-    check_stop(
-        db,
-        project_id=task.project_id,
-        participant_id=assignment.participant_id,
-        lock=True,
+    assignment, task = load_assignment(
+        db, principal=principal, assignment_id=assignment_id,
+        scope="review:request", lock=True, request_id=request_id, ip=ip,
     )
-    task = db.execute(
-        select(Task)
-        .where(Task.id == task.id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    ).scalar_one()
-    assignment = db.execute(
-        select(Assignment)
-        .where(
-            Assignment.task_id == task.id,
-            Assignment.released_at.is_(None),
-        )
-        .with_for_update()
-    ).scalars().first()
-    if assignment is None:
-        raise _error(409, "not_assigned", "no active assignment for this task")
-    _require_owner_membership(
-        db, assignment=assignment, token=token, request_id=request_id, ip=ip
-    )
-    _require_active_executor(
-        db,
-        token=token,
-        assignment=assignment,
-        task=task,
-        request_id=request_id,
-        ip=ip,
-    )
+    if assignment.released_at is not None or task.id != submission.task_id:
+        raise _error(409, "not_assigned", "the original assignment is no longer active")
     release_if_expired(
         db, assignment, now=now, request_id=request_id, ip=ip
     )

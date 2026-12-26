@@ -80,13 +80,19 @@ def require_assignment(db, project_id, actor_id, version, kind):
     return eligible(db, project_id, actor_id, kind)
 
 
-def protect(db, who, project_id=None):
+def protect(db, who, project_id=None, *, lock=True):
+    """Check again after locking the candidate, without locking Project twice.
+
+    eligible() holds the candidate card/participant FOR SHARE until commit.
+    After waiting for it, a fresh READ COMMITTED query sees a completed
+    transfer. Taking a project lock here would invert the transfer order.
+    """
     if not who:
         return
     query = select(Project.id).where(Project.lead_id == who, Project.status == "active")
     if project_id:
         query = query.where(Project.id == project_id)
-    if db.scalar(query.with_for_update()):
+    if db.scalar(query.with_for_update() if lock else query):
         deny("transfer_lead_first", 409)
 
 

@@ -1335,6 +1335,7 @@ def patch_colleague(
 
     previous_kind = colleague.kind
     if kind_change:
+        lead.protect(db, colleague.participant_id, lock=False)
         if colleague.role == "system_secretary" and body.kind == "external":
             raise _invalid_colleague_config(
                 "the system secretary colleague must be internal"
@@ -1627,6 +1628,7 @@ def disable_colleague(
     # -> Task -> Assignment).
     lead.protect(db, colleague.participant_id)
     db.refresh(colleague, with_for_update=True)
+    lead.protect(db, colleague.participant_id, lock=False)
     if colleague.role == "system_secretary":
         lead.deny("transfer_secretary_first", 409)
     changed = colleague_lifecycle.disable(db, colleague, now=utcnow())
@@ -1691,6 +1693,7 @@ def archive_colleague(
     # same canonical order the archive service uses internally.
     lead.protect(db, colleague.participant_id)
     db.refresh(colleague, with_for_update=True)
+    lead.protect(db, colleague.participant_id, lock=False)
     if colleague.role == "system_secretary":
         lead.deny("transfer_secretary_first", 409)
     changed = colleague_lifecycle.archive(
