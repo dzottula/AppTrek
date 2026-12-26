@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
+import { AuthProvider } from '../auth/AuthProvider';
+import { ProjectMatrix, type MatrixCandidate } from '../components/ProjectMatrix';
 import { App } from '../App';
 import { I18nProvider } from '../i18n';
 import { ThemeProvider } from '../theme/ThemeProvider';
@@ -984,4 +986,25 @@ it('повторная загрузка со изменившимся стату
   expect(submit).toBeDisabled();
   await user.click(submit);
   expect(addProjectMember).toHaveBeenCalledTimes(1);
+});
+
+it.each(['missing', 'disabled'])('матрица отменяет устаревшее добавление (%s)', async (state) => {
+  const user = userEvent.setup();
+  const client = teamClient();
+  const alice = { id: aiCandidate.id, label: 'Alice' };
+  const matrix = (candidates: MatrixCandidate[]) => (
+    <I18nProvider>
+      <AuthProvider client={client}>
+        <ProjectMatrix projectId="p1" members={[ownerMember as ProjectMember]}
+          candidates={candidates} name={(id) => id} editable refresh={vi.fn()} />
+      </AuthProvider>
+    </I18nProvider>
+  );
+  const view = render(matrix([alice]));
+  await user.selectOptions(await screen.findByLabelText('Коллега, строка 1'), alice.id);
+  const confirm = screen.getByRole('button', { name: 'Добавить в проект' });
+  view.rerender(matrix(state === 'missing' ? [] : [{ ...alice, disabled: true }]));
+  await user.click(confirm);
+  expect(client.addProjectMember).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: 'Добавить в проект' })).not.toBeInTheDocument();
 });

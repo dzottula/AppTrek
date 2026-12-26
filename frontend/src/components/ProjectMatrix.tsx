@@ -1,4 +1,4 @@
-import {useState} from 'react';
+import {useEffect, useState} from 'react';
 import {useApiClient} from '../auth/AuthProvider';
 import type {FunctionName, ProjectMember} from '../api/types';
 import {describeApiError} from '../api/errors';
@@ -31,6 +31,11 @@ export function ProjectMatrix({members, projectId, name, editable, refresh, cand
   const [error,setError] = useState('');
   const [addition,setAddition] = useState<{id:string; role:Row['role']; access:string}>();
   const [pending,setPending] = useState<{member: ProjectMember; role:string}>();
+  const canAdd = !!addition && candidates.some(p => p.id === addition.id && !p.disabled);
+  useEffect(() => {
+    if (addition && !canAdd) setAddition(undefined);
+  }, [addition, canAdd]);
+
   const rows = draft ?? initial(members);
   // Adding a new member is a separate transaction. Keep unsaved role changes intact.
   const unchanged = members.every(m => roles.every(role =>
@@ -42,6 +47,7 @@ export function ProjectMatrix({members, projectId, name, editable, refresh, cand
     setDraft(rows.map((r,j) => i === j ? {...r,...value} : r));
   }
   async function save() {
+    if (!editable || (addition && !canAdd)) return;
     setBusy(true);
     setError('');
     try {
@@ -93,8 +99,9 @@ export function ProjectMatrix({members, projectId, name, editable, refresh, cand
           <td><select disabled={!editable || busy || !!pending || !!addition} value={row.person} aria-label={t('staff.person') + ', ' + t('staff.row') + ' '+(i+1)}
             onChange={e => {
               const person = e.target.value;
-              if (candidates.some(p => p.id === person)) {
-                setAddition({id:person,role:row.role,access:'member'});
+              const candidate = candidates.find(p => p.id === person);
+              if (candidate) {
+                if (!candidate.disabled) setAddition({id:person,role:row.role,access:'member'});
               } else update(i,{person});
             }}>
             <option value="">—</option>
@@ -130,7 +137,7 @@ export function ProjectMatrix({members, projectId, name, editable, refresh, cand
     <div className="row wrap">
       {editable && !pending && !addition && <button className="button" disabled={busy} onClick={() => setDraft([...rows,{role:'',person:''}])}>{t('staff.addRow')}</button>}
       {editable && (draft || pending || addition) && <>
-        <button className="button primary" disabled={busy} onClick={() => void save()}>{addition ? t('staff.addMember') : pending ? t('staff.confirm') : t('staff.save')}</button>
+        <button className="button primary" disabled={busy || (!!addition && !canAdd)} onClick={() => void save()}>{addition ? t('staff.addMember') : pending ? t('staff.confirm') : t('staff.save')}</button>
         <button className="button" disabled={busy} onClick={() => {setPending(undefined);setAddition(undefined);setDraft(undefined);setError('');}}>{t('common.cancel')}</button>
       </>}
       <small>{t('staff.count')} · {members.length}</small>
