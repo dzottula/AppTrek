@@ -151,7 +151,11 @@ def build_context(
         model = db.get(ModelConfig, revision.model_config_id)
         from app.services.gateway import context_limit
         token_limit = context_limit(model)
-    reserve = max(settings.colleague_context_reserve_tokens, answer_reserve or 0)
+    reserve = (
+        answer_reserve
+        if answer_reserve is not None
+        else settings.colleague_context_reserve_tokens
+    )
     schemas = _estimate_tokens(json.dumps(tools, ensure_ascii=False), divisor) if tools else 0
     budget_chars = max(0, (token_limit - reserve - schemas) * divisor - len(POLICY_TEXT) - 500)
 
@@ -391,7 +395,11 @@ def build_step_manifest(
         "schemas": (schema_chars + divisor - 1) // divisor,
         "history": (history_chars + divisor - 1) // divisor,
         "tool_outputs": (tool_chars + divisor - 1) // divisor,
-        "reserve": max(settings.colleague_context_reserve_tokens, answer_reserve or 0),
+        "reserve": (
+            answer_reserve
+            if answer_reserve is not None
+            else settings.colleague_context_reserve_tokens
+        ),
     }
     total = sum(breakdown.values())
     config = db.get(ModelConfig, revision.model_config_id)

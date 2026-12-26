@@ -1052,8 +1052,10 @@ def test_context_limit_follows_the_chosen_window_for_each_model(
     assert (limits["chosen"], limits["effective_context"], limits["limited_by"]) == (
         context_window, token_limit, limited_by,
     )
-    assert (limits["system_limit"], limits["reserve"]) == (None, 512)
-    assert limits["effective_prompt"] == token_limit - 512
+    # LLM-01 §3.2: the assembly keeps the minimal working reserve bounded by the
+    # model ceiling (the colleague's own 128 here), not the whole passport max.
+    assert (limits["system_limit"], limits["reserve"]) == (None, 128)
+    assert limits["effective_prompt"] == token_limit - 128
 
     project = _create_project(client, csrf)
     discussion = _create_discussion(client, csrf, project["id"])
@@ -1065,7 +1067,7 @@ def test_context_limit_follows_the_chosen_window_for_each_model(
     run = _only_run(client, discussion["id"])
     assert run["status"] == "completed"
     manifest = client.get(f"/api/v1/runs/{run['id']}").json()["manifest"]
-    assert (manifest["token_limit"], manifest["breakdown"]["reserve"]) == (token_limit, 512)
+    assert (manifest["token_limit"], manifest["breakdown"]["reserve"]) == (token_limit, 128)
     assert manifest["token_estimate"] == (
         sum(manifest["breakdown"].values())
     )
@@ -1084,12 +1086,13 @@ def test_window_at_or_below_the_reserve_leaves_no_prompt_budget(
     _, config, _ = _agent(client, csrf)
     patched = client.patch(
         f"/api/v1/model-configs/{config['id']}",
-        json={"context_window": 512},
+        json={"context_window": 128},
         headers={"X-CSRF-Token": csrf},
     )
     assert patched.status_code == 200, patched.text
     limits = patched.json()["config"]["limits"]
-    assert (limits["effective_context"], limits["effective_prompt"]) == (512, 0)
+    # The window equals the reserve: nothing is left for the prompt.
+    assert (limits["effective_context"], limits["effective_prompt"]) == (128, 0)
 
     project = _create_project(client, csrf)
     discussion = _create_discussion(client, csrf, project["id"])
@@ -1106,7 +1109,7 @@ def test_window_at_or_below_the_reserve_leaves_no_prompt_budget(
     assert run["error_code"] == "context_overflow"
     assert not gateway.calls
     manifest = client.get(f"/api/v1/runs/{run['id']}").json()["manifest"]
-    assert (manifest["token_limit"], manifest["breakdown"]["reserve"]) == (512, 512)
+    assert (manifest["token_limit"], manifest["breakdown"]["reserve"]) == (128, 128)
     assert manifest["token_estimate"] > manifest["token_limit"]
 
 
@@ -1809,7 +1812,7 @@ def test_large_document_at_transport(client, csrf_and_owner, session_factory, se
     run = _only_run(client, thread["id"])
     assert run["status"] == "completed", run
     manifest = client.get(f"/api/v1/runs/{run['id']}").json()["manifest"]
-    assert manifest["breakdown"]["schemas"] > 0 and manifest["breakdown"]["reserve"] == 512
+    assert manifest["breakdown"]["schemas"] > 0 and manifest["breakdown"]["reserve"] == 128
     assert manifest["truncated"] == (window == 24000)
     assert (content in json.dumps(gateway.calls[0]["messages"])) == (window > 24000)
 

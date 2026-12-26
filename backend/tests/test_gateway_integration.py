@@ -1441,15 +1441,16 @@ def test_model_limits_are_returned_with_their_sources(client: TestClient):
     config = response.json()["config"]
     assert (config["context_window"], config["context_window_declared"]) == (131072, 200000)
     assert config["max_output_tokens"] == 4096
-    # The model sets the window and the full answer ceiling is reserved.
+    # LLM-01 §3.2: only the minimal working reserve is kept, capped by the
+    # model ceiling; the passport maximum is not reserved from the prompt.
     assert config["limits"] == {
         "declared": 200000,
         "chosen": 131072,
         "system_limit": None,
         "reserve_floor": 512,
-        "reserve": 1024,
+        "reserve": 512,
         "effective_context": 131072,
-        "effective_prompt": 131072 - 1024,
+        "effective_prompt": 131072 - 512,
         "limited_by": "model",
         "max_output": {"model": 4096, "provider": 1024, "colleague": None, "effective": 1024},
     }
@@ -1465,7 +1466,7 @@ def test_model_limits_are_returned_with_their_sources(client: TestClient):
     narrow = _patch_config(client, csrf, config["id"], context_window=4096)
     assert narrow["context_window_declared"] == 200000
     assert (narrow["limits"]["effective_context"], narrow["limits"]["effective_prompt"]) == (
-        4096, 4096 - 1024,
+        4096, 4096 - 512,
     )
     assert narrow["limits"]["limited_by"] == "model"
 

@@ -1457,7 +1457,10 @@ def execute_run(
     params = snapshot.get("params", {})
     token_limit = min(int(params.get("context_window") or config.context_window),
                       gateway.context_limit(config))
-    answer_reserve = gateway.effective_max_output(config, provider, settings, params.get("max_tokens"))
+    # LLM-01 §3.2: minimal working reserve bounded by the model ceiling.
+    answer_reserve = gateway.assembly_reserve(
+        config, provider, settings, params.get("max_tokens")
+    )
     manifest, messages = context_service.build_context(
         db,
         run=run,

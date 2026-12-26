@@ -1182,6 +1182,33 @@ _LIMIT_ERROR_MESSAGES = {
 }
 
 
+def assembly_reserve(
+    config: ModelConfig,
+    provider: ModelProvider,
+    settings: Settings,
+    revision_limit: int | None = None,
+) -> int:
+    """Minimal working answer reserve of the input assembly (LLM-01 §3.2).
+
+    The context builder keeps only the configured floor, capped by the model's
+    available output ceiling when one is confirmed — the passport maximum is
+    never reserved just in case. The real allowance of every step is computed
+    later from that step's own input.
+    """
+
+    floor = max(0, int(settings.colleague_context_reserve_tokens))
+    caps = output_limits.caps_from(
+        provider_limit=provider.max_output_tokens,
+        model_reported=getattr(config, "reported_output", None),
+        model_manual=config.max_output_tokens,
+        revision_limit=revision_limit,
+    )
+    ceiling = min((cap.value for cap in caps), default=None)
+    window = context_limit(config)
+    bound = window if ceiling is None else min(ceiling, window)
+    return max(0, min(floor, bound))
+
+
 def limits_dict(
     config: ModelConfig,
     provider: ModelProvider,
@@ -1201,7 +1228,7 @@ def limits_dict(
     context = context_limit(config)
     colleague = revision.max_tokens if revision is not None else None
     output = effective_max_output(config, provider, settings, colleague)
-    reserve = max(settings.colleague_context_reserve_tokens, output)
+    reserve = assembly_reserve(config, provider, settings, colleague)
     return {
         "declared": config.context_window_declared,
         "chosen": chosen,
