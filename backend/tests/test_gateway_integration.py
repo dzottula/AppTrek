@@ -1376,8 +1376,12 @@ def _colleague_with_limit(
     return response.json()["colleague"]
 
 
-def _wire_limit(client: TestClient, config: dict, colleague: dict | None = None) -> int:
-    """The ``max_tokens`` of the request formed for this saved configuration."""
+def _wire_limit(client: TestClient, config: dict, colleague: dict | None = None) -> int | None:
+    """The ``max_tokens`` of the request formed for this saved configuration.
+
+    ``None`` means the parameter was omitted and the route chooses its own
+    valid volume (LLM-01 §3.6).
+    """
     sent: list[dict] = []
 
     def serve(request: httpx.Request) -> httpx.Response:
@@ -1406,7 +1410,7 @@ def _wire_limit(client: TestClient, config: dict, colleague: dict | None = None)
             transport=httpx.MockTransport(serve),
         )
     assert len(sent) == 1
-    return sent[0]["max_tokens"]
+    return sent[0].get("max_tokens")
 
 
 def _listed_limits(client: TestClient, config_id: str) -> dict:
@@ -1657,10 +1661,22 @@ def test_request_carries_the_effective_answer_limit(client: TestClient):
     def chosen(value: int) -> None:
         assert client.patch(config_url, json={"context_window": value}, headers=headers).status_code == 200
 
+    # LLM-01 §3: with no known ceilings the route picks its own valid volume and
+    # the parameter is omitted; there is no 8192/1024 or window-fraction default.
+    from app.services import output_limits
+
+    probe = [{"role": "user", "content": "hi"}]
+    input_tokens = output_limits.estimate_input_tokens(
+        "openai_compatible", probe, None, chars_per_token=4
+    )
+    safety = output_limits.safety_tokens(input_tokens, ratio=0.05, extra=16)
+    taken = input_tokens + safety
+
     assert provider["max_output_tokens"] is None
-    assert _wire_limit(client, config) == 2048
+    assert _wire_limit(client, config) is None
     model_cap(8192)
-    assert _wire_limit(client, config) == 8192
+    # The shared window keeps room for the input and the safety reserve.
+    assert _wire_limit(client, config) == 8192 - taken
     model_cap(None)
     provider_cap(1024)
     # provider 1024, model none, colleague none -> 1024
@@ -1673,10 +1689,10 @@ def test_request_carries_the_effective_answer_limit(client: TestClient):
     assert _wire_limit(client, config) == 4096
     # the colleague's own limit: 512
     assert _wire_limit(client, config, colleague) == 512
-    # the chosen window caps the answer as well: 4096 < 8192
+    # the chosen window caps the answer as well: 4096 - input < 8192
     model_cap(None)
     chosen(4096)
-    assert _wire_limit(client, config) == 4096
+    assert _wire_limit(client, config) == 4096 - taken
     assert _wire_limit(client, config, colleague) == 512
     # a bigger chosen window is bound by the system policy, not by the number entered
     chosen(272000)

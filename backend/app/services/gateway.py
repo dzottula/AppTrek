@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.core.errors import DomainError
-from app.services import chat_oauth, plan_chat
+from app.services import chat_oauth, plan_chat, output_limits
 from app.services.auth import utcnow
 from app.services.diagnostics import observe
 from app.models.gateway import (
@@ -1141,6 +1141,47 @@ def effective_max_output(
     return max(1, min(context, min(caps) if caps else min(8192, context // 4)))
 
 
+def request_output_limit(
+    config: ModelConfig,
+    provider: ModelProvider,
+    settings: Settings,
+    messages: list[dict],
+    tools: list[dict] | None = None,
+    revision_limit: int | None = None,
+) -> output_limits.OutputLimit:
+    """The answer allowance of one request from its own input (LLM-01 §3).
+
+    Single source for execution and diagnostics: the estimate of the assembled
+    input, the window remainder and every known technical ceiling of this
+    connection/model pair. ``allowed_output is None`` means the route chooses
+    its own valid volume and the parameter must be omitted.
+    """
+
+    caps = output_limits.caps_from(
+        provider_limit=provider.max_output_tokens,
+        model_reported=getattr(config, "reported_output", None),
+        model_manual=config.max_output_tokens,
+        revision_limit=revision_limit,
+    )
+    return output_limits.compute_output_limit(
+        kind=provider.kind,
+        messages=messages,
+        tools=tools,
+        context_window=context_limit(config),
+        caps=caps,
+        chars_per_token=settings.gateway_prompt_chars_per_token,
+        safety_ratio=settings.gateway_token_safety_ratio,
+        safety_extra=settings.gateway_token_safety_tokens,
+    )
+
+
+_LIMIT_ERROR_MESSAGES = {
+    "input_does_not_fit": "the mandatory input does not fit the model context window",
+    "output_below_protocol_minimum": "the remaining room is narrower than the protocol allows for an answer",
+    "limit_data_unavailable": "the answer ceiling is unknown and this protocol requires an explicit limit",
+}
+
+
 def limits_dict(
     config: ModelConfig,
     provider: ModelProvider,
@@ -1535,7 +1576,55 @@ def complete(
     proxy_url = plan_chat.proxy(settings) if plan else parse_egress_proxy(settings.gateway_egress_proxy)
     if temperature is None:
         temperature = 0.7
-    max_tokens = effective_max_output(config, provider, settings, max_tokens)
+    limit = request_output_limit(
+        config, provider, settings, messages, tools, revision_limit=max_tokens
+    )
+    if limit.error is not None:
+        failed_run = _new_run(
+            colleague_id=colleague_id,
+            project_id=project_id,
+            purpose=purpose,
+            provider_id=provider.id,
+            requested_model_id=config.model_id,
+            actual_model_id="unknown",
+            config_revision_id=revision.id if revision is not None else None,
+            prompt_tokens=None,
+            completion_tokens=None,
+            cost_amount=None,
+            currency=config.currency,
+            latency_ms=None,
+            status="blocked",
+            error_code=limit.error,
+            request_fingerprint=prompt_fingerprint(messages),
+            budget_period="monthly",
+        )
+        _record_run(db, failed_run)
+        if chat_run:
+            observe(db, chat_run.id, "models", "limits", "blocked", project=project_id,
+                    provider=provider.id, run=failed_run.id, code=limit.error)
+        message = _LIMIT_ERROR_MESSAGES[limit.error]
+        raise DomainError(
+            status_code=422,
+            reason_code=limit.error,
+            message=message,
+            reasons=[
+                {
+                    "check": "limits",
+                    "decision": "deny",
+                    "reason_code": limit.error,
+                    "message": message,
+                    "diagnostics": limit.diagnostics(),
+                }
+            ],
+        )
+    # None means the route picks its own valid volume; the wire parameter is
+    # then omitted and the bill is reserved against the upper bound.
+    max_tokens = limit.allowed_output
+    billing_max_tokens = limit.billed_upper_bound
+    assert billing_max_tokens is not None
+    if chat_run:
+        observe(db, chat_run.id, "models", "limits", "resolved", project=project_id,
+                provider=provider.id, code=limit.source)
 
     prompt_text = json.dumps(messages, ensure_ascii=False, sort_keys=True)
     if tools:
@@ -1546,7 +1635,7 @@ def complete(
         reserve = _reserve_amount(
             prompt_text=prompt_text,
             config=config,
-            max_tokens=max_tokens,
+            max_tokens=billing_max_tokens,
             settings=settings,
         )
         assert reserve is not None
@@ -1644,8 +1733,9 @@ def complete(
         "model": config.model_id,
         "messages": messages,
         "temperature": float(temperature),
-        "max_tokens": max_tokens,
     }
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
@@ -1679,7 +1769,7 @@ def complete(
             actual_model_id = metrics.get("model", "unknown")
             prompt_tokens = metrics.get("input_tokens")
             completion_tokens = metrics.get("output_tokens")
-            if completion_tokens is not None and completion_tokens > max_tokens:
+            if completion_tokens is not None and completion_tokens > billing_max_tokens:
                 plan_chat.deny("chatgpt_limit")
             latency_ms = int(round((time.perf_counter() - started) * 1000))
         else:

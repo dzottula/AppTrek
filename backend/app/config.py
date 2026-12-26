@@ -103,6 +103,11 @@ class Settings(BaseSettings):
     chatgpt_server_origin: str = ""
     gateway_default_timeout_seconds: int = 30
     gateway_prompt_chars_per_token: int = 4
+    # LLM-01 §3.3: reserve S above the input estimate. The estimate is a
+    # character count divided by chars_per_token, so a small relative plus a
+    # fixed margin keeps the answer from being shortened by estimation error.
+    gateway_token_safety_ratio: float = Field(default=0.05, ge=0, le=0.5)
+    gateway_token_safety_tokens: int = Field(default=16, ge=0, le=4096)
     gateway_test_rate_limit_max: int = 5
     gateway_test_rate_limit_window_seconds: int = 60
 

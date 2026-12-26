@@ -35,3 +35,20 @@ def test_wire_formats(kind, path):
     else:
         assert wire["messages"][-1]["content"][0]["tool_use_id"] == "abc"
     assert decode(kind, httpx.Response(200, json={})) is None
+
+
+@pytest.mark.parametrize("kind,field", [("openai_compatible", "max_tokens"), ("openai_responses", "max_output_tokens")])
+def test_omitted_limit_is_not_sent(kind, field):
+    """LLM-01 §3.6: an unknown maximum may be left to the route's own choice."""
+    payload = dict(model="example", messages=[dict(role="user", content="ping")])
+    _, wire = encode(kind, payload)
+    assert field not in wire
+
+
+def test_anthropic_requires_an_explicit_limit():
+    """LLM-01 §3.5: the mandatory field is never filled with a fabricated value."""
+    payload = dict(model="example", messages=[dict(role="user", content="ping")])
+    with pytest.raises(ValueError):
+        encode("anthropic_messages", payload)
+    _, wire = encode("anthropic_messages", dict(payload, max_tokens=7))
+    assert wire["max_tokens"] == 7

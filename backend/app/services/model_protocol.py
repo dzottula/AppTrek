@@ -41,10 +41,19 @@ def encode(kind, payload):
             messages.append(dict(role=role, content=content))
     if system:
         body["instructions" if responses else "system"] = "\n".join(system)
+    limit = payload.get("max_tokens")
     if responses:
-        body.update(store=False, input=messages, max_output_tokens=payload["max_tokens"])
+        body.update(store=False, input=messages)
+        if limit is not None:
+            body["max_output_tokens"] = limit
     else:
-        body.update(messages=messages, max_tokens=payload["max_tokens"])
+        body["messages"] = messages
+        if limit is not None:
+            body["max_tokens"] = limit
+        elif kind == "anthropic_messages":
+            # Messages API requires the field (LLM-01 §3.5); never send a
+            # fabricated value here.
+            raise ValueError("max_tokens is required for anthropic_messages")
     for tool in payload.get("tools", []):
         fn = tool["function"]
         wire = dict(type="function", **fn) if responses else dict(
