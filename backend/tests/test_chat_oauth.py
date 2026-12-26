@@ -359,7 +359,7 @@ def test_plan_catalog_filters_by_visibility_and_preserves_order(monkeypatch):
     settings = Settings(database_url="postgresql://localhost/test",
                         gateway_egress_proxy="http://proxy.test:8080")
     def serve(request):
-        assert str(request.url) == "https://chatgpt.com/backend-api/codex/models?client_version=0.155.0"
+        assert str(request.url) == "https://chatgpt.com/backend-api/codex/models?client_version=0.180.0"
         assert request.headers["authorization"] == "Bearer " + token
         assert request.headers["chatgpt-account-id"] == "acct"
         assert request.headers["x-openai-internal-codex-residency"] == "eu"
