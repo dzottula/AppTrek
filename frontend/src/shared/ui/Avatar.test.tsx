@@ -2,8 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { Avatar } from './Avatar';
 
-const PORTRAIT_A = '/assets/portraits/p01.webp';
-const PORTRAIT_B = '/assets/portraits/p02.webp';
+const PORTRAIT_A = '/portraits/p01.webp';
+const PORTRAIT_B = '/portraits/p02.webp';
 
 describe('Avatar', () => {
   it('renders a monogram with role and accessible name when no portrait is given', () => {

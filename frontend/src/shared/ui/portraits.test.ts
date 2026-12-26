@@ -5,6 +5,7 @@ import {
   buildColleagueIndex,
   colleagueByParticipantId,
   portraitForColleague,
+  portraitForNewColleague,
   portraitForParticipant,
   portraitIndexForKey,
 } from './portraits';
@@ -176,9 +177,29 @@ describe('portraits', () => {
   });
 
   it('ships 19 unique library portraits plus the Dasha portrait', () => {
+    // Стабильные URL из public/: сохранённый в БД portrait_path не зависит
+    // от Vite-хэшей и переживает пересборку.
+    expect(DASHA_PORTRAIT).toBe('/portraits/dasha.webp');
     expect(COLLEAGUE_PORTRAITS).toHaveLength(19);
+    expect(COLLEAGUE_PORTRAITS[0]).toBe('/portraits/p01.webp');
+    expect(COLLEAGUE_PORTRAITS[18]).toBe('/portraits/p19.webp');
+    for (let i = 0; i < COLLEAGUE_PORTRAITS.length; i += 1) {
+      expect(COLLEAGUE_PORTRAITS[i]).toBe(`/portraits/p${String(i + 1).padStart(2, '0')}.webp`);
+    }
     expect(new Set(COLLEAGUE_PORTRAITS).size).toBe(19);
     expect(COLLEAGUE_PORTRAITS).not.toContain(DASHA_PORTRAIT);
+  });
+
+  it('picks a deterministic library portrait for a new colleague', () => {
+    const first = portraitForNewColleague('@nova');
+    const second = portraitForNewColleague('@nova');
+    expect(second).toBe(first);
+    expect(COLLEAGUE_PORTRAITS).toContain(first);
+    expect(first).not.toBe(DASHA_PORTRAIT);
+    // Ключ совпадает с формулой библиотеки: предпросмотр и сохранение согласованы.
+    expect(portraitForNewColleague('k')).toBe(
+      COLLEAGUE_PORTRAITS[portraitIndexForKey('k')],
+    );
   });
 
   it('maps any key into the library bounds', () => {

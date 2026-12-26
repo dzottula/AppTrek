@@ -1,49 +1,34 @@
 import type { ColleagueRole } from '../../api/types';
-import p01 from '../../assets/portraits/p01.webp';
-import p02 from '../../assets/portraits/p02.webp';
-import p03 from '../../assets/portraits/p03.webp';
-import p04 from '../../assets/portraits/p04.webp';
-import p05 from '../../assets/portraits/p05.webp';
-import p06 from '../../assets/portraits/p06.webp';
-import p07 from '../../assets/portraits/p07.webp';
-import p08 from '../../assets/portraits/p08.webp';
-import p09 from '../../assets/portraits/p09.webp';
-import p10 from '../../assets/portraits/p10.webp';
-import p11 from '../../assets/portraits/p11.webp';
-import p12 from '../../assets/portraits/p12.webp';
-import p13 from '../../assets/portraits/p13.webp';
-import p14 from '../../assets/portraits/p14.webp';
-import p15 from '../../assets/portraits/p15.webp';
-import p16 from '../../assets/portraits/p16.webp';
-import p17 from '../../assets/portraits/p17.webp';
-import p18 from '../../assets/portraits/p18.webp';
-import p19 from '../../assets/portraits/p19.webp';
-import dasha from '../../assets/portraits/dasha.webp';
+
+/**
+ * Стабильные URL из `frontend/public/portraits/`: без Vite-хэшей, чтобы
+ * сохранённый в БД `portrait_path` не ломался при пересборке фронтенда.
+ */
 
 /** Постоянный портрет Даши (системного секретаря), UX-01 §4.1. */
-export const DASHA_PORTRAIT: string = dasha;
+export const DASHA_PORTRAIT: string = '/portraits/dasha.webp';
 
 /** Локальная библиотека портретов ИИ-коллег; порядок зафиксирован p01…p19. */
 export const COLLEAGUE_PORTRAITS: readonly string[] = [
-  p01,
-  p02,
-  p03,
-  p04,
-  p05,
-  p06,
-  p07,
-  p08,
-  p09,
-  p10,
-  p11,
-  p12,
-  p13,
-  p14,
-  p15,
-  p16,
-  p17,
-  p18,
-  p19,
+  '/portraits/p01.webp',
+  '/portraits/p02.webp',
+  '/portraits/p03.webp',
+  '/portraits/p04.webp',
+  '/portraits/p05.webp',
+  '/portraits/p06.webp',
+  '/portraits/p07.webp',
+  '/portraits/p08.webp',
+  '/portraits/p09.webp',
+  '/portraits/p10.webp',
+  '/portraits/p11.webp',
+  '/portraits/p12.webp',
+  '/portraits/p13.webp',
+  '/portraits/p14.webp',
+  '/portraits/p15.webp',
+  '/portraits/p16.webp',
+  '/portraits/p17.webp',
+  '/portraits/p18.webp',
+  '/portraits/p19.webp',
 ];
 
 /**
@@ -58,6 +43,15 @@ export function portraitIndexForKey(key: string): number {
     hash = Math.imul(hash, 16777619) >>> 0;
   }
   return hash % COLLEAGUE_PORTRAITS.length;
+}
+
+/**
+ * Портрет для нового коллеги в форме создания: детерминированно по ключу
+ * (handle, иначе имя). Одна функция и для предпросмотра, и для сохранения,
+ * чтобы показанный и отправленный `portrait_path` не разъехались.
+ */
+export function portraitForNewColleague(key: string): string {
+  return COLLEAGUE_PORTRAITS[portraitIndexForKey(key)];
 }
 
 /**
