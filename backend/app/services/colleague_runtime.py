@@ -330,16 +330,16 @@ def schedule_mentions(
         # mention in a discussion must not start an AppTrek LLM turn for them.
         if colleague is None or colleague.kind != "internal":
             continue
-        if not interactive:
-            revision = gateway.active_revision(db, colleague.id)
-            config = db.get(ModelConfig, revision.model_config_id) if revision and revision.model_config_id else None
-            if config and db.get(plan_chat.ChatPlan, config.provider_id):
+        revision = gateway.active_revision(db, colleague.id)
+        config = db.get(ModelConfig, revision.model_config_id) if revision and revision.model_config_id else None
+        if config and db.get(plan_chat.ChatPlan, config.provider_id):
+            if not interactive:
                 continue
-        binding = db.scalar(select(plan_chat.ChatPlan).where(
-            plan_chat.ChatPlan.colleague_id == colleague.id))
-        if binding and not binding.shared_consent and (not interactive or binding.project_id != discussion.project_id
-                        or binding.owner_id != message.author_participant_id):
-            continue
+            try:
+                plan_chat.check_member(db, discussion.project_id, message.author_participant_id, human=True)
+                plan_chat.check_member(db, discussion.project_id, colleague.participant_id)
+            except DomainError:
+                continue
         existing = db.execute(
             select(ColleagueRun).where(
                 ColleagueRun.colleague_id == colleague.id,

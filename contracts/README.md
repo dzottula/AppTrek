@@ -47,14 +47,10 @@ answer allowance and is at least `reserve_floor`. Prompt sizes are estimates.
 
 ## Provider and repository changes
 
-- On the account route, start with explicit consent and optional shared=true.
-  The server binds that choice to the pending operation. An existing Responses
-  connection changes method only after the owner completes finish. The provider
-  UUID and model references remain stable. Status reports shared_consent.
-  Older restricted logins remain restricted by default. To extend consent for
-  an existing session without another login, POST confirm-scope with consent
-  and shared set to true and the consent_version returned by status. A provider list entry
-  can expose account_connected separately from a model test result.
+- The account owner authorizes login through the device flow. The provider
+  UUID and model references remain stable. Enabled models of a connected
+  account are available to internal colleagues. Each interactive request
+  checks project membership, policy, budget and session validity.
 - To switch back, the signed-in owner sends a provider PATCH with switch_to_key,
   kind openai_responses, base_url and a fresh api_key. Omitting api_key on an
   ordinary PATCH retains the key only for the same recipient and protocol.

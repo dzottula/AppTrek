@@ -153,13 +153,13 @@ def _colleague_or_404(db: Session, colleague_id: uuid.UUID) -> Colleague:
 
 
 def _require_enabled_config(
-    db: Session, config_id: uuid.UUID
+    db: Session, principal: Principal, config_id: uuid.UUID
 ) -> ModelConfig:
     config = _config_or_404(db, config_id)
     provider = _provider_or_404(db, config.provider_id)
     if provider.kind == plan_chat.KIND:
-        plan = db.get(ChatPlan, provider.id)
-        if not plan or not plan.shared_consent or not plan.credentials or not plan.consent_at:
+        plan = _plan_owner(db, principal, provider)
+        if not plan.credentials or not plan.consent_at:
             chat_oauth.deny("chatgpt_access", 403)
     if not config.is_enabled:
         raise DomainError(
@@ -335,7 +335,6 @@ def list_model_providers(
             if not plan or plan.owner_id != principal.participant_id:
                 continue
             item["account_connected"] = bool(plan.credentials and plan.consent_at)
-            item["shared_consent"] = plan.shared_consent
             item["project_id"] = str(plan.project_id) if plan.project_id else None
         providers.append(item)
     return {"providers": providers}
@@ -456,7 +455,6 @@ def patch_model_provider(
         counts = _model_counts(db, [provider.id]).get(provider.id, (0, 0))
         item = model_provider_dict(provider, settings, counts)
         item["account_connected"] = bool(plan.credentials and plan.consent_at)
-        item["shared_consent"] = plan.shared_consent
         item["project_id"] = str(plan.project_id) if plan.project_id else None
         return {"provider": item}
     _ordinary(provider)
@@ -1166,7 +1164,7 @@ def create_colleague(
             raise _invalid_colleague_config(
                 "an internal colleague requires a model config"
             )
-        _require_enabled_config(db, body.model_config_id)
+        _require_enabled_config(db, principal, body.model_config_id)
     else:
         # An external colleague works through its own harness; connecting an
         # AppTrek model provider is not allowed (ADR-057).
@@ -1346,9 +1344,11 @@ def patch_colleague(
             raise _invalid_colleague_config(
                 "the system secretary colleague must be internal"
             )
-        if db.scalar(select(ChatPlan.provider_id).where(ChatPlan.colleague_id == colleague_id, ChatPlan.shared_consent.is_(False))):
-            chat_oauth.deny("chatgpt_access", 403)
         if body.kind == "external":
+            # A project login pins its internal identity, not the set of
+            # colleagues that may use models from the connected provider.
+            if db.scalar(select(ChatPlan.provider_id).where(ChatPlan.colleague_id == colleague_id)):
+                chat_oauth.deny("chatgpt_access", 403)
             # Only the kind changes; the model binding and persona stay in the
             # revision history but are not required for an external colleague.
             if body.model_config_id is not None or body.persona_text is not None:
@@ -1361,7 +1361,7 @@ def patch_colleague(
             config_id = body.model_config_id
             active = gateway.active_revision(db, colleague.id)
             if config_id is not None:
-                config = _require_enabled_config(db, config_id)
+                config = _require_enabled_config(db, principal, config_id)
                 persona = (
                     body.persona_text
                     or (active.persona_text if active is not None else None)
@@ -1383,7 +1383,7 @@ def patch_colleague(
                     raise _invalid_colleague_config(
                         "internal colleague requires a model config"
                     )
-                _require_enabled_config(db, active.model_config_id)
+                _require_enabled_config(db, principal, active.model_config_id)
             colleague.kind = "internal"
 
     actor = (
@@ -1569,8 +1569,6 @@ def append_colleague_revision(
 ) -> dict:
     enforce_scope(principal, "colleagues:write")
     _require_admin(db, principal)
-    if db.scalar(select(ChatPlan.provider_id).where(ChatPlan.colleague_id == colleague_id, ChatPlan.shared_consent.is_(False))):
-        chat_oauth.deny("chatgpt_access", 403)
     colleague = _colleague_or_404(db, colleague_id)
     if colleague.status != "active":
         raise DomainError(
@@ -1590,7 +1588,7 @@ def append_colleague_revision(
             "an internal colleague revision requires a model config"
         )
     else:
-        _require_enabled_config(db, body.model_config_id)
+        _require_enabled_config(db, principal, body.model_config_id)
 
     revision = ColleagueRevision(
         id=uuid.uuid4(),
@@ -2137,7 +2135,7 @@ def _binding(db, request, project_id, principal, *, disconnect=False):
         _require_admin(db, principal)
         plan_chat.check_member(db, project_id, principal.participant_id, owner=True)
     plan = db.scalar(select(ChatPlan).where(ChatPlan.project_id == project_id).with_for_update())
-    if plan and (plan.owner_id != principal.participant_id or (plan.shared_consent and not disconnect)):
+    if plan and plan.owner_id != principal.participant_id:
         chat_oauth.deny("chatgpt_access", 403)
     return settings, plan
 
@@ -2257,7 +2255,6 @@ MAX_INTERVAL = 60
 
 class PlanConsent(BaseModel):
     consent: Literal[True]
-    shared: bool = False
 
 
 class PlanSelection(PlanSetup):
@@ -2277,7 +2274,7 @@ def _login(db, project_id, principal):
 
 def _closed(attempt, state, error):
     """Forget the device code; only the outcome stays for later polls."""
-    return {"state": state, "shared": attempt.get("shared", False), "operation_id": attempt["operation_id"],
+    return {"state": state, "operation_id": attempt["operation_id"],
             "consent_at": attempt.get("consent_at"), "error": error}
 
 
@@ -2396,8 +2393,7 @@ def start_login(project_id: uuid.UUID, body: PlanConsent, request: Request,
     if login and login.owner_id != principal.participant_id:
         chat_oauth.deny("chatgpt_access", 403)
     attempt = _waiting(settings, login, principal.session.id)
-    shared = body.shared and getattr(request.state, "account_scope", False)
-    if attempt is None or attempt.get("shared", False) != shared:
+    if attempt is None:
         if not login:
             login = PlanLogin(project_id=project_id, owner_id=principal.participant_id)
             db.add(login)
@@ -2415,7 +2411,7 @@ def start_login(project_id: uuid.UUID, body: PlanConsent, request: Request,
             _save_plan(db, request, login, "start", "deny", reason)
             chat_oauth.deny(reason)
         login.expires = utcnow() + timedelta(minutes=15)
-        attempt = dict(code, shared=shared, state="pending", verification_url=chat_oauth.DEVICE_PAGE,
+        attempt = dict(code, state="pending", verification_url=chat_oauth.DEVICE_PAGE,
                        polls=0, last_poll_at=0, consecutive_errors=0,
                        consent_at=utcnow().isoformat(), operation_id=str(login.operation_id))
         login.pending = chat_oauth.seal(settings, attempt)
@@ -2513,7 +2509,6 @@ def select_plan(project_id: uuid.UUID, body: PlanSelection, request: Request,
             db.get(ModelProvider, plan.provider_id).name = body.name.strip()[:200]
     else:
         plan_chat.select_model(db, plan, body)
-    plan.shared_consent = False
     plan.credentials = login.credentials
     login.credentials = None
     plan.host_id = login.host_id
@@ -2541,8 +2536,6 @@ def _account_scope(db, request, principal, account_id, *, outbound=False):
             chat_oauth.deny("chatgpt_access", 403)
         if outbound:
             _require_enabled_provider(provider)
-        if plan and plan.project_id and outbound and not plan.shared_consent:
-            plan_chat.check_member(db, plan.project_id, owner, owner=True)
     if outbound:
         plan_chat.proxy(settings)
     stage = request.url.path.rsplit("/", 1)[-1]
@@ -2573,36 +2566,9 @@ def account_status(account_id: uuid.UUID, request: Request, response: Response,
         masked = email[:1] + "***@" + email.rsplit("@", 1)[1]
     enabled = chat_oauth.enabled(settings)
     stored = bool(saved.get("access_token"))
-    return {"enabled": enabled, "connected": stored, "shared_consent": bool(plan and plan.shared_consent),
-            "consent_version": plan.consent_at.isoformat() if stored else None,
+    return {"enabled": enabled, "connected": stored,
             "needs_login": stored and not saved.get("refresh_token") and (saved.get("expires") or 0) <= time.time(),
             "account_email": masked, "reason": None if enabled else "chatgpt_disabled"}
-
-
-class ConfirmAccountScope(BaseModel):
-    consent: Literal[True]
-    shared: Literal[True]
-    consent_version: str
-
-
-@router.post("/model-accounts/{account_id}/confirm-scope")
-def confirm_account_scope(account_id: uuid.UUID, body: ConfirmAccountScope, request: Request,
-                          principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
-    """Explicit, versioned owner consent. No external login or implicit membership."""
-    _account_scope(db, request, principal, account_id, outbound=True)
-    plan = request.state.account_plan
-    settings = get_settings(request)
-    if not chat_oauth.enabled(settings) or not plan or not plan.consent_at or not plan.credentials:
-        chat_oauth.deny("chatgpt_not_connected", 409)
-    if plan.shared_consent or plan.consent_at.isoformat() != body.consent_version:
-        chat_oauth.deny("chatgpt_state", 409)
-    saved = chat_oauth.unseal(settings, plan.credentials)
-    if not saved.get("access_token") or (not saved.get("refresh_token") and (saved.get("expires") or 0) <= time.time()):
-        chat_oauth.deny("chatgpt_not_connected", 409)
-    plan.shared_consent = True
-    plan.consent_at = utcnow()
-    _save_plan(db, request, plan, "confirm_scope")
-    return {"shared_consent": True}
 
 
 @router.post("/model-accounts/{account_id}/start")
@@ -2661,8 +2627,6 @@ def account_finish(account_id: uuid.UUID, body: AccountFinish, request: Request,
         chat_oauth.deny("chatgpt_state")
     plan = request.state.account_plan
     if not plan and account_id.int:
-        if not attempt.get("shared"):
-            chat_oauth.deny("chatgpt_access", 403)
         provider = _provider_or_404(db, account_id)
         provider.kind = plan_chat.KIND
         provider.api_key_encrypted = None
@@ -2687,9 +2651,6 @@ def account_finish(account_id: uuid.UUID, body: AccountFinish, request: Request,
             chat_oauth.deny("chatgpt_account_changed")
     request.state.account_id = provider.id
     request.state.operation = login.operation_id
-    if not attempt.get("shared") and plan.shared_consent:
-        chat_oauth.deny("chatgpt_access", 403)
-    plan.shared_consent = bool(attempt.get("shared"))
     plan.credentials, plan.host_id, plan.consent_at = login.credentials, login.host_id, utcnow()
     login.credentials = login.pending = login.session_id = login.expires = None
     db.flush()

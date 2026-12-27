@@ -1483,10 +1483,6 @@ def complete(
 
     revision: ColleagueRevision | None = None
     pinned = snapshot is not None
-    binding = db.scalar(select(plan_chat.ChatPlan).where(
-        plan_chat.ChatPlan.colleague_id == colleague_id, plan_chat.ChatPlan.shared_consent.is_(False))) if colleague_id else None
-    if binding and (not pinned or chat_run is None):
-        plan_chat.deny("chatgpt_access", 403)
     if colleague_id is not None:
         colleague = db.get(Colleague, colleague_id, populate_existing=True)
         if colleague is None:
@@ -1510,6 +1506,10 @@ def complete(
             )
         else:
             revision = active_revision(db, colleague_id)
+            if revision and revision.model_config_id and model_config_id and model_config_id != revision.model_config_id:
+                assigned = db.get(ModelConfig, revision.model_config_id)
+                if assigned and db.get(plan_chat.ChatPlan, assigned.provider_id):
+                    plan_chat.deny("chatgpt_access", 403)
             if revision is None:
                 raise DomainError(
                     status_code=409,
@@ -1586,9 +1586,8 @@ def complete(
         )
 
     plan = None
-    if binding or provider.kind == plan_chat.KIND:
-        if (not pinned or chat_run is None or provider.kind != plan_chat.KIND
-                or (binding and provider.id != binding.provider_id)
+    if provider.kind == plan_chat.KIND:
+        if (not pinned or chat_run is None
                 or purpose != "chat" or tools or chat_run.colleague_id != colleague_id
                 or chat_run.project_id != project_id or config.model_id != chat_run.requested_model_id
                 or provider.base_url != plan_chat.oauth.RESOURCE or provider.api_key_encrypted

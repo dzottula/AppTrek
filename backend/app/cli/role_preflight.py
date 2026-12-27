@@ -22,8 +22,6 @@ def report(conn):
             (" and lead_id is null" if has("project","lead_id") else ""),
         "unversioned_lead_tokens": "select count(*) from api_token where lead_participant_id is not null" +
             (" and lead_version is null" if has("api_token","lead_version") else ""),
-        "narrow_consents": "select count(*) from chat_plan where consent_at is not null" +
-            (" and not shared_consent" if has("chat_plan","shared_consent") else ""),
         "provider_1024": "select count(*) from model_provider where max_output_tokens=1024",
         "revision_1024": "select count(*) from colleague_revision where max_tokens=1024",
     }

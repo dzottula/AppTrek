@@ -1673,7 +1673,6 @@ def test_chat_plan(client, csrf_and_owner, session_factory, settings, gateway, m
     if mode == "shared":
         from app.models.gateway import ModelConfig
         with session_factory.begin() as db:
-            db.get(ChatPlan, plan.provider_id).shared_consent = True
             model_id = db.scalar(select(ModelConfig.id).where(ModelConfig.provider_id == plan.provider_id))
         other = _create_project(client, csrf, "other")
         other_thread = _create_discussion(client, csrf, other["id"])

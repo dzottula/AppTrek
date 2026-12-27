@@ -1043,7 +1043,7 @@ def test_change_method_in_place(client, csrf_and_owner, session_factory, codex, 
     url += "/" + provider_id
 
     def start():
-        res = client.post(path+"start", json={"consent": True, "shared": True}, headers=headers)
+        res = client.post(path+"start", json={"consent": True}, headers=headers)
         assert res.status_code == 200, res.text
         return {"operation_id": res.json()["operation_id"]}
 
@@ -1055,7 +1055,7 @@ def test_change_method_in_place(client, csrf_and_owner, session_factory, codex, 
     result = client.post(path+"finish", json={**op, "name": "Fixture"}, headers=headers)
     assert result.status_code == 200, result.text
     assert result.json()["provider_id"] == provider_id
-    assert client.post(path+"status", headers=headers).json()["shared_consent"]
+    assert client.post(path+"status", headers=headers).json()["connected"]
     assert client.patch(url, json=key, headers=headers).status_code == 403
     assert client.patch(url, json={**key, "api_key": "", "switch_to_key": True}, headers=headers).status_code == 422
     assert client.post(path+"status", headers=headers).json()["connected"]
@@ -1071,16 +1071,32 @@ def test_change_method_in_place(client, csrf_and_owner, session_factory, codex, 
     assert len(client.get("/api/v1/model-configs").json()["configs"]) == 2
 
 
-def test_confirm_existing_scope_once(client, csrf_and_owner, session_factory, settings, codex, routed, monkeypatch):
+def test_connected_account_can_assign_another_colleague_without_login(client, csrf_and_owner, session_factory, settings, codex, routed, monkeypatch):
     csrf, _ = csrf_and_owner
     _, headers, plan = _connected_plan(client, csrf, session_factory, codex, monkeypatch)
     path = f"/api/v1/model-accounts/{plan.provider_id}/"
     initial = client.post(path+"status", headers=headers).json()
-    assert initial["connected"] and not initial["shared_consent"]
+    assert initial["connected"]
     before = len(codex.requests)
-    body = {"consent": True, "shared": True, "consent_version": initial["consent_version"]}
-    assert client.post(path+"confirm-scope", json=body).status_code == 403
-    assert client.post(path+"confirm-scope", json={**body, "consent": False}, headers=headers).status_code == 422
-    assert client.post(path+"confirm-scope", json=body, headers=headers).status_code == 200
-    assert client.post(path+"confirm-scope", json=body, headers=headers).status_code == 409
-    assert _plan(session_factory).shared_consent and len(codex.requests) == before
+    config = next(c for c in client.get("/api/v1/model-configs").json()["configs"]
+                  if c["provider_id"] == str(plan.provider_id) and c["is_enabled"])
+    body = {"name": "Second", "handle": "second", "role": "developer",
+            "model_config_id": config["id"], "persona_text": "You are Second."}
+    url = "/api/v1/colleagues"
+    assert client.post(url, json=body).status_code == 403
+    other_id = uuid.UUID(_create_participant(client, csrf))
+    with session_factory.begin() as db:
+        upsert_membership(db, participant_id=other_id, scope_kind="instance",
+                          scope_id=None, role="admin", now=utcnow())
+    with TestClient(client.app) as other:
+        token = _login(other, email=OTHER_EMAIL, password=OTHER_PASSWORD)
+        denied = other.post(url, json=body, headers={"X-CSRF-Token": token})
+        assert denied.status_code == 403 and denied.json()["reason_code"] == "chatgpt_access"
+    created = client.post(url, json=body, headers=headers)
+    assert created.status_code == 201, created.text
+    ident = created.json()["colleague"]["id"]
+    revision = {"model_config_id": config["id"], "persona_text": "Updated"}
+    assert client.post(f"{url}/{ident}/revisions", json=revision, headers=headers).status_code == 201
+    assert len(codex.requests) == before
+    assert client.post(path+"disconnect", headers=headers).status_code == 200
+    assert client.post(f"{url}/{ident}/revisions", json=revision, headers=headers).status_code in (403, 422)

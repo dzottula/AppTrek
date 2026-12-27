@@ -364,7 +364,7 @@ class ModelRun(Base):
 
 
 class ChatPlan(Base):
-    """Single-project consent. Only ciphertext may contain OAuth state or credentials."""
+    """Provider account binding. Only ciphertext may contain OAuth state or credentials."""
 
     __tablename__ = "chat_plan"
     provider_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("model_provider.id"), primary_key=True)
@@ -374,7 +374,6 @@ class ChatPlan(Base):
     host_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     pending: Mapped[str | None] = mapped_column(Text)
     credentials: Mapped[str | None] = mapped_column(Text)
-    shared_consent: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     consent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 

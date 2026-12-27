@@ -77,8 +77,7 @@ def authorize(db, settings, run, provider_id, *, publishing=False):
     if not oauth.enabled(settings) or run is None:
         deny("chatgpt_disabled", 403)
     plan = db.get(ChatPlan, provider_id, populate_existing=True, with_for_update=publishing)
-    if not plan or (not plan.shared_consent and (
-            plan.project_id != run.project_id or plan.colleague_id != run.colleague_id)):
+    if not plan:
         deny("chatgpt_access", 403)
     provider = db.get(ModelProvider, provider_id, populate_existing=True, with_for_update=publishing)
     config = db.get(ModelConfig, run.model_config_id, populate_existing=True, with_for_update=publishing)
@@ -88,12 +87,12 @@ def authorize(db, settings, run, provider_id, *, publishing=False):
     trigger = db.get(Message, run.trigger_message_id, populate_existing=True)
     thread = db.get(Discussion, run.discussion_id, populate_existing=True)
     colleague = db.get(Colleague, run.colleague_id, populate_existing=True)
-    if (not trigger or (not plan.shared_consent and trigger.author_participant_id != plan.owner_id) or trigger.hidden_at
+    if (not trigger or trigger.hidden_at
             or trigger.moderated_at or trigger.current_revision_number != 1
             or not thread or thread.archived_at or thread.project_id != run.project_id
             or trigger.discussion_id != thread.id or not colleague or colleague.kind != "internal" or colleague.status != "active"):
         deny("chatgpt_access", 403)
-    check_member(db, run.project_id, trigger.author_participant_id, owner=not plan.shared_consent, human=True)
+    check_member(db, run.project_id, trigger.author_participant_id, human=True)
     check_member(db, run.project_id, colleague.participant_id)
     sponsor = db.get(Participant, plan.owner_id, populate_existing=True)
     if not sponsor or sponsor.archived_at or check_stop(db, project_id=run.project_id, participant_id=plan.owner_id):
@@ -163,7 +162,7 @@ MAX_RESPONSE_CHARS = 4 * 1024 * 1024
 def plan_session_id(plan, run=None):
     """Stable ``session_id`` header of a plan."""
     scope = str(plan.provider_id)
-    if run and plan.shared_consent:
+    if run is not None:
         scope += f"/{plan.consent_at}/{run.project_id}/{run.colleague_id}/{run.discussion_id}"
     return str(uuid.uuid5(uuid.NAMESPACE_URL, "apptrek/codex/" + scope))
 
