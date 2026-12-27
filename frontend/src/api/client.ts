@@ -136,6 +136,8 @@ export interface AppTrekApiClient extends SystemApiClient {
 
   listProjects: () => Promise<Project[]>;
   getProject: (projectId: string) => Promise<Project>;
+  saveManagement: (id: string, body: import('./types').ManagementSettings) =>
+    Promise<import('./types').ManagementState>;
   createProject: (body: ProjectCreateRequest) => Promise<Project>;
   archiveProject: (
     projectId: string,
@@ -576,6 +578,9 @@ export const apiClient: AppTrekApiClient = {
       'projects',
     ),
 
+  saveManagement: (id, body) => request(`/api/v1/projects/${id}/management/settings`, {
+    method: 'PUT', body, headers: { 'Idempotency-Key': newIdempotencyKey() },
+  }),
   getProject: async (projectId) =>
     unwrap(
       await request<{ project: Project }>(`/api/v1/projects/${projectId}`),

@@ -34,7 +34,7 @@ export function ProjectLead({project, rows, refresh}:{
       {label(member.participant_id)}{participant?.kind==='human'?' @'+participant.handle:''}</option>);
   // Кандидаты в руководители берутся из lead_candidates: сервер помечает
   // отключённых и архивных коллег eligible=false.
-  const candidates = project.lead_candidates?.filter(c=>c.eligible && c.id!==project.lead_id).map(c=>
+  const candidates = project.lead_candidates?.filter(c=>c.eligible && c.id!==project.lead_id && c.id!==project.management?.advisor_id).map(c=>
     <option key={c.id} value={c.id}>{c.name} @{c.handle} · {c.kind==='human'?(ru?'Человек':'Human'):
       c.kind==='internal'?(ru?'Внутренний ИИ':'Internal AI'):(ru?'Внешний ИИ':'External AI')}</option>) ?? options;
   async function submit(job:()=>Promise<void>){

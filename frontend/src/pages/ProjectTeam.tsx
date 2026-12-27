@@ -20,6 +20,7 @@ import { useApiClient } from '../auth/AuthProvider';
 import { COLLEAGUE_STATUS_KEY, colleagueStatusLabel } from '../app/colleagueStatus';
 import { ProjectLead } from './ProjectLead';
 import { useI18n } from '../i18n';
+import { ProjectManagement } from '../components/ProjectManagement';
 import type { TranslationKey } from '../i18n/ru';
 import { useEventReload } from '../app/useEventReload';
 import { useScopeGuard } from '../app/useScopeGuard';
@@ -276,7 +277,8 @@ export function ProjectTeam() {
   useEventReload(() => {
     void loadMembers();
     void loadParticipants();
-  }, (event) => event.type.startsWith('project.'));
+    void loadProject();
+  }, (event) => event.project_id === id && event.type.startsWith('project.'));
 
   // Индексы коллег строятся один раз, а не на каждый рендер строки списка.
   const colleagueById = useMemo(
@@ -603,6 +605,7 @@ export function ProjectTeam() {
         </div>
       </div>
       {members && <ProjectLead key={project.id} project={project} rows={rows} refresh={loadProject}/>}
+      {members && <ProjectManagement project={project} refresh={loadProject} />}
       {members && id && <ProjectMatrix key={id + JSON.stringify(members)} projectId={id}
         candidates={candidates.map(({participant, label, disabled}) => ({id: participant.id, label, disabled}))}
         members={members} name={personName}

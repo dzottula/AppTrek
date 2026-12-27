@@ -30,6 +30,8 @@ const REASON_KEYS: Record<string, TranslationKey> = {
   handle_taken: 'error.handle_taken',
   handle_reserved: 'error.handle_reserved',
   transfer_secretary_first: 'error.transfer_secretary_first',
+  transfer_advisor_first: 'error.transfer_advisor_first',
+  management_role_conflict: 'error.management_role_conflict',
   transfer_lead_first: 'error.transfer_lead_first',
   colleague_archived: 'error.colleague_archived',
   network_error: 'error.network',

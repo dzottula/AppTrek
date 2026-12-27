@@ -4,6 +4,7 @@ import { describeApiError } from '../api/errors';
 import type { ModelBudget, Project } from '../api/types';
 import { useApiClient } from '../auth/AuthProvider';
 import { useI18n } from '../i18n';
+import { ProjectManagement } from '../components/ProjectManagement';
 import type { TranslationKey } from '../i18n/ru';
 import { useProjects } from '../app/ProjectsProvider';
 import { useScopeGuard } from '../app/useScopeGuard';
@@ -279,7 +280,7 @@ export function ProjectSettings() {
         </div>
       </div>
 
-      <SettingsActionBar
+      {(group !== 'rules' || !project.management) && <SettingsActionBar
         onCancel={editable ? onCancelBudget : () => undefined}
         cancelLabel={t('common.cancel')}
         onSave={() => void onSaveBudget()}
@@ -315,7 +316,7 @@ export function ProjectSettings() {
             {t('pset.archiveAction')}
           </Button>
         ) : null}
-      </SettingsActionBar>
+      </SettingsActionBar>}
 
       <div className="settings">
         <nav className="panel" aria-label={t('pset.title')}>
@@ -373,6 +374,7 @@ export function ProjectSettings() {
 
           {group === 'rules' ? (
             <>
+              <ProjectManagement project={project} refresh={load} />
               <p className="muted">{t('pset.rulesIntro')}</p>
               <div className="setting">
                 <label>

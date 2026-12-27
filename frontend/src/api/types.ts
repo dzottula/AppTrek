@@ -47,7 +47,23 @@ export type LoginResult =
 
 export type LoginSuccess = Extract<LoginResult, { totp_required: false }>;
 
+export interface ManagementSettings {
+  advisor_id: string | null;
+  advisor_version: number;
+  lead_version: number;
+  policy_version: number;
+  mode: 'a1' | 'a2' | 'a3';
+}
+
+export interface ManagementState extends ManagementSettings {
+  lead_id: string | null;
+  effective_autonomy: 'a0' | ManagementSettings['mode'];
+  can_configure: boolean;
+  blockers: string[];
+}
+
 export interface Project {
+  management?: ManagementState;
   lead_id?: string | null;
   lead_version?: number;
   lead_candidates?: {id:string;name:string;kind:string;handle:string;eligible:boolean}[];
