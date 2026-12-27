@@ -17,6 +17,8 @@ export function ManagementChat({ projectId }: { projectId: string }) {
   const [older, setOlder] = useState<ManagementChannel['messages']>([]);
   const [cursor, setCursor] = useState<number | null>();
   const [draft, setDraft] = useState('');
+  const [planRequest, setPlanRequest] = useState('');
+  const [planResponse, setPlanResponse] = useState('');
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(false);
   const generation = useRef(0);
@@ -78,6 +80,10 @@ export function ManagementChat({ projectId }: { projectId: string }) {
   const turn = data?.turn;
   const active = turn && ['queued', 'running', 'waiting_for_lead'].includes(turn.status);
   const canReply = data?.is_lead && turn?.status === 'waiting_for_lead';
+  const consultation = data?.consultation;
+  const consultationActive = consultation && !['proposed', 'blocked', 'cancelled'].includes(consultation.state);
+  const canAnswerConsultation = !!consultation && consultation.expected_actor_id === me && data?.active
+    && !['proposed', 'blocked', 'cancelled'].includes(consultation.state);
   const send = (intent: 'note' | 'request_reply' | 'reply') => {
     if (!data || !draft.trim()) return;
     const body = { body: draft.trim(), intent, lead_version: data.lead_version,
@@ -128,6 +134,49 @@ export function ManagementChat({ projectId }: { projectId: string }) {
             {t(active ? 'mgchat.stop' : 'mgchat.resume')}
           </button>}
         </div>}
+        {consultation && <section className="item stack" aria-label={t('mgplan.title')}>
+          <strong>{t('mgplan.title')} · {t(`mgplan.state.${consultation.state}`)}</strong>
+          {consultation.error && <p role="alert">{consultation.error}</p>}
+          {consultation.opinion != null && <p>{t('mgplan.opinionReady')}</p>}
+          {consultation.proposal != null && <>
+            <p>{t('mgplan.proposalReady')} · SHA-256 {consultation.proposal_hash}</p>
+            <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+              {JSON.stringify(consultation.proposal, null, 2)}
+            </pre>
+          </>}
+          {data.owner && consultationActive && <button type="button" className="button"
+            disabled={pending} onClick={() => void perform(() =>
+              managementChat.cancelPlan(projectId, consultation.id, managementChat.key()))}>
+            {t('mgplan.cancel')}
+          </button>}
+          {canAnswerConsultation && <>
+            <details>
+              <summary>{t('mgplan.responseSchema')}</summary>
+              <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                {JSON.stringify(consultation.response_schema, null, 2)}
+              </pre>
+            </details>
+            <label>{t('mgplan.response')}
+              <textarea rows={7} maxLength={262144} value={planResponse} disabled={pending}
+                onChange={event => setPlanResponse(event.target.value)} />
+            </label>
+            <button type="button" className="button primary" disabled={pending || !planResponse.trim()}
+              onClick={() => void perform(async () => {
+                await managementChat.respondPlan(projectId, consultation.id, planResponse.trim(), managementChat.key());
+                setPlanResponse('');
+              })}>{t('mgplan.submitResponse')}</button>
+          </>}
+        </section>}
+        {data.owner && data.active && !consultationActive && <section className="item stack">
+          <strong>{t('mgplan.prepare')}</strong>
+          <textarea aria-label={t('mgplan.request')} rows={3} maxLength={30000} value={planRequest}
+            disabled={pending} onChange={event => setPlanRequest(event.target.value)} />
+          <button type="button" className="button primary" disabled={pending || !planRequest.trim() || !data.lead_id}
+            onClick={() => void perform(async () => {
+              await managementChat.preparePlan(projectId, { request: planRequest.trim(), lead_version: data.lead_version }, managementChat.key());
+              setPlanRequest('');
+            })}>{t('mgplan.prepare')}</button>
+        </section>}
         {data.active && <div className="stack">
           <textarea aria-label={t('mgchat.message')} rows={3} maxLength={30000} value={draft}
             disabled={pending} onChange={event => setDraft(event.target.value)} />

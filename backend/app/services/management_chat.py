@@ -9,6 +9,7 @@ from app.models.collab import Discussion, Message
 from app.models.colleague_runtime import ColleagueRun
 from app.models.gateway import Colleague, ColleagueRevision, ModelRun
 from app.models.instance_settings import InstanceSettings
+from app.models.management import ManagementConsultation
 from app.models.participant import Participant
 from app.models.project import Project
 from app.services import colleague_runtime as runtime, context, gateway, jobs, plan_chat
@@ -103,6 +104,21 @@ def schedule(db, project, discussion, message, settings):
 
 
 def check_turn(db, project, run):
+    if run.management_consultation_id is not None:
+        row = db.get(ManagementConsultation, run.management_consultation_id, populate_existing=True)
+        target = db.get(Colleague, run.colleague_id) if run.colleague_id else None
+        if (row is None or row.project_id != project.id or row.lead_id != project.lead_id
+                or row.lead_version != project.lead_version or row.advisor_id != project.advisor_id
+                or row.advisor_version != project.advisor_version
+                or row.state in ("proposed", "blocked", "cancelled")
+                or target is None or row.expected_actor_id != target.participant_id):
+            deny("stale_management_consultation")
+        from app.services import management_plan
+        management_plan.stop_versions(db, row, project)
+        trigger = db.get(Message, run.trigger_message_id)
+        if trigger is None or trigger.hidden_at or trigger.moderated_at:
+            deny("stale_management_consultation")
+        return trigger
     if project.lead_id is None or project.lead_version != run.lead_version:
         deny("stale_assignment")
     if project.status != "active":
@@ -141,8 +157,10 @@ def _locked_turn(db, run_id, job_id, lease):
 def _delivery(db, project, run, settings):
     trigger = check_turn(db, project, run)
     colleague = db.get(Colleague, run.colleague_id, populate_existing=True)
+    expected_participant = (db.get(ManagementConsultation, run.management_consultation_id).expected_actor_id
+                            if run.management_consultation_id else project.lead_id)
     if (colleague is None or colleague.status != "active" or colleague.kind != "internal"
-            or colleague.participant_id != project.lead_id):
+            or colleague.participant_id != expected_participant):
         deny("delivery_unavailable")
     revision = gateway.active_revision(db, colleague.id)
     if revision is None or (run.revision_id and run.revision_id != revision.id):
@@ -180,11 +198,21 @@ def handle_job(db: Session, job, *, settings):
             limit = min(int(snapshot["params"]["context_window"] or config.context_window),
                         gateway.context_limit(config))
             reserve = gateway.assembly_reserve(config, provider, settings, revision.max_tokens)
-            manifest, messages = context.build_context(
-                db, run=run, colleague=colleague, revision=revision, discussion=thread,
-                trigger_message=trigger, settings=settings, now=utcnow(), token_limit=limit,
-                answer_reserve=reserve)
-            if manifest.token_estimate > limit:
+            if run.management_consultation_id:
+                from app.services import management_plan
+                row = db.get(ManagementConsultation, run.management_consultation_id)
+                messages, manifest_items = management_plan.model_messages(row, run.management_step, revision)
+                manifest, overflow = context.build_step_manifest(
+                    db, run=run, step=1, messages=messages, tools=None, revision=revision,
+                    settings=settings, now=utcnow(), token_limit=limit, answer_reserve=reserve)
+                manifest.items = manifest_items
+            else:
+                manifest, messages = context.build_context(
+                    db, run=run, colleague=colleague, revision=revision, discussion=thread,
+                    trigger_message=trigger, settings=settings, now=utcnow(), token_limit=limit,
+                    answer_reserve=reserve)
+                overflow = manifest is None or manifest.token_estimate > limit
+            if overflow:
                 deny("context_overflow")
             run.status = "running"
             # Prepare can be repeated after an interruption before dispatch.
@@ -219,20 +247,35 @@ def handle_job(db: Session, job, *, settings):
 
         if recorded is not None and recorded.management_answer:
             _delivery(db, project, run, settings)
-            result = append(db, db.get(Discussion, run.discussion_id),
-                            project.lead_id, recorded.management_answer)
-            run.response_message_id = result.id
+            if run.management_consultation_id:
+                from app.services import management_plan
+                row = db.get(ManagementConsultation, run.management_consultation_id, with_for_update=True)
+                response = management_plan.validate_for_step(row, run.management_step, recorded.management_answer)
+                management_plan.advance(db, row, project, row.expected_actor_id, response, settings)
+                row.error_code = None
+            else:
+                result = append(db, db.get(Discussion, run.discussion_id),
+                                project.lead_id, recorded.management_answer)
+                run.response_message_id = result.id
             run.steps = 1
             run.status, run.error_code = "completed", None
         else:
             run.status = "blocked"
             run.error_code = (recorded.error_code or "empty_response") if recorded else (
                 error or ("delivery_unknown" if run.dispatch_at else "delivery_unavailable"))
+            if run.management_consultation_id:
+                row = db.get(ManagementConsultation, run.management_consultation_id, with_for_update=True)
+                if row is not None and row.state not in ("proposed", "cancelled"):
+                    row.state, row.error_code = "blocked", run.error_code
     except DomainError as exc:
         # Fencing errors are handled by the worker, never committed here.
         if exc.reason_code == "stale_lease":
             raise
         run.status, run.error_code = "blocked", exc.reason_code
+        if run.management_consultation_id:
+            row = db.get(ManagementConsultation, run.management_consultation_id, with_for_update=True)
+            if row is not None and row.state not in ("proposed", "cancelled"):
+                row.state, row.error_code = "blocked", exc.reason_code
     record_audit(db, action="management.turn.finish", result="allow" if run.status == "completed" else "deny",
                  project_id=run.project_id, target_type="colleague_run", target_id=str(run.id),
                  reason=run.error_code)

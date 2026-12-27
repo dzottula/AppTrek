@@ -63,6 +63,31 @@ export interface ManagementChannel {
     usage: { prompt_tokens: number | null; completion_tokens: number | null;
       cost_amount: string | null; currency: string; cost_unknown: boolean } | null;
   } | null;
+  consultation?: ManagementConsultation | null;
+}
+
+export interface ManagementConsultation {
+  id: string;
+  state: 'drafting' | 'awaiting_opinion' | 'awaiting_initiator' | 'awaiting_reply' | 'awaiting_final' | 'proposed' | 'blocked' | 'cancelled';
+  expected_actor_id: string | null;
+  clarification_count: number;
+  draft: unknown;
+  opinion: unknown;
+  clarification: unknown;
+  reply: unknown;
+  proposal: unknown;
+  proposal_hash: string | null;
+  error: string | null;
+  response_schema: unknown;
+}
+
+export interface ConsultationInput {
+  id: string;
+  state: 'awaiting_opinion' | 'awaiting_reply';
+  step: 'opinion' | 'reply';
+  input: unknown;
+  source_refs: string[];
+  response_schema: unknown;
 }
 
 export interface ManagementSettings {

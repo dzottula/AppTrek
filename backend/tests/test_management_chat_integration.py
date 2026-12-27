@@ -11,6 +11,7 @@ from test_colleague_runtime_integration import (
     app, client, csrf_and_owner, engine, gateway, session_factory, settings,
 )
 from test_dog01_colleague_lifecycle_integration import _add_member, _create_participant
+from test_colleague_runtime_integration import _create_colleague, _create_config, _create_provider
 
 pytestmark = pytest.mark.integration
 
@@ -209,3 +210,205 @@ def test_recover_unknown_delivery_without_resending(
     assert len(gateway.calls) == 1
     turn = client.get(url).json()["turn"]
     assert turn["reason"] == "delivery_unknown" and not turn["can_resume"]
+
+
+def _plan_envelope(consultation_id, step, kind, payload):
+    import json
+    return json.dumps({"schema_version": 1, "kind": kind,
+                       "input_ref": f"mgt:{consultation_id}:{step}",
+                       "payload": payload, "source_refs": []})
+
+
+def _draft_payload():
+    return {"strategy": "Build the smallest usable increment.", "reason": "Reduce delivery risk.",
+            "stages": [{"ref": "stage-1", "order": 1, "goal": "Implement the first increment.",
+                        "outcomes": ["A working increment"], "exit_criteria": ["Core checks pass"],
+                        "detail": "detailed"}], "edges": [],
+            "consultation_goal": "Check feasibility and risks.", "rationale": "The scope is bounded."}
+
+
+def _plan_project(client, csrf, owner):
+    project = _create_project(client, csrf)
+    provider = _create_provider(client, csrf)
+    config = _create_config(client, csrf, provider["id"])
+    manager = _create_colleague(client, csrf, config["id"], handle="manager")
+    advisor = _create_colleague(client, csrf, config["id"], handle="advisor")
+    manager_id, advisor_id = manager["participant_id"], advisor["participant_id"]
+    path = "/api/v1/projects/" + project["id"]
+    assert _add_member(client, csrf, project_id=project["id"], participant_id=manager_id).status_code == 201
+    assert _add_member(client, csrf, project_id=project["id"], participant_id=advisor_id).status_code == 201
+    result = client.put(path + "/lead", headers=headers(csrf), json={
+        "previous": owner, "candidate": manager_id, "version": 1,
+    })
+    assert result.status_code == 200, result.text
+    state = client.get(path + "/management/state").json()
+    result = client.put(path + "/management/settings", headers=headers(csrf), json={
+        "advisor_id": advisor_id, "advisor_version": state["advisor_version"],
+        "lead_version": state["lead_version"], "policy_version": state["policy_version"],
+        "mode": state["mode"],
+    })
+    assert result.status_code == 200, result.text
+    return project["id"], path + "/management/channel", state["lead_version"]
+
+
+@pytest.mark.parametrize("clarify", [False, True])
+def test_plan_proposal_runs_real_gateway_consultation_protocol(
+    client, csrf_and_owner, session_factory, settings, gateway, engine, clarify,
+):
+    csrf, owner = csrf_and_owner
+    pid, channel, lead_version = _plan_project(client, csrf, owner)
+    start = client.post(channel + "/plan-proposals", headers=headers(csrf), json={
+        "request": "Plan the first project increment.", "lead_version": lead_version,
+    })
+    assert start.status_code == 202, start.text
+    consultation_id = start.json()["id"]
+    draft = _draft_payload()
+    opinion = {"summary": "The proposal is feasible.", "findings": []}
+    responses = [
+        _plan_envelope(consultation_id, "draft", "draft", draft),
+        _plan_envelope(consultation_id, "opinion", "opinion", opinion),
+    ]
+    if clarify:
+        opinion = {"summary": "One operational detail is missing.", "findings": [
+            {"ref": "finding-1", "subject": "Verification", "risk": "medium",
+             "argument": "The completion evidence is unclear.",
+             "recommendation": "Specify the verification evidence."},
+        ]}
+        responses[1] = _plan_envelope(consultation_id, "opinion", "opinion", opinion)
+        responses.append(_plan_envelope(consultation_id, "decide", "clarify", {
+            "questions": [{"ref": "question-1", "question": "What evidence should confirm completion?"}],
+        }))
+        responses.append(_plan_envelope(consultation_id, "reply", "reply", {
+            "answers": [{"ref": "question-1", "answer": "Run the integration suite and record the result."}],
+        }))
+    final = {"plan": draft, "reason": "The advisor's point is addressed.",
+             "dispositions": ([{"finding_ref": "finding-1", "verdict": "accept",
+                                "rationale": "Added the required integration evidence."}] if clarify else []),
+             "rationale": "The final proposal covers the consulted scope."}
+    responses.append(_plan_envelope(consultation_id, "final", "final", final))
+    gateway.queue = [{"content": item} for item in responses]
+    _run_worker(session_factory, settings, gateway)
+    state = client.get(channel + "/plan-proposals/latest").json()
+    assert state["id"] == consultation_id and state["state"] == "proposed", state
+    assert state["proposal"]["kind"] == "final"
+    assert len(gateway.calls) == (5 if clarify else 3)
+    assert all("tools" not in call for call in gateway.calls)
+    with engine.connect() as conn:
+        assert conn.scalar(text("select count(*) from management_consultation")) == 1
+        assert conn.scalar(text("select count(*) from model_run")) == (5 if clarify else 3)
+        assert conn.scalar(text("select count(*) from task")) == 0
+
+
+def test_malformed_plan_response_is_blocked_without_publishing_a_proposal(
+    client, csrf_and_owner, session_factory, settings, gateway,
+):
+    csrf, owner = csrf_and_owner
+    pid, channel, lead_version = _plan_project(client, csrf, owner)
+    started = client.post(channel + "/plan-proposals", headers=headers(csrf), json={
+        "request": "Prepare a plan.", "lead_version": lead_version,
+    })
+    assert started.status_code == 202, started.text
+    gateway.queue = [{"content": "not JSON"}]
+    _run_worker(session_factory, settings, gateway)
+    state = client.get(channel + "/plan-proposals/latest").json()
+    assert state["state"] == "blocked" and state["proposal"] is None
+    assert state["error"] == "invalid_management_json"
+
+
+def test_human_advisor_receives_limited_input_and_replies_as_self(
+    client, csrf_and_owner, session_factory, settings, gateway, engine,
+):
+    csrf, owner = csrf_and_owner
+    project = _create_project(client, csrf)
+    advisor_id = _create_participant(client, csrf)
+    provider = _create_provider(client, csrf)
+    config = _create_config(client, csrf, provider["id"])
+    manager = _create_colleague(client, csrf, config["id"], handle="manager")
+    manager_id = manager["participant_id"]
+    path = "/api/v1/projects/" + project["id"]
+    assert _add_member(client, csrf, project_id=project["id"], participant_id=manager_id).status_code == 201
+    assert client.put(path + "/lead", headers=headers(csrf), json={
+        "previous": owner, "candidate": manager_id, "version": 1,
+    }).status_code == 200
+    state = client.get(path + "/management/state").json()
+    configured = client.put(path + "/management/settings", headers=headers(csrf), json={
+        "advisor_id": advisor_id, "advisor_version": state["advisor_version"],
+        "lead_version": state["lead_version"], "policy_version": state["policy_version"],
+        "mode": state["mode"],
+    })
+    assert configured.status_code == 200, configured.text
+    channel = path + "/management/channel"
+    started = client.post(channel + "/plan-proposals", headers=headers(csrf), json={
+        "request": "Review the first increment.", "lead_version": state["lead_version"],
+    })
+    assert started.status_code == 202, started.text
+    consultation_id = started.json()["id"]
+    gateway.queue = [{"content": _plan_envelope(consultation_id, "draft", "draft", _draft_payload())}]
+    _run_worker(session_factory, settings, gateway)
+    advisor_csrf = _login(client, email="member@example.com", password="another long password")
+    assert client.get(channel).status_code == 404
+    incoming = client.get(channel + "/consultation-input")
+    assert incoming.status_code == 200, incoming.text
+    assert incoming.json()["step"] == "opinion"
+    opinion = _plan_envelope(consultation_id, "opinion", "opinion", {
+        "summary": "The scope is feasible.", "findings": [],
+    })
+    answer = client.post(channel + f"/plan-proposals/{consultation_id}/responses",
+                         headers=headers(advisor_csrf), json={"response": opinion})
+    assert answer.status_code == 202, answer.text
+    final = {"plan": _draft_payload(), "reason": "The review found no blocking issue.",
+             "dispositions": [], "rationale": "The consulted plan is ready as a proposal."}
+    gateway.queue = [{"content": _plan_envelope(consultation_id, "decide", "final", final)}]
+    _run_worker(session_factory, settings, gateway)
+    result = client.get(channel + "/plan-proposals/latest").json()
+    assert result["state"] == "proposed"
+    assert len(gateway.calls) == 2
+    with engine.connect() as conn:
+        assert conn.scalar(text("select count(*) from message where author_participant_id=:advisor"),
+                           {"advisor": advisor_id}) == 1
+        assert conn.scalar(text("select count(*) from task")) == 0
+
+
+def test_saved_consultation_answer_advances_without_a_second_gateway_call(
+    client, csrf_and_owner, session_factory, settings, gateway, engine, monkeypatch,
+):
+    csrf, owner = csrf_and_owner
+    pid, channel, lead_version = _plan_project(client, csrf, owner)
+    started = client.post(channel + "/plan-proposals", headers=headers(csrf), json={
+        "request": "Prepare a plan with a recoverable consultation.", "lead_version": lead_version,
+    })
+    assert started.status_code == 202, started.text
+    consultation_id = started.json()["id"]
+    draft = _draft_payload()
+    opinion = {"summary": "The scope is feasible.", "findings": []}
+    final = {"plan": draft, "reason": "Reviewed.", "dispositions": [], "rationale": "Ready as a proposal."}
+    gateway.queue = [
+        {"content": _plan_envelope(consultation_id, "draft", "draft", draft)},
+        {"content": _plan_envelope(consultation_id, "opinion", "opinion", opinion)},
+        {"content": _plan_envelope(consultation_id, "decide", "final", final)},
+    ]
+    complete = gateway_service.complete
+
+    def crash_after_journal(*args, **kwargs):
+        complete(*args, **kwargs)
+        raise SystemExit("interrupt after Gateway journal commit")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gateway_service, "complete", crash_after_journal)
+        with pytest.raises(SystemExit):
+            _run_worker(session_factory, settings, gateway)
+    with engine.begin() as conn:
+        conn.execute(text("update job set lease_expires_at = now() - interval '1 minute' "
+                          "where kind = 'management_turn'"))
+    from app.services import jobs
+    with session_factory() as db:
+        assert jobs.reconcile_expired_leases(db) == 1
+    with engine.begin() as conn:
+        conn.execute(text("update job set run_at = now() where kind = 'management_turn'"))
+    _run_worker(session_factory, settings, gateway)
+    result = client.get(channel + "/plan-proposals/latest").json()
+    assert result["state"] == "proposed"
+    assert len(gateway.calls) == 3
+    with engine.connect() as conn:
+        assert conn.scalar(text("select count(*) from model_run")) == 3
+        assert conn.scalar(text("select count(*) from management_consultation")) == 1

@@ -3,7 +3,7 @@ import uuid
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -15,9 +15,13 @@ from app.models.collab import Message
 from app.models.colleague_runtime import ColleagueRun
 from app.models.participant import Participant
 from app.models.pipeline import Job
+from app.models.management import ManagementConsultation
+from app.models.project import Project
+from app.models.instance_settings import InstanceSettings
 from app.policy.engine import evaluate
-from app.services import management_chat as chat
+from app.services import management_chat as chat, management_plan
 from app.services.audit import record_audit
+from app.services.membership import active_membership
 
 router = APIRouter(prefix="/projects/{project_id}/management/channel")
 
@@ -33,6 +37,17 @@ class PostMessage(BaseModel):
 class TurnControl(BaseModel):
     model_config = ConfigDict(extra="forbid")
     generation: uuid.UUID | None
+
+
+class PreparePlan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30000)]
+    lead_version: int
+
+
+class ConsultationResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    response: Annotated[str, StringConstraints(min_length=2, max_length=262144)]
 
 
 def session_actor(principal):
@@ -60,6 +75,8 @@ def turn_state(db, project, run):
         elif job.status == "failed":
             status, reason = "blocked", "worker_interrupted"
     result = chat.saved_result(db, run)
+    consultation = (db.get(ManagementConsultation, run.management_consultation_id)
+                    if run.management_consultation_id else None)
     usage = model_run_dict(result) if result else None
     if usage:
         usage = {k: usage[k] for k in (
@@ -70,6 +87,7 @@ def turn_state(db, project, run):
             "reason": reason, "usage": usage,
             "can_resume": status == "blocked" and run.lead_version == project.lead_version
             and reason not in ("stale_assignment", "config_changed", "stale_owner_request")
+            and (consultation is None or consultation.state not in ("proposed", "blocked", "cancelled"))
             and (run.dispatch_at is None or bool(result and result.management_answer))
             and run.management_job_id is not None}
 
@@ -92,6 +110,7 @@ def read_channel(project_id: uuid.UUID, before: int | None = Query(None, ge=1),
             "lead_version": project.lead_version, "owner": owner,
             "lead_id": project.lead_id, "is_lead": actor == project.lead_id,
             "active": project.status == "active",
+            "consultation": management_plan.public_state(management_plan.latest(db, project.id)),
             "messages": project_messages(db, messages[:50][::-1]),
             "before": messages[49].number if len(messages) > 50 else None,
             "turn": turn_state(db, project, latest) if latest else None}
@@ -104,6 +123,142 @@ def open_channel(project_id: uuid.UUID, principal: Principal = Depends(require_c
     project, _ = chat.access(db, project_id, actor, lock=True)
     thread = chat.open_channel(db, project, actor)
     result = {"id": str(thread.id)}
+    db.commit()
+    return result
+
+
+@router.post("/plan-proposals", status_code=202)
+def prepare_plan(project_id: uuid.UUID, body: PreparePlan, request: Request,
+                 key: str = Header(alias="Idempotency-Key", max_length=255, pattern=r"\S"),
+                 principal: Principal = Depends(require_csrf), db: Session = Depends(get_db),
+                 settings: Settings = Depends(get_settings)):
+    actor = session_actor(principal)
+    project, owner = chat.access(db, project_id, actor, lock=True, owner=True)
+    if not owner:
+        chat.deny("management_owner_required", 403)
+    guard, replay = idempotency.begin(db, principal=principal, request=request, key=key,
+                                      body=body, ttl_hours=settings.idempotency_ttl_hours)
+    if replay:
+        db.commit()
+        return replay["body"]
+    if body.lead_version != project.lead_version:
+        chat.deny("stale_assignment")
+    current_plan = management_plan.latest(db, project.id)
+    if current_plan and current_plan.state not in ("proposed", "blocked", "cancelled"):
+        chat.deny("consultation_active")
+    allowed = evaluate(db, action="management.prepare", participant=principal.participant,
+                       project_id=project_id)
+    if allowed.decision != "allow":
+        chat.deny(allowed.reason_code)
+    thread = chat.open_channel(db, project, actor)
+    active = chat.current_run(db, thread)
+    if active:
+        chat.deny("turn_active")
+    row = management_plan.start(db, project=project, discussion=thread,
+                                initiator_id=actor, prompt_text=body.request, settings=settings)
+    result = management_plan.public_state(row)
+    idempotency.store(db, guard, status=202, body=result)
+    db.commit()
+    return result
+
+
+@router.get("/plan-proposals/latest")
+def read_plan_proposal(project_id: uuid.UUID, principal: Principal = Depends(get_principal),
+                       db: Session = Depends(get_db)):
+    actor = session_actor(principal)
+    project, _ = chat.access(db, project_id, actor)
+    return management_plan.public_state(management_plan.latest(db, project.id))
+
+
+@router.post("/plan-proposals/{consultation_id}/cancel")
+def cancel_consultation(project_id: uuid.UUID, consultation_id: uuid.UUID, request: Request,
+                        key: str = Header(alias="Idempotency-Key", max_length=255, pattern=r"\S"),
+                        principal: Principal = Depends(require_csrf), db: Session = Depends(get_db),
+                        settings: Settings = Depends(get_settings)):
+    actor = session_actor(principal)
+    project, owner = chat.access(db, project_id, actor, lock=True, owner=True)
+    if not owner:
+        chat.deny("management_owner_required", 403)
+    row = db.scalar(select(ManagementConsultation).where(
+        ManagementConsultation.id == consultation_id,
+        ManagementConsultation.project_id == project_id).with_for_update())
+    if row is None:
+        chat.deny("not_found", 404)
+    guard, replay = idempotency.begin(db, principal=principal, request=request, key=key,
+                                      body={"consultation_id": consultation_id},
+                                      ttl_hours=settings.idempotency_ttl_hours)
+    if replay:
+        db.commit()
+        return replay["body"]
+    if row.state not in ("proposed", "blocked", "cancelled"):
+        row.state, row.error_code, row.expected_actor_id = "cancelled", "owner_cancelled", None
+    result = management_plan.public_state(row)
+    idempotency.store(db, guard, status=200, body=result)
+    record_audit(db, action="management.consultation.cancel", result="allow", actor_participant_id=actor,
+                 project_id=project_id, target_type="management_consultation", target_id=str(row.id))
+    db.commit()
+    return result
+
+
+@router.get("/consultation-input")
+def read_consultation_input(project_id: uuid.UUID,
+                            principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    actor = session_actor(principal)
+    row = management_plan.latest(db, project_id)
+    member = active_membership(db, participant_id=actor, scope_kind="project", scope_id=project_id)
+    if (row is None or member is None or actor != row.advisor_id or actor != row.expected_actor_id
+            or row.state not in ("awaiting_opinion", "awaiting_reply")):
+        chat.deny("not_found", 404)
+    project = db.get(Project, project_id)
+    management_plan.stop_versions(db, row, project)
+    current_step = "opinion" if row.state == "awaiting_opinion" else "reply"
+    payload = row.draft if current_step == "opinion" else row.clarification
+    return {"id": str(row.id), "state": row.state, "step": current_step,
+            "input": payload, "source_refs": row.source_refs,
+            "response_schema": management_plan.response_schema(row)}
+
+
+@router.post("/plan-proposals/{consultation_id}/responses", status_code=202)
+def respond_to_consultation(project_id: uuid.UUID, consultation_id: uuid.UUID,
+                            body: ConsultationResponse, request: Request,
+                            key: str = Header(alias="Idempotency-Key", max_length=255, pattern=r"\S"),
+                            principal: Principal = Depends(require_csrf), db: Session = Depends(get_db),
+                            settings: Settings = Depends(get_settings)):
+    actor = session_actor(principal)
+    db.scalar(select(InstanceSettings.id).where(InstanceSettings.id == 1).with_for_update(read=True))
+    project = db.get(Project, project_id, with_for_update=True, populate_existing=True)
+    row = db.scalar(select(ManagementConsultation).where(
+        ManagementConsultation.id == consultation_id,
+        ManagementConsultation.project_id == project_id).with_for_update())
+    member = active_membership(db, participant_id=actor, scope_kind="project", scope_id=project_id)
+    if project is None or row is None or member is None:
+        chat.deny("not_found", 404)
+    if principal.participant.kind != "human":
+        chat.deny("human_response_required", 403)
+    if actor not in (row.lead_id, row.advisor_id):
+        chat.deny("not_found", 404)
+    guard, replay = idempotency.begin(db, principal=principal, request=request, key=key,
+                                      body=body, ttl_hours=settings.idempotency_ttl_hours)
+    if replay:
+        db.commit()
+        return replay["body"]
+    if actor != row.expected_actor_id:
+        chat.deny("not_found", 404)
+    allowed = evaluate(db, action="management.consult", participant=principal.participant,
+                       project_id=project_id, membership=member)
+    if allowed.decision != "allow":
+        chat.deny(allowed.reason_code)
+    management_plan.stop_versions(db, row, project)
+    step = {"drafting": "draft", "awaiting_opinion": "opinion", "awaiting_initiator": "decide",
+            "awaiting_reply": "reply", "awaiting_final": "final"}.get(row.state)
+    if step is None:
+        chat.deny("management_consultation_wrong_turn")
+    response = management_plan.validate_for_step(row, step, body.response)
+    management_plan.advance(db, row, project, actor, response, settings)
+    result = management_plan.public_state(row)
+    idempotency.store(db, guard, status=202, body=result)
+    record_audit(db, action="management.consultation.reply", result="allow", actor_participant_id=actor,
+                 project_id=project_id, target_type="management_consultation", target_id=str(row.id))
     db.commit()
     return result
 
@@ -136,6 +291,9 @@ def send(project_id: uuid.UUID, body: PostMessage, request: Request,
             chat.deny("invalid_reply")
         chat.check_turn(db, project, current)
     if body.intent == "request_reply":
+        current_plan = management_plan.latest(db, project.id)
+        if current_plan and current_plan.state not in ("proposed", "blocked", "cancelled"):
+            chat.deny("consultation_active")
         if current:
             chat.deny("turn_active")
         result = evaluate(db, action="management.chat_request",
@@ -172,6 +330,10 @@ def control(project_id: uuid.UUID, run_id: uuid.UUID, command: Literal["stop", "
         chat.deny("stale_turn_generation")
     if command == "stop" and state["status"] in (*chat.ACTIVE, "waiting_for_lead"):
         run.status, run.error_code = "blocked", "turn_stopped"
+        if run.management_consultation_id:
+            row = db.get(ManagementConsultation, run.management_consultation_id, with_for_update=True)
+            if row is not None:
+                row.state, row.error_code, row.expected_actor_id = "cancelled", "turn_stopped", None
     if command == "resume":
         if state["status"] in chat.ACTIVE and run.error_code is None:
             return state
@@ -181,6 +343,13 @@ def control(project_id: uuid.UUID, run_id: uuid.UUID, command: Literal["stop", "
         if not state["can_resume"] or latest != run.id or (current and current.id != run.id):
             chat.deny("turn_cannot_resume")
         chat.check_turn(db, project, run)
+        if run.management_consultation_id:
+            row = db.get(ManagementConsultation, run.management_consultation_id, with_for_update=True)
+            step_state = {"draft": "drafting", "opinion": "awaiting_opinion", "decide": "awaiting_initiator",
+                          "reply": "awaiting_reply", "final": "awaiting_final"}.get(run.management_step)
+            if row is None or step_state is None or row.state in ("proposed", "cancelled"):
+                chat.deny("turn_cannot_resume")
+            row.state, row.error_code = step_state, None
         chat.queue(db, run, settings)
     record_audit(db, action=f"management.turn.{command}", result="allow",
                  actor_participant_id=actor, project_id=project.id,

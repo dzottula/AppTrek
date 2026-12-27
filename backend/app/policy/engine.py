@@ -65,6 +65,8 @@ ADMIN_ROLES = frozenset({"owner", "admin"})
 ACTION_ROLES: dict[str, frozenset[str]] = {
     "management.configure": frozenset({"owner"}),
     "management.chat_request": frozenset({"owner"}),
+    "management.prepare": frozenset({"owner"}),
+    "management.consult": WRITE_ROLES,
     "read": READ_ROLES,
     "list": READ_ROLES,
     "events": READ_ROLES,
@@ -116,6 +118,8 @@ AVAILABILITY_GATED_ACTIONS = frozenset(
     {
         "management.configure",
         "management.chat_request",
+        "management.prepare",
+        "management.consult",
         "create_task",
         "patch_task",
         "change_profile",

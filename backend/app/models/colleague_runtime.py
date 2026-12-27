@@ -40,6 +40,9 @@ class ColleagueRun(Base):
     dispatch_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     secretary_version: Mapped[int | None] = mapped_column(Integer)
     lead_version: Mapped[int | None] = mapped_column(Integer)
+    management_consultation_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("management_consultation.id", ondelete="CASCADE"))
+    management_step: Mapped[str | None] = mapped_column(String(24))
     __table_args__ = (
         UniqueConstraint(
             "colleague_id",
