@@ -406,9 +406,25 @@ def test_plan_model_allows_enablement_and_limits_only(
         if status == 403:
             assert denied.json()["reason_code"] == "chatgpt_access"
 
+    # Catalog refresh can lower the runtime ceiling of a saved model.
+    with session_factory.begin() as db:
+        saved = db.get(ModelConfig, config.id)
+        saved.is_enabled = True
+        saved.context_window = 872000
+        saved.context_window_declared = 872000
+        saved.runtime_context = 272000
+
     enabled = client.patch(url, json={"is_enabled": False}, headers=headers)
     assert enabled.status_code == 200, enabled.text
     assert enabled.json()["config"]["is_enabled"] is False
+    payload = enabled.json()["config"]
+    assert payload["context_window"] == 872000
+    assert payload["limits"]["effective_context"] == 272000
+    # Deliberate edits to the context still respect the live ceiling.
+    rejected = client.patch(url, json={"context_window": 300000}, headers=headers)
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["reason_code"] == "context_exceeds_declared"
+
     limits = client.patch(url, json={
         "context_window": 4096, "context_window_declared": 8192, "max_output_tokens": None,
     }, headers=headers)

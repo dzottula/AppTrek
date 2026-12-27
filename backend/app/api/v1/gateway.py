@@ -976,7 +976,10 @@ def patch_model_config(
         )
     if body.currency is not None:
         config.currency = body.currency.upper()
-    _check_context_window(config)
+    # Catalog metadata can change independently of the saved window. Only
+    # validate context edits here so an incompatible window cannot block a pause.
+    if body.model_fields_set & {"context_window", "context_window_declared"}:
+        _check_context_window(config)
 
     _audit(
         db,
