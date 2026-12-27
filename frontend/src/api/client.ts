@@ -1323,8 +1323,6 @@ export type ChatPlanLoginState =
   | 'failed';
 
 export interface ChatPlanStatus {
-  shared_consent?: boolean;
-  consent_version?: string | null;
   needs_login?: boolean;
   enabled: boolean;
   connected: boolean;
@@ -1394,7 +1392,7 @@ export function chatPlanRequest<T>(
 
 export function accountRequest<T>(
   accountId: string,
-  action: 'status' | 'start' | 'poll' | 'cancel' | 'finish' | 'disconnect' | 'confirm-scope',
+  action: 'status' | 'start' | 'poll' | 'cancel' | 'finish' | 'disconnect',
   body?: unknown,
 ) {
   return request<T>(`/api/v1/model-accounts/${accountId}/${action}`, { method: 'POST', body });

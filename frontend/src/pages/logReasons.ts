@@ -3,7 +3,7 @@ const reasons: Record<string, [string,string]> = {
   revocation_pending: ['Подключение отключено. OpenAI не подтвердил отзыв. Отзовите доступ в настройках ChatGPT.', 'Disconnected locally. Confirm revocation in ChatGPT settings.'],
   secret_key_missing: ['На сервере не задан APP_SECRET_KEY.', 'APP_SECRET_KEY is missing on the server.'],
   chatgpt_proxy_required: ['Проверьте GATEWAY_EGRESS_PROXY у API и worker.', 'Check GATEWAY_EGRESS_PROXY on the API and worker.'],
-  chatgpt_scope: ['Аккаунт не предоставил право использования плана. Повторите вход с согласием.', 'Plan usage was not granted. Sign in again and check permissions.'],
+  chatgpt_scope: ['Аккаунт не предоставил право использования плана. Повторите вход и проверьте права аккаунта.', 'Plan usage was not granted. Sign in again and check permissions.'],
   chatgpt_state: ['Попытка истекла или открыта в другой сессии. Начните вход заново.', 'Expired attempt or wrong session. Start sign-in again.'],
   chatgpt_cancelled: ['Вход отменён.', 'Sign-in cancelled.'],
   callback_timeout: ['Возврат из браузера не получен. Повторите вход.', 'No browser callback. Sign in again.'],

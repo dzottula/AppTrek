@@ -912,7 +912,6 @@ export const en: Record<TranslationKey, string> = {
   'models.unavailable.model_disabled': 'model disabled',
   'models.unavailable.provider_missing': 'provider missing',
   'models.unavailable.provider_disabled': 'provider disabled',
-  'models.unavailable.consent_required': 'shared ChatGPT Plan consent required',
   'models.unavailable.account_not_connected': 'ChatGPT account not connected',
   'models.unavailable.providers_unavailable': 'provider list failed to load',
   'models.providersLoadError':
@@ -1024,8 +1023,6 @@ export const en: Record<TranslationKey, string> = {
   'chatplan.project': 'Project',
   'chatplan.colleague': 'Colleague',
   'chatplan.model': 'Model',
-  'chatplan.consent': 'I allow this server to store encrypted tokens and use my subscription for authorized requests.',
-  'chatplan.consentRequired': 'Confirm the consent first.',
   'chatplan.authorize': 'Sign in',
   'chatplan.codeHint': 'One-time code: open the authorization page and enter this code.',
   'chatplan.copyCode': 'Copy code',

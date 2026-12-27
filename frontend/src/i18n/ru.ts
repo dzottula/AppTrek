@@ -911,7 +911,6 @@ export const ru = {
   'models.unavailable.model_disabled': 'модель отключена',
   'models.unavailable.provider_missing': 'провайдер не найден',
   'models.unavailable.provider_disabled': 'провайдер отключён',
-  'models.unavailable.consent_required': 'нужно общее согласие на ChatGPT Plan',
   'models.unavailable.account_not_connected': 'аккаунт ChatGPT не подключён',
   'models.unavailable.providers_unavailable': 'список провайдеров не загрузился',
   'models.providersLoadError':
@@ -1023,8 +1022,6 @@ export const ru = {
   'chatplan.project': 'Проект',
   'chatplan.colleague': 'Коллега',
   'chatplan.model': 'Модель',
-  'chatplan.consent': 'Разрешаю хранить зашифрованные токены на этом сервере и использовать подписку для разрешённых запросов.',
-  'chatplan.consentRequired': 'Сначала подтвердите согласие.',
   'chatplan.authorize': 'Авторизоваться',
   'chatplan.codeHint': 'Одноразовый код: откройте страницу авторизации и введите этот код.',
   'chatplan.copyCode': 'Скопировать код',

@@ -5,7 +5,6 @@ export type ModelUnavailableReason =
   | 'model_disabled'
   | 'provider_missing'
   | 'provider_disabled'
-  | 'consent_required'
   | 'account_not_connected'
   | 'providers_unavailable';
 
@@ -21,7 +20,6 @@ export const MODEL_UNAVAILABLE_KEYS: Record<
   model_disabled: 'models.unavailable.model_disabled',
   provider_missing: 'models.unavailable.provider_missing',
   provider_disabled: 'models.unavailable.provider_disabled',
-  consent_required: 'models.unavailable.consent_required',
   account_not_connected: 'models.unavailable.account_not_connected',
   providers_unavailable: 'models.unavailable.providers_unavailable',
 };
@@ -50,8 +48,6 @@ export function modelOptionsAvailability(
         state = { available: false, reason: 'provider_missing' };
       } else if (!provider.is_enabled) {
         state = { available: false, reason: 'provider_disabled' };
-      } else if (provider.kind === 'chatgpt_plan' && !provider.shared_consent) {
-        state = { available: false, reason: 'consent_required' };
       } else if (
         provider.kind === 'chatgpt_plan' &&
         !provider.account_connected

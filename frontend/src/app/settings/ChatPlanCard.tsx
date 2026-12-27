@@ -88,7 +88,6 @@ export function ChatPlanFields({ accountId, enabled, name, timeout, lock, onSave
   const [confirmLogin, setConfirmLogin] = useState(false);
   const [status, setStatus] = useState<ChatPlanStatus>();
   const [step, setStep] = useState<Step>({ kind: 'idle' });
-  const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState<'' | 'revocation_pending'>('');
@@ -146,7 +145,6 @@ export function ChatPlanFields({ accountId, enabled, name, timeout, lock, onSave
     if (!aliveRef.current) return;
     clearOperation();
     setStep({kind: 'idle'});
-    setConsent(false);
     setConfirmLogin(false);
     await onConnected(result.provider_id, result.catalog_ok);
     if (accountId && aliveRef.current) await refresh();
@@ -307,7 +305,6 @@ export function ChatPlanFields({ accountId, enabled, name, timeout, lock, onSave
   }
 
   function start() {
-    if (!consent) return;
     setConfirmLogin(false);
     setError('');
     setNotice('');
@@ -315,7 +312,7 @@ export function ChatPlanFields({ accountId, enabled, name, timeout, lock, onSave
     void (async () => {
       try {
         const started = await accountRequest<ChatPlanStartResponse>(account, 'start', {
-          consent: true, shared: true,
+          consent: true,
         });
         if (!aliveRef.current) return;
         operationRef.current = started.operation_id;
@@ -353,7 +350,6 @@ export function ChatPlanFields({ accountId, enabled, name, timeout, lock, onSave
         // Отмена — локальное действие: исходное состояние показываем всегда.
       }
       setStep({ kind: 'idle' });
-      setConsent(false);
       setCopied(false);
     },
     [clearOperation, account, stopTimers],
@@ -366,7 +362,6 @@ export function ChatPlanFields({ accountId, enabled, name, timeout, lock, onSave
       stopTimers();
       clearOperation();
       setStep({ kind: 'idle' });
-      setConsent(false);
       setConfirmLogin(false);
       setNotice(result.revocation_pending ? 'revocation_pending' : '');
       await refresh();
@@ -384,20 +379,9 @@ export function ChatPlanFields({ accountId, enabled, name, timeout, lock, onSave
 
   const blockedReason = error || status?.reason;
   const isConnected = Boolean(status?.connected);
-  const upgrade = isConnected && !status?.needs_login && status?.shared_consent === false && !!status.consent_version;
-  async function confirmScope() {
-    if (!upgrade || !consent || busy) return;
-    dismissConsent();
-    await perform(async () => {
-      await accountRequest(account, 'confirm-scope', {consent: true, shared: true, consent_version: status.consent_version});
-      await refresh();
-      await onSaved();
-    });
-  }
-  const canLogin = !isConnected || status?.needs_login || status?.shared_consent === false;
-  function dismissConsent() {
+  const canLogin = !isConnected || status?.needs_login;
+  function dismissLogin() {
     setConfirmLogin(false);
-    setConsent(false);
   }
   return (
     <div className="pm-field" data-testid="chatplan-card">
@@ -432,20 +416,14 @@ export function ChatPlanFields({ accountId, enabled, name, timeout, lock, onSave
           data-testid="chatplan-authorize">{isConnected && !status?.needs_login
             ? (ru ? 'Разрешить использование коллегами' : 'Allow colleagues to use this account') : t('chatplan.authorize')}</Button>
       )}
-      <Dialog open={step.kind === 'idle' && confirmLogin} onClose={dismissConsent} title={t('chatplan.authorize')}>
-          {upgrade ? <p>{ru
-            ? 'Внутренние коллеги с назначенной моделью смогут расходовать лимит этой подписки во всех проектах, где у них есть доступ. Права участников сохранятся.'
-            : 'Internal colleagues assigned this model can use your subscription quota in projects they can access. Memberships stay unchanged.'}</p> : <p>{ru
-            ? 'На странице подтверждения вы увидите Codex CLI. Вводите только код, полученный вами в AppTrek. После входа назначенные внутренние коллеги смогут расходовать лимит вашей подписки во всех доступных им проектах. Вход заменит прежний способ подключения.'
-            : 'The confirmation page identifies Codex CLI. Only enter the code you requested here. Assigned internal colleagues can use your subscription quota across their permitted projects. Signing in replaces the previous connection method.'}</p>}
-          <label className="pm-chatplan-consent">
-            <input type="checkbox" checked={consent} disabled={busy} onChange={(e) => setConsent(e.target.checked)} />
-            <span>{t('chatplan.consent')}</span>
-          </label>
-          {step.kind === 'idle' && <Button data-testid="chatplan-start" disabled={!enabled || !consent || busy} onClick={upgrade ? () => void confirmScope() : start}>
-            {upgrade ? (ru ? 'Подтвердить' : 'Confirm') : ru ? 'Получить код' : 'Get code'}
+      <Dialog open={step.kind === 'idle' && confirmLogin} onClose={dismissLogin} title={t('chatplan.authorize')}>
+          <p>{ru
+            ? 'На странице подтверждения вы увидите Codex CLI. Вводите только код, полученный вами в AppTrek. Сервер сохранит токены в зашифрованном виде. После входа назначенные внутренние коллеги смогут расходовать лимит вашей подписки во всех доступных им проектах. Вход заменит прежний способ подключения.'
+            : 'The confirmation page identifies Codex CLI. Only enter the code you requested here. The server stores encrypted tokens. Assigned internal colleagues can use your subscription quota across their permitted projects. Signing in replaces the previous connection method.'}</p>
+          {step.kind === 'idle' && <Button data-testid="chatplan-start" disabled={!enabled || busy} onClick={start}>
+            {ru ? 'Получить код' : 'Get code'}
           </Button>}
-          <Button onClick={dismissConsent}>{t('common.cancel')}</Button>
+          <Button onClick={dismissLogin}>{t('common.cancel')}</Button>
       </Dialog>
 
       {step.kind === 'waiting' && (
@@ -507,7 +485,7 @@ export function ChatPlanFields({ accountId, enabled, name, timeout, lock, onSave
           <div className="log-tools">
             <Button
               variant="primary"
-              disabled={!enabled || !consent || busy}
+              disabled={!enabled || busy}
               onClick={start}
               data-testid="chatplan-retry"
             >

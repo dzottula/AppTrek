@@ -472,7 +472,6 @@ export type RunPurpose = 'chat' | 'proposal' | 'summary' | 'review';
 export type ModelAuthMethod = 'none' | 'api_key' | 'account';
 
 export interface ModelProvider {
-  shared_consent?: boolean;
   account_connected?: boolean;
   id: string;
   name: string;

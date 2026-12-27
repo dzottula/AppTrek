@@ -1917,25 +1917,17 @@ describe('settings: ChatGPT plan device-code sign-in', () => {
     expect(api.patchModelProvider).not.toHaveBeenCalled();
   });
 
-  it('confirms the saved account scope once without requesting a device code', async () => {
+  it('uses a connected account without an extra authorization step', async () => {
     const user = userEvent.setup();
-    let shared = false;
-    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
-      if (url.endsWith('/confirm-scope')) {
-        expect(JSON.parse(String(init.body))).toEqual({consent: true, shared: true, consent_version: 'version-one'});
-        shared = true;
-      }
-      return new Response(JSON.stringify({enabled:true, connected:true, shared_consent:shared, consent_version:'version-one'}));
+    const fetchMock = vi.fn(async (_url: string) => {
+      return new Response(JSON.stringify({enabled:true, connected:true}));
     });
     vi.stubGlobal('fetch', fetchMock);
     renderAt('/settings?section=models', deviceApi());
     await user.click(await screen.findByTestId('provider-row-plan1'));
-    await user.click(await screen.findByTestId('chatplan-authorize'));
-    expect(screen.getByTestId('chatplan-start')).toBeDisabled();
-    await user.click(screen.getByRole('checkbox', {name: ru['chatplan.consent']}));
-    await user.click(screen.getByTestId('chatplan-start'));
-    await waitFor(() => expect(shared).toBe(true));
-    expect(fetchMock.mock.calls.every(([url]) => url.endsWith('/status') || url.endsWith('/confirm-scope'))).toBe(true);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    expect(screen.queryByTestId('chatplan-authorize')).toBeNull();
+    expect(fetchMock.mock.calls.every(([url]) => url.endsWith('/status'))).toBe(true);
   });
 
   it('offers sign-in in the shared Responses form without requiring a project', async () => {
@@ -1950,7 +1942,6 @@ describe('settings: ChatGPT plan device-code sign-in', () => {
     await user.selectOptions(screen.getByLabelText(ru['models.authLabel']), 'account');
     expect(screen.queryByLabelText(ru['models.apiKey'])).not.toBeInTheDocument();
     expect(await screen.findByTestId('chatplan-authorize')).toBeEnabled();
-    expect(screen.queryByText(ru['chatplan.consent'])).not.toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -1978,12 +1969,9 @@ describe('settings: ChatGPT plan device-code sign-in', () => {
 
     await user.click(await screen.findByTestId('provider-row-plan1'));
     await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
-    expect(screen.queryByText(ru['chatplan.consent'])).not.toBeInTheDocument();
     await user.click(await screen.findByTestId('chatplan-authorize'));
-    const consent = screen.getByRole('checkbox', { name: ru['chatplan.consent'] });
     const startButton = screen.getByTestId('chatplan-start');
-    expect(startButton).toBeDisabled();
-    await user.click(consent);
+    expect(startButton).toBeEnabled();
     await user.click(startButton);
     expect(await screen.findByTestId('chatplan-code')).toHaveTextContent('WXYZ-9876');
     const open = screen.getByTestId('chatplan-open');
@@ -2040,13 +2028,11 @@ describe('settings: ChatGPT plan device-code sign-in', () => {
     await user.click(await screen.findByTestId('provider-row-plan1'));
     await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
     await user.click(await screen.findByTestId('chatplan-authorize'));
-    await user.click(screen.getByRole('checkbox', { name: ru['chatplan.consent'] }));
     await user.click(screen.getByTestId('chatplan-start'));
     const details = (await screen.findByText(/Аккаунт · Вход выполнен/, {}, {timeout: 5000})).closest('details');
     expect(details).not.toHaveAttribute('open');
     expect(details).toHaveTextContent('owner@example.com');
     expect(screen.queryByText(ru['chatplan.toDiscussions'])).not.toBeInTheDocument();
-    expect(screen.queryByText(ru['chatplan.consent'])).not.toBeInTheDocument();
     expect(screen.queryByTestId('chatplan-assign')).not.toBeInTheDocument();
     expect(fetchMock.mock.calls.every(([url]) => url.includes('/model-accounts/plan1/'))).toBe(true);
     // No manual-model advice for the account provider.
@@ -2079,7 +2065,6 @@ describe('settings: ChatGPT plan device-code sign-in', () => {
     await user.click(await screen.findByTestId('provider-row-plan1'));
     await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
     await user.click(await screen.findByTestId('chatplan-authorize'));
-    await user.click(screen.getByRole('checkbox', { name: ru['chatplan.consent'] }));
     await user.click(screen.getByTestId('chatplan-start'));
     const ended = await screen.findByTestId('chatplan-ended');
     expect(ended).toHaveTextContent(ru['chatplan.expired']);
@@ -2115,7 +2100,6 @@ describe('settings: ChatGPT plan device-code sign-in', () => {
     await user.click(await screen.findByTestId('provider-row-plan1'));
     await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
     await user.click(await screen.findByTestId('chatplan-authorize'));
-    await user.click(screen.getByRole('checkbox', { name: ru['chatplan.consent'] }));
     await user.click(screen.getByTestId('chatplan-start'));
     expect(await screen.findByTestId('chatplan-code')).toBeInTheDocument();
     await user.click(screen.getByTestId('chatplan-cancel'));

@@ -619,7 +619,7 @@ describe('global team page', () => {
             display_name: 'Llama 3',
           }),
           makeConfig({
-            id: 'cfg-consent',
+            id: 'cfg-disconnected',
             provider_id: 'prov-plan',
             model_id: 'gpt-5',
             display_name: 'GPT 5',
@@ -643,15 +643,13 @@ describe('global team page', () => {
             id: 'prov-plan',
             name: 'ChatGPT Plan',
             kind: 'chatgpt_plan',
-            shared_consent: false,
             account_connected: false,
           }),
           makeProvider({
             id: 'prov-plan-ok',
             name: 'ChatGPT Plan',
             kind: 'chatgpt_plan',
-            shared_consent: true,
-            account_connected: false,
+            account_connected: true,
           }),
           makeProvider({ id: 'prov-off', name: 'Old', is_enabled: false }),
         ]),
@@ -664,6 +662,7 @@ describe('global team page', () => {
     // В форме создания только активные модели: заблокированных строк и причин нет.
     expect(options.map((option) => option.textContent)).toEqual([
       'Qwen (qwen4-35b-a3b)',
+      'GPT 5 mini (gpt-5-mini)',
     ]);
     expect(options[0].disabled).toBe(false);
     expect(options.every((option) => !option.hasAttribute('data-reason'))).toBe(true);
