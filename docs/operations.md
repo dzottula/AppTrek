@@ -57,3 +57,17 @@ The first command also verifies the backup. Retain the UTC stamp and a trusted c
 Verification uses the archived image IDs already present locally, a new database in RAM (512 MiB data, 64 MiB UI), a closed loopback namespace, no worker, no published ports and no outbound connections. It restores the custom dump, compares all row hashes, restarts PostgreSQL, reapplies migrations of the matching image, verifies encrypted values without printing them and checks API and static assets. Inspect open assignments before recovery. Increase RAM limits with a reviewed change for larger deployments.
 
 On a replacement isolated host verify the trusted manifest first. Decrypt images.tar.gpg directly into docker image load using gpg --decrypt with a protected passphrase file. Run verify. Restore instance.tar.gpg only to protected storage, check file permissions, database roles and exact keys before starting anything. Stream db.dump.gpg to pg_restore --exit-on-error --no-owner --no-acl on an empty database with the intended owner. The encrypted runtime.gpg contains an emergency copy of effective application keys and version. Do not display it. Check counts, links, API readiness and assets. Reconcile pending work against external facts before enabling any worker or traffic. Never start a second executor on the same assignments. Keep the old installation isolated until acceptance.
+
+## Reviewing historical response limits
+
+Run python -m app.cli.output_upgrade with the maintenance database connection
+for a read-only inventory. Treat the output as private. Compare each saved
+value to the installation history and provider specifications. A value of
+1024 alone is insufficient evidence of an obsolete default. Keep real limits.
+Back up the database, verify restoration and drain callers before applying.
+Use --apply FINGERPRINT with one --clear UUID per approved record. Review
+again on a version conflict. The transaction appends replacement revisions,
+retains old snapshots, and journals affected IDs. Repeat the inventory after
+commit. For rollback before reopening traffic restore the verified backup
+and previous application image together. After reopening, use a reviewed
+forward correction to preserve intervening user changes.

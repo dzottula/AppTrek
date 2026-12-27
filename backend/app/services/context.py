@@ -157,7 +157,10 @@ def build_context(
         else settings.colleague_context_reserve_tokens
     )
     schemas = _estimate_tokens(json.dumps(tools, ensure_ascii=False), divisor) if tools else 0
-    budget_chars = max(0, (token_limit - reserve - schemas) * divisor - len(POLICY_TEXT) - 500)
+    from app.services.output_limits import weighted_chars
+    usable = int((token_limit - reserve - settings.gateway_token_safety_tokens)
+                 / (1 + settings.gateway_token_safety_ratio))
+    budget_chars = max(0, (usable - schemas) * divisor - weighted_chars(POLICY_TEXT, divisor) - 500)
 
     blocks: list[_Block] = []
 
@@ -281,11 +284,23 @@ def build_context(
             )
         )
 
-    used = 0
+    if trigger_message.id not in messages_by_id:
+        # Keep the triggering request even if newer messages filled the history page.
+        required = db.scalar(history.where(Message.id == trigger_message.id))
+        if required is not None:
+            messages_by_id[required.id] = required
+            handles.update(_message_author_handles(db, [required]))
+            blocks.append(_Block(kind="discussion_message", item_id=str(required.id),
+                                 revision=required.current_revision_number,
+                                 sha256=_digest(required.body or ""), text=required.body or "",
+                                 priority=3, order=-float(required.number),
+                                 section="discussion", mandatory=True))
+
+    used = sum(weighted_chars(block.text, divisor) for block in blocks if block.mandatory)
     kept: list[_Block] = []
     dropped: list[_Block] = []
     for block in sorted(blocks, key=lambda item: (item.priority, item.order)):
-        cost = len(block.text)
+        cost = 0 if block.mandatory else weighted_chars(block.text, divisor)
         if block.mandatory or used + cost <= budget_chars:
             used += cost
             kept.append(block)

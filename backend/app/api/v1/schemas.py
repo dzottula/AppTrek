@@ -431,7 +431,7 @@ class ModelProviderCreateRequest(BaseModel):
     base_url: Annotated[str, Field(min_length=1, max_length=500)]
     api_key: Annotated[str | None, Field(default=None, max_length=4096)] = None
     timeout_seconds: int = Field(default=30, ge=1, le=600)
-    max_output_tokens: int | None = Field(default=None, ge=1, le=200000)
+    max_output_tokens: None = Field(default=None, description="Automatic output only. Omit or send null.")
     allow_unknown_cost: bool = False
     unknown_cost_reserve: float = Field(default=0, ge=0)
 
@@ -445,7 +445,7 @@ class ModelProviderPatchRequest(BaseModel):
     base_url: Annotated[str, Field(min_length=1, max_length=500)] | None = None
     api_key: Annotated[str | None, Field(default=None, max_length=4096)] = None
     timeout_seconds: int | None = Field(default=None, ge=1, le=600)
-    max_output_tokens: int | None = Field(default=None, ge=1, le=200000)
+    max_output_tokens: None = Field(default=None, description="Automatic output only. Omit or send null.")
     is_enabled: bool | None = None
     allow_unknown_cost: bool | None = None
     unknown_cost_reserve: float | None = Field(default=None, ge=0)
@@ -484,7 +484,7 @@ class ModelConfigCreateRequest(BaseModel):
     capabilities: dict = Field(default_factory=dict)
     context_window: int = Field(default=8192, ge=1, le=2000000)
     context_window_declared: int | None = Field(default=None, ge=1, le=2000000)
-    max_output_tokens: int | None = Field(default=None, ge=1, le=200000)
+    max_output_tokens: None = Field(default=None, description="Automatic output only. Omit or send null.")
     is_default: bool = False
     cost_input_per_1k: float | None = Field(default=None, ge=0)
     cost_output_per_1k: float | None = Field(default=None, ge=0)
@@ -500,7 +500,7 @@ class ModelConfigPatchRequest(BaseModel):
     capabilities: dict | None = None
     context_window: int | None = Field(default=None, ge=1, le=2000000)
     context_window_declared: int | None = Field(default=None, ge=1, le=2000000)
-    max_output_tokens: int | None = Field(default=None, ge=1, le=200000)
+    max_output_tokens: None = Field(default=None, description="Automatic output only. Omit or send null.")
     is_default: bool | None = None
     is_enabled: bool | None = None
     cost_input_per_1k: float | None = Field(default=None, ge=0)
@@ -530,7 +530,7 @@ class ColleagueCreateRequest(BaseModel):
     persona_text: Annotated[str | None, Field(min_length=1)] = None
     model_config_id: uuid.UUID | None = None
     temperature: float = Field(default=0.7, ge=0, le=2)
-    max_tokens: int | None = Field(default=None, ge=1, le=200000)
+    max_tokens: None = Field(default=None, description="Automatic output only. Omit or send null.")
     # DOG-01: informational external fields (external colleagues only).
     external_model: Annotated[str | None, Field(default=None, max_length=200)] = None
     external_harness: Annotated[str | None, Field(default=None, max_length=200)] = None
@@ -565,7 +565,7 @@ class ColleagueRevisionCreateRequest(BaseModel):
     persona_text: Annotated[str, Field(min_length=1)]
     model_config_id: uuid.UUID | None = None
     temperature: float = Field(default=0.7, ge=0, le=2)
-    max_tokens: int | None = Field(default=None, ge=1, le=200000)
+    max_tokens: None = Field(default=None, description="Automatic output only. Omit or send null.")
 
 
 class CompleteRequest(BaseModel):
@@ -576,7 +576,7 @@ class CompleteRequest(BaseModel):
     project_id: uuid.UUID | None = None
     model_config_id: uuid.UUID | None = None
     temperature: float | None = Field(default=None, ge=0, le=2)
-    max_tokens: int | None = Field(default=None, ge=1, le=200000)
+    max_tokens: None = Field(default=None, description="Automatic output only. Omit or send null.")
 
 
 class BudgetUpsertRequest(BaseModel):

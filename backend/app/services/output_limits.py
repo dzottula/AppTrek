@@ -253,6 +253,10 @@ def resolve_output_limit(
             return failed("input_does_not_fit", remainder=remainder, passport=passport,
                           technical=collected)
 
+        if remainder < profile.min_output:
+            return failed("output_below_protocol_minimum", remainder=remainder,
+                          passport=passport, technical=collected)
+
     # When the model's own output ceiling is unknown, prefer the protocol's own
     # choice (omitted parameter) with the window remainder as the billing
     # bound; never send a value that might exceed a ceiling we do not know.
@@ -285,9 +289,9 @@ def resolve_output_limit(
                 min_output=profile.min_output,
                 error=None,
             )
-        # A mandatory field without a known ceiling: the remainder is the only
-        # confirmed range the route offers.
-        bounds = [(remainder, "window_remainder")]
+        # A shared window alone cannot establish an independent output maximum.
+        return failed("limit_data_unavailable", remainder=remainder, passport=None,
+                      technical=collected)
 
     if not bounds:
         return failed("limit_data_unavailable", remainder=remainder, passport=passport,
@@ -336,6 +340,17 @@ _TOOL_CALL_OVERHEAD = 4
 _TOOL_RESULT_OVERHEAD = 4
 
 
+def weighted_chars(text: str, divisor: int) -> int:
+    """Estimate mixed scripts without pricing Cyrillic as four letters/token.
+
+    ASCII uses the configured divisor. Budget one token per non-ASCII
+    character, two for supplementary characters such as emoji.
+    """
+    if text.isascii():
+        return len(text)
+    return sum(1 if c.isascii() else divisor * (1 + (ord(c) > 65535)) for c in text)
+
+
 def estimate_input_tokens(
     protocol: str,
     messages: Sequence[Mapping[str, Any]],
@@ -361,17 +376,17 @@ def estimate_input_tokens(
         if role == "system":
             system_parts.append(text)
             continue
-        chars += len(text)
+        chars += weighted_chars(text, divisor)
         if message.get("tool_calls"):
-            chars += len(json.dumps(message["tool_calls"], ensure_ascii=False, sort_keys=True))
+            chars += weighted_chars(json.dumps(message["tool_calls"], ensure_ascii=False, sort_keys=True), divisor)
             overhead += _TOOL_CALL_OVERHEAD * len(message["tool_calls"])
         if role == "tool":
             chars += len(str(message.get("tool_call_id") or ""))
             overhead += _TOOL_RESULT_OVERHEAD
     if system_parts:
-        chars += len("\n".join(system_parts))
+        chars += weighted_chars("\n".join(system_parts), divisor)
     if tools:
-        chars += len(json.dumps(list(tools), ensure_ascii=False, sort_keys=True))
+        chars += weighted_chars(json.dumps(list(tools), ensure_ascii=False, sort_keys=True), divisor)
         overhead += _TOOL_OVERHEAD * len(tools)
     return math.ceil(chars / divisor) + overhead
 

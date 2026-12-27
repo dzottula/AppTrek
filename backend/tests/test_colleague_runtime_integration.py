@@ -239,21 +239,40 @@ def _create_config(client: TestClient, csrf: str, provider_id: str) -> dict:
     return response.json()["config"]
 
 
+from contextlib import contextmanager
+
+
+@contextmanager
+def _legacy_revision_cap(value):
+    """Populate an existing-installation fixture before immutable INSERT."""
+    from app.models.gateway import ColleagueRevision
+    from sqlalchemy import event
+
+    def seed(mapper, connection, target):
+        target.max_tokens = value
+
+    event.listen(ColleagueRevision, "before_insert", seed)
+    try:
+        yield
+    finally:
+        event.remove(ColleagueRevision, "before_insert", seed)
+
+
 def _create_colleague(
     client: TestClient, csrf: str, config_id: str, handle: str = "alice"
 ) -> dict:
-    response = client.post(
-        "/api/v1/colleagues",
-        json={
-            "name": "Alice",
-            "handle": handle,
-            "role": "developer",
-            "persona_text": "You are Alice, a careful engineer.",
-            "model_config_id": config_id,
-            "max_tokens": 128,
-        },
-        headers={"X-CSRF-Token": csrf},
-    )
+    with _legacy_revision_cap(128):
+        response = client.post(
+            "/api/v1/colleagues",
+            json={
+                "name": "Alice",
+                "handle": handle,
+                "role": "developer",
+                "persona_text": "You are Alice, a careful engineer.",
+                "model_config_id": config_id,
+            },
+            headers={"X-CSRF-Token": csrf},
+        )
     assert response.status_code == 201, response.text
     return response.json()["colleague"]
 

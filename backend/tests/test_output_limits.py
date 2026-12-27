@@ -143,23 +143,25 @@ def test_unknown_maximum_is_left_to_the_protocol_with_a_billing_bound(kind: str)
     assert result.allowed_output is None
     assert result.omit_parameter is True
     assert result.source == "api_default"
+    full = resolve_output_limit(profile, input_tokens=100, safety_tokens=0, context_window=100)
+    assert full.error == "output_below_protocol_minimum"
     assert result.billed_upper_bound == 127000
     # Never an invented 1024, 8192 or a window fraction.
     assert result.allowed_output not in (1024, 8192)
 
 
-def test_mandatory_field_uses_the_confirmed_remainder_range() -> None:
+def test_mandatory_field_needs_confirmed_output_range() -> None:
     profile = profile_for(ANTHROPIC_MESSAGES)
     assert profile.parameter == "max_tokens" and profile.parameter_required
     result = resolve_output_limit(
         profile, input_tokens=1000, safety_tokens=0, context_window=200000, caps=()
     )
-    assert result.error is None
-    assert result.parameter_required is True
-    assert result.omit_parameter is False
-    assert result.allowed_output == 199000
-    assert result.source == "window_remainder"
-    assert result.billed_upper_bound == 199000
+    assert result.error == "limit_data_unavailable"
+    assert result.parameter_required
+    assert result.allowed_output is None
+    known = resolve_output_limit(profile, input_tokens=1000, safety_tokens=0,
+                                 context_window=200000, route_limit=32768)
+    assert known.allowed_output == known.billed_upper_bound == 32768
 
 
 @pytest.mark.parametrize("kind", sorted(PROFILES))
@@ -243,8 +245,8 @@ def test_estimate_counts_every_input_exactly_once() -> None:
         None,
         chars_per_token=4,
     )
-    assert more - less == 1000
-    assert less > 1000  # framing included
+    assert more - less == 4000
+    assert less > 4000  # framing included
 
 
 def test_compute_output_limit_applies_estimate_and_safety() -> None:

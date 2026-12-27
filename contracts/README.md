@@ -94,3 +94,16 @@ normal CSRF protection for changes. IDs refer to UUIDs, never mentions.
 - A document proposal decision requires the matching document_digest for
   approval. Losing the secretary role or changing the base invalidates
   application of the proposal. A later transfer back does not revive it.
+
+## Automatic response length
+
+Omit max_output_tokens on provider and model writes and max_tokens on
+colleague, revision and completion writes. Null is accepted for compatibility.
+On provider and model PATCH, null clears the saved manual value, omission
+preserves it. Numeric overrides return HTTP 422. Read responses retain old
+values to explain historical limits. A null limits.max_output.effective
+means the maximum is unknown before the request. Completion responses
+include limits with estimated input, margin, source, allowed_output and
+billed_upper_bound. Actual usage is on the run. With no known ceiling,
+optional output fields are omitted. Mandatory fields require a confirmed
+ceiling, otherwise limit_data_unavailable is returned before inference.

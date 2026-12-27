@@ -307,12 +307,12 @@ def test_plan_provider_pause_keeps_the_binding_and_allows_name_timeout_and_enabl
 
     changed = client.patch(url, json={"timeout_seconds": 5}, headers=headers)
     assert changed.json()["provider"]["timeout_seconds"] == 5
+    assert client.patch(url, json={"max_output_tokens": 2048}, headers=headers).status_code == 422
     # Account secrets and endpoint remain pinned.
     for body in (
         {"base_url": "http://127.0.0.1:9999/v1"},
         {"kind": "openai_compatible"},
         {"api_key": "secret"},
-        {"max_output_tokens": 2048},
         {"allow_unknown_cost": True},
         {"unknown_cost_reserve": 1.0},
     ):
@@ -410,14 +410,14 @@ def test_plan_model_allows_enablement_and_limits_only(
     assert enabled.status_code == 200, enabled.text
     assert enabled.json()["config"]["is_enabled"] is False
     limits = client.patch(url, json={
-        "context_window": 4096, "context_window_declared": 8192, "max_output_tokens": 512,
+        "context_window": 4096, "context_window_declared": 8192, "max_output_tokens": None,
     }, headers=headers)
     assert limits.status_code == 200, limits.text
     payload = limits.json()["config"]
     assert (payload["context_window"], payload["context_window_declared"],
-            payload["max_output_tokens"]) == (4096, 8192, 512)
+            payload["max_output_tokens"]) == (4096, 8192, None)
     assert payload["limits"]["effective_context"] == 4096
-    assert payload["limits"]["max_output"]["model"] == 512
+    assert payload["limits"]["max_output"]["model"] is None
 
     # The declared maximum still bounds the chosen window.
     exceeds = client.patch(url, json={"context_window": 16384}, headers=headers)

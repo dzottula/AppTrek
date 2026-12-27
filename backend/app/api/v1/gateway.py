@@ -414,6 +414,7 @@ def patch_model_provider(
     _require_admin(db, principal)
     settings: Settings = get_settings(request)
     provider = _provider_or_404(db, provider_id)
+    old_route = (provider.kind, provider.base_url)
     if body.switch_to_key:
         if (provider.kind != plan_chat.KIND or body.kind != "openai_responses"
                 or not body.api_key or not body.api_key.strip() or not body.base_url
@@ -488,6 +489,11 @@ def patch_model_provider(
             )
     if provider.kind != "openai_compatible" and not provider.api_key_encrypted:
         chat_oauth.deny("api_key_required", 422)
+    if old_route != (provider.kind, provider.base_url):
+        for config in db.scalars(select(ModelConfig).where(ModelConfig.provider_id == provider.id)):
+            config.reported_output = config.runtime_context = None
+            if not config.manual_context:
+                config.context_window_declared = None
     if body.timeout_seconds is not None:
         provider.timeout_seconds = body.timeout_seconds
     if "max_output_tokens" in body.model_fields_set:
@@ -1885,7 +1891,7 @@ def complete_colleague(
         },
     )
     db.commit()
-    return {"run": model_run_dict(run), "content": result["content"]}
+    return {"run": model_run_dict(run), "content": result["content"], "limits": result["limits"]}
 
 
 # --- Runs ------------------------------------------------------------------

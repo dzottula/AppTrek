@@ -218,7 +218,6 @@ def _create_colleague(
             "role": role,
             "persona_text": persona_text,
             "model_config_id": config_id,
-            "max_tokens": 128,
         },
         headers={"X-CSRF-Token": csrf},
     )
@@ -247,7 +246,6 @@ def _append_revision(
             "persona_text": "You are Alice v2, on a new model.",
             "model_config_id": config_id,
             "temperature": 0.4,
-            "max_tokens": 256,
         },
         headers={"X-CSRF-Token": csrf},
     )
@@ -433,7 +431,7 @@ def test_identity_is_permanent_across_model_switch(client, csrf_and_owner):
     assert revision["revision_number"] == 2
     assert revision["model_config_id"] == config_b["id"]
     assert revision["temperature"] == "0.4"
-    assert revision["max_tokens"] == 256
+    assert revision["max_tokens"] is None
 
     current = client.get(f"/api/v1/colleagues/{colleague['id']}").json()[
         "colleague"
@@ -452,7 +450,7 @@ def test_identity_is_permanent_across_model_switch(client, csrf_and_owner):
     assert first["model_config_id"] == config_a["id"]
     assert first["persona_text"] == SECRET_PERSONA
     assert first["temperature"] == "0.700"
-    assert first["max_tokens"] == 128
+    assert first["max_tokens"] is None
     assert revisions[0]["persona_text"] != SECRET_PERSONA
 
 
@@ -474,7 +472,7 @@ def test_run_stays_on_pinned_revision_after_active_revision_switch(
         "model_config_id": config_a["id"],
         "provider_id": provider["id"],
         "requested_model_id": MODEL_A,
-        "params": {"temperature": 0.7, "max_tokens": 128,
+        "params": {"temperature": 0.7, "max_tokens": None,
                    "context_window": 8192},
     }
 

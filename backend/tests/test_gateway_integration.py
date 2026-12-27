@@ -247,7 +247,6 @@ def _create_colleague(
             "role": "developer",
             "persona_text": "You are Alice.",
             "model_config_id": model_config_id,
-            "max_tokens": 64,
         },
         headers={"X-CSRF-Token": csrf},
     )
@@ -989,7 +988,6 @@ def test_revisions_are_append_only_and_switch_active_model(client: TestClient):
         json={
             "persona_text": "You are Alice v2.",
             "model_config_id": second["id"],
-            "max_tokens": 128,
         },
         headers={"X-CSRF-Token": csrf},
     )
@@ -1043,7 +1041,6 @@ def test_disabled_provider_model_cannot_be_assigned_to_colleague(client: TestCli
             "role": "developer",
             "persona_text": "You are Bob.",
             "model_config_id": config["id"],
-            "max_tokens": 64,
         },
         headers={"X-CSRF-Token": csrf},
     )
@@ -1055,7 +1052,6 @@ def test_disabled_provider_model_cannot_be_assigned_to_colleague(client: TestCli
         json={
             "persona_text": "You are Alice v2.",
             "model_config_id": config["id"],
-            "max_tokens": 128,
         },
         headers={"X-CSRF-Token": csrf},
     )
@@ -1357,21 +1353,40 @@ def _patch_config(client: TestClient, csrf: str, config_id: str, **patch) -> dic
     return response.json()["config"]
 
 
+from contextlib import contextmanager
+
+
+@contextmanager
+def _legacy_revision_cap(value):
+    """Populate an existing-installation fixture before immutable INSERT."""
+    from app.models.gateway import ColleagueRevision
+    from sqlalchemy import event
+
+    def seed(mapper, connection, target):
+        target.max_tokens = value
+
+    event.listen(ColleagueRevision, "before_insert", seed)
+    try:
+        yield
+    finally:
+        event.remove(ColleagueRevision, "before_insert", seed)
+
+
 def _colleague_with_limit(
     client: TestClient, csrf: str, config_id: str, max_tokens: int, handle: str
 ) -> dict:
-    response = client.post(
-        "/api/v1/colleagues",
-        json={
-            "name": "Bob",
-            "handle": handle,
-            "role": "developer",
-            "persona_text": "You are Bob.",
-            "model_config_id": config_id,
-            "max_tokens": max_tokens,
-        },
-        headers={"X-CSRF-Token": csrf},
-    )
+    with _legacy_revision_cap(max_tokens):
+        response = client.post(
+            "/api/v1/colleagues",
+            json={
+                "name": "Bob",
+                "handle": handle,
+                "role": "developer",
+                "persona_text": "You are Bob.",
+                "model_config_id": config_id,
+            },
+            headers={"X-CSRF-Token": csrf},
+        )
     assert response.status_code == 201, response.text
     return response.json()["colleague"]
 
@@ -1418,13 +1433,21 @@ def _listed_limits(client: TestClient, config_id: str) -> dict:
     return listed[config_id]["limits"]
 
 
+def _saved_cap(client, table, row_id, value):
+    assert table in ("model_provider", "model_config")
+    with client.app.state.engine.begin() as conn:
+        conn.execute(text(f"UPDATE {table} SET max_output_tokens=:cap WHERE id=:id"),
+                     {"cap": value, "id": row_id})
+
+
 def test_model_limits_are_returned_with_their_sources(client: TestClient):
     csrf, _ = _bootstrap(client)
     provider = _create_provider(client, csrf)
     for legacy in [provider]:
         assert legacy["max_output_tokens"] is None
         assert client.patch(f"/api/v1/model-providers/{legacy['id']}", json={"max_output_tokens": 1024},
-                            headers={"X-CSRF-Token": csrf}).status_code == 200
+                            headers={"X-CSRF-Token": csrf}).status_code == 422
+        _saved_cap(client, "model_provider", legacy["id"], 1024)
     response = client.post(
         "/api/v1/model-configs",
         json={
@@ -1433,13 +1456,14 @@ def test_model_limits_are_returned_with_their_sources(client: TestClient):
             "display_name": "Wide",
             "context_window": 131072,
             "context_window_declared": 200000,
-            "max_output_tokens": 4096,
         },
         headers={"X-CSRF-Token": csrf},
     )
     assert response.status_code == 201, response.text
     config = response.json()["config"]
     assert (config["context_window"], config["context_window_declared"]) == (131072, 200000)
+    _saved_cap(client, "model_config", config["id"], 4096)
+    config = _patch_config(client, csrf, config["id"], context_window=131072)
     assert config["max_output_tokens"] == 4096
     # LLM-01 §3.2: only the minimal working reserve is kept, capped by the
     # model ceiling; the passport maximum is not reserved from the prompt.
@@ -1604,13 +1628,14 @@ def test_model_limits_follow_the_bound_colleague_without_per_row_queries(
     for legacy in providers:
         assert legacy["max_output_tokens"] is None
         assert client.patch(f"/api/v1/model-providers/{legacy['id']}", json={"max_output_tokens": 1024},
-                            headers={"X-CSRF-Token": csrf}).status_code == 200
+                            headers={"X-CSRF-Token": csrf}).status_code == 422
+        _saved_cap(client, "model_provider", legacy["id"], 1024)
     configs = [
         _create_config(client, csrf, provider["id"], model_id=f"m-{outer}-{inner}")
         for outer, provider in enumerate(providers)
         for inner in range(3)
     ]
-    _create_colleague(client, csrf, configs[0]["id"])
+    _colleague_with_limit(client, csrf, configs[0]["id"], 64, "alice")
     _colleague_with_limit(client, csrf, configs[4]["id"], 512, "bob")
 
     statements: list[str] = []
@@ -1651,13 +1676,10 @@ def test_request_carries_the_effective_answer_limit(client: TestClient):
     headers = {"X-CSRF-Token": csrf}
 
     def provider_cap(value: int) -> None:
-        patched = client.patch(
-            provider_url, json={"max_output_tokens": value}, headers=headers
-        )
-        assert patched.status_code == 200, patched.text
+        _saved_cap(client, "model_provider", provider["id"], value)
 
     def model_cap(value: int | None) -> None:
-        assert client.patch(config_url, json={"max_output_tokens": value}, headers=headers).status_code == 200
+        _saved_cap(client, "model_config", config["id"], value)
 
     def chosen(value: int) -> None:
         assert client.patch(config_url, json={"context_window": value}, headers=headers).status_code == 200
@@ -1878,7 +1900,8 @@ def test_model_check_classifies_the_outcome_of_one_request(
     for legacy in [provider]:
         assert legacy["max_output_tokens"] is None
         assert client.patch(f"/api/v1/model-providers/{legacy['id']}", json={"max_output_tokens": 1024},
-                            headers={"X-CSRF-Token": csrf}).status_code == 200
+                            headers={"X-CSRF-Token": csrf}).status_code == 422
+        _saved_cap(client, "model_provider", legacy["id"], 1024)
     config = _create_config(client, csrf, provider["id"])
 
     response = client.post(
@@ -2125,7 +2148,7 @@ def test_model_check_respects_the_saved_answer_limit(client: TestClient):
 
     client.app.state.gateway_transport = httpx.MockTransport(transport)
     assert _check_model(client, csrf, config["id"])["ok"] is True
-    _patch_config(client, csrf, config["id"], max_output_tokens=64)
+    _saved_cap(client, "model_config", config["id"], 64)
     body = _check_model(client, csrf, config["id"])
     assert body["ok"] is True and body["limits"]["max_output"]["effective"] == 64
 
@@ -2212,3 +2235,171 @@ def test_provider_auth_methods_and_model_counts_follow_the_kind(client: TestClie
     assert (listed[compatible["id"]]["models_total"], listed[compatible["id"]]["models_enabled"]) == (
         2, 2,
     )
+
+
+def _legacy_installation(client):
+    from app.cli.output_upgrade import inventory
+    csrf, _ = _bootstrap(client)
+    provider = _create_provider(client, csrf)
+    config = _create_config(client, csrf, provider["id"])
+    _saved_cap(client, "model_provider", provider["id"], 1024)
+    colleague = _colleague_with_limit(client, csrf, config["id"], 1024, "legacy")
+    with client.app.state.sessionmaker() as db:
+        plan = inventory(db)
+    return colleague, config, plan["fingerprint"], {r["id"] for r in plan["records"]}
+
+
+def test_output_upgrade_rollback_and_concurrent_replay(client):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from app.cli.output_upgrade import inventory, apply_review
+    colleague, config, digest, ids = _legacy_installation(client)
+    sessions = client.app.state.sessionmaker
+    assert len(ids) == 2
+    with sessions() as db:
+        assert apply_review(db, digest, ids) == 2
+        db.rollback()
+        assert inventory(db)["fingerprint"] == digest
+    barrier = Barrier(2)
+
+    def update():
+        with sessions() as db, db.begin():
+            barrier.wait(timeout=10)
+            return apply_review(db, digest, ids)
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(lambda _: update(), range(2))) == [0, 2]
+    with sessions() as db:
+        assert inventory(db)["records"] == []
+        assert inventory(db)["historical_caps"] == 1
+        assert apply_review(db, digest, ids) == 0
+        assert db.execute(text("select revision_number, max_tokens from colleague_revision "
+                               "order by revision_number")).all() == [(1, 1024), (2, None)]
+        assert db.scalar(text("select count(*) from audit_event where action='output_limit.upgrade'")) == 2
+    assert _wire_limit(client, config, colleague) is None
+
+
+@pytest.mark.parametrize("operation", ["edit", "disable", "snapshot"])
+def test_output_upgrade_concurrent_writer(client, operation):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from app.cli.output_upgrade import apply_review
+    colleague, config, digest, ids = _legacy_installation(client)
+    sessions = client.app.state.sessionmaker
+    started = Event()
+
+    def upgrade():
+        with sessions() as other, other.begin():
+            started.set()
+            return apply_review(other, digest, ids)
+
+    with ThreadPoolExecutor(1) as pool, sessions() as db:
+        with db.begin():
+            if operation == "edit":
+                db.execute(text("update model_provider set max_output_tokens=4096"))
+            elif operation == "disable":
+                db.execute(text("update colleague set status='disabled'"))
+            else:
+                db.execute(text("lock table colleague in row exclusive mode"))
+                pinned = gateway_service.active_revision(db, uuid.UUID(colleague["id"]))
+                assert pinned.max_tokens == 1024
+            future = pool.submit(upgrade)
+            assert started.wait(10)
+        if operation != "snapshot":
+            with pytest.raises(ValueError, match="configuration changed"):
+                future.result(timeout=20)
+            assert db.scalar(text("select count(*) from colleague_revision")) == 1
+            if operation == "edit":
+                assert db.scalar(text("select max_output_tokens from model_provider")) == 4096
+            else:
+                assert db.scalar(text("select status from colleague")) == "disabled"
+        else:
+            assert future.result(timeout=20) == 2
+            assert pinned.max_tokens == 1024
+            assert gateway_service.active_revision(db, pinned.colleague_id).max_tokens is None
+
+
+def test_output_concurrent_budget(client):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    csrf, _ = _bootstrap(client)
+    response = client.put("/api/v1/budget", json={"limit_amount": 1.0, "currency": "USD"},
+                          headers={"X-CSRF-Token": csrf})
+    assert response.status_code == 200
+    both = Barrier(2)
+
+    def reserve():
+        with client.app.state.sessionmaker() as db:
+            both.wait(timeout=10)
+            try:
+                gateway_service._reserve_budgets(
+                    db, project_id=None, reserve=Decimal("0.75"), currency="USD")
+                return "reserved"
+            except gateway_service.BudgetError as exc:
+                return exc.reason
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(lambda _: reserve(), range(2))) == ["budget_exceeded", "reserved"]
+    assert Decimal(client.get("/api/v1/budget").json()["budget"]["spent_amount"]) == Decimal("0.75")
+
+
+@pytest.mark.parametrize("kind,field", [
+    ("openai_compatible", "max_tokens"),
+    ("openai_responses", "max_output_tokens"),
+    ("anthropic_messages", "max_tokens"),
+])
+def test_output_long_wire_and_truncation(client, kind, field):
+    csrf, _ = _bootstrap(client)
+    headers = {"X-CSRF-Token": csrf}
+    provider = client.post("/api/v1/model-providers", json={
+        "name": kind, "kind": kind, "base_url": FAKE_BASE_URL, "api_key": CHECK_SECRET,
+    }, headers=headers).json()["provider"]
+    config = _create_config(client, csrf, provider["id"])
+    _patch_config(client, csrf, config["id"], context_window=128000)
+    colleague = _create_colleague(client, csrf, config["id"])
+    seen = []
+    content = "long answer " * 9000
+
+    def serve(request):
+        wire = json.loads(request.content)
+        seen.append(wire)
+        cut = len(seen) == 2
+        if kind == "openai_compatible":
+            answer = {"choices": [{"message": {"content": content},
+                                   "finish_reason": "length" if cut else "stop"}],
+                      "usage": {"prompt_tokens": 10, "completion_tokens": 9000}}
+        elif kind == "openai_responses":
+            answer = {"status": "incomplete" if cut else "completed",
+                      "incomplete_details": {"reason": "max_output_tokens"} if cut else None,
+                      "output": [{"type": "message", "content": [
+                          {"type": "output_text", "text": content}]}]}
+        else:
+            answer = {"stop_reason": "max_tokens" if cut else "end_turn",
+                      "content": [{"type": "text", "text": content}]}
+        answer.setdefault("usage", {"input_tokens": 10, "output_tokens": 9000})
+        return httpx.Response(200, json=dict(answer, model=MODEL))
+
+    client.app.state.gateway_transport = httpx.MockTransport(serve)
+    with client.app.state.engine.begin() as conn:
+        conn.execute(text("update model_config set reported_output=32000"))
+    first = _complete(client, csrf, colleague["id"])
+    assert first.status_code == 200, first.text[:200]
+    assert first.json()["content"] == content
+    assert first.json()["limits"]["allowed_output"] == seen[0][field] == 32000
+    assert first.json()["run"]["completion_tokens"] == 9000
+    second = _complete(client, csrf, colleague["id"])
+    assert second.status_code == 503
+    assert second.json()["reasons"][0]["reason_code"] == "limit_exhausted"
+    with client.app.state.engine.begin() as conn:
+        conn.execute(text("update model_config set reported_output=null"))
+    unknown = _complete(client, csrf, colleague["id"])
+    if kind == "anthropic_messages":
+        assert unknown.status_code == 422 and len(seen) == 2
+        assert unknown.json()["reason_code"] == "limit_data_unavailable"
+    else:
+        assert unknown.status_code == 200 and len(seen) == 3
+        assert field not in seen[-1]
+    forbidden = client.post(f"/api/v1/colleagues/{colleague['id']}/complete",
+                            json={"messages": [{"role": "user", "content": "hi"}],
+                                  "max_tokens": 1024}, headers=headers)
+    assert forbidden.status_code == 422

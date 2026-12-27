@@ -396,10 +396,11 @@ def _reserve_amount(
     config: ModelConfig,
     max_tokens: int,
     settings: Settings,
+    estimated_input: int = 0,
 ) -> Decimal | None:
     if not cost_is_known(config):
         return None
-    prompt_tokens = Decimal(_thinking_tokens(prompt_text, settings))
+    prompt_tokens = Decimal(max(estimated_input, _thinking_tokens(prompt_text, settings)))
     cost_in = Decimal(config.cost_input_per_1k)
     cost_out = Decimal(config.cost_output_per_1k)
     amount = (prompt_tokens / Decimal(1000)) * cost_in + (
@@ -590,6 +591,7 @@ def _record_run(
     *,
     reservations: list[_Reservation] | None = None,
     actual: Decimal | None = None,
+    diagnostics: dict | None = None,
 ) -> ModelRun:
     """Persist a ``model_run`` and settle its budget in one short transaction.
 
@@ -618,6 +620,11 @@ def _record_run(
                     spent = Decimal("0")
                 budget.spent_amount = spent
         journal.add(run)
+        if diagnostics is not None:
+            from app.services.audit import record_audit
+            record_audit(journal, action="model.output.resolve", result="allow",
+                         target_type="model_run", target_id=str(run.id),
+                         details=diagnostics)
         journal.commit()
     return run
 
@@ -958,8 +965,8 @@ def refresh_provider_models(
             elif not config.manual_context and declared is not None and config.context_window_declared != declared:
                 config.context_window_declared = declared
             if config:
-                for key, value in limits.items():
-                    setattr(config, key, value)
+                for key in ("reported_output", "runtime_context"):
+                    setattr(config, key, limits.get(key))
         return {
             "ok": True,
             "latency_ms": latency_ms,
@@ -1106,8 +1113,8 @@ def refresh_plan_models(
         elif not config.manual_context and declared is not None and config.context_window_declared != declared:
             config.context_window_declared = declared
         if config:
-            for key, value in limits.items():
-                setattr(config, key, value)
+            for key in ("reported_output", "runtime_context"):
+                setattr(config, key, limits.get(key))
     return {
         "ok": True,
         "latency_ms": round((time.perf_counter() - started) * 1000, 2),
@@ -1123,24 +1130,6 @@ def refresh_plan_models(
 DEFAULT_CONTEXT_WINDOW = 8192
 
 
-def effective_max_output(
-    config: ModelConfig,
-    provider: ModelProvider,
-    settings: Settings,
-    max_tokens: int | None = None,
-) -> int:
-    """The answer ceiling of one request: the smallest stated cap, never below 1.
-
-    The caps are the provider ceiling, the model's own limit (``NULL`` = none),
-    the caller's limit (a colleague revision, when given) and the effective
-    context: an answer never gets more room than the model's context allows.
-    """
-    context = context_limit(config)
-    caps = [v for v in (provider.max_output_tokens, config.max_output_tokens, getattr(config, "reported_output", None), max_tokens) if v]
-    # Without a known output allowance leave room for the input.
-    return max(1, min(context, min(caps) if caps else min(8192, context // 4)))
-
-
 def request_output_limit(
     config: ModelConfig,
     provider: ModelProvider,
@@ -1148,6 +1137,7 @@ def request_output_limit(
     messages: list[dict],
     tools: list[dict] | None = None,
     revision_limit: int | None = None,
+    pinned_context: int | None = None,
 ) -> output_limits.OutputLimit:
     """The answer allowance of one request from its own input (LLM-01 §3).
 
@@ -1167,7 +1157,7 @@ def request_output_limit(
         kind=provider.kind,
         messages=messages,
         tools=tools,
-        context_window=context_limit(config),
+        context_window=min(context_limit(config), pinned_context or context_limit(config)),
         caps=caps,
         chars_per_token=settings.gateway_prompt_chars_per_token,
         safety_ratio=settings.gateway_token_safety_ratio,
@@ -1227,7 +1217,11 @@ def limits_dict(
     chosen = config.context_window
     context = context_limit(config)
     colleague = revision.max_tokens if revision is not None else None
-    output = effective_max_output(config, provider, settings, colleague)
+    caps = output_limits.caps_from(
+        provider_limit=provider.max_output_tokens, model_manual=config.max_output_tokens,
+        model_reported=getattr(config, "reported_output", None), revision_limit=colleague,
+    )
+    output = min(context, *(cap.value for cap in caps)) if caps else None
     reserve = assembly_reserve(config, provider, settings, colleague)
     return {
         "declared": config.context_window_declared,
@@ -1374,10 +1368,14 @@ def check_model_config(
             return done(*_check_plan(db, settings, provider, config, transport))
         target = resolve_egress(provider.base_url, settings)
         headers = _request_headers(provider, settings)
+        check = request_output_limit(config, provider, settings, CHECK_MESSAGES,
+                                     revision_limit=CHECK_MAX_TOKENS)
+        if check.error:
+            return done(check.error)
         payload = {
             "model": config.model_id,
             "messages": CHECK_MESSAGES,
-            "max_tokens": min(CHECK_MAX_TOKENS, effective_max_output(config, provider, settings)),
+            "max_tokens": check.allowed_output,
         }
         with _http_client(
             target,
@@ -1604,7 +1602,8 @@ def complete(
     if temperature is None:
         temperature = 0.7
     limit = request_output_limit(
-        config, provider, settings, messages, tools, revision_limit=max_tokens
+        config, provider, settings, messages, tools, revision_limit=max_tokens,
+        pinned_context=params.get("context_window") if snapshot is not None else None,
     )
     if limit.error is not None:
         failed_run = _new_run(
@@ -1663,6 +1662,7 @@ def complete(
             prompt_text=prompt_text,
             config=config,
             max_tokens=billing_max_tokens,
+            estimated_input=limit.input_tokens + limit.safety_tokens,
             settings=settings,
         )
         assert reserve is not None
@@ -1815,6 +1815,12 @@ def complete(
                 status = "error"
                 error_code = f"http_{response.status_code}"
             else:
+                try:
+                    raw = response.json()
+                except ValueError:
+                    raw = None
+                answer = model_protocol.read_answer(provider.kind, raw) if isinstance(raw, dict) else None
+                truncated = bool(answer and answer[1] in _LIMIT_REASONS)
                 body = model_protocol.decode(provider.kind, response)
                 if not isinstance(body, dict):
                     status = "error"
@@ -1845,7 +1851,10 @@ def complete(
                                 ]
                     if not content and not tool_calls:
                         status = "error"
-                        error_code = "invalid_response"
+                        error_code = "empty_response" if answer else "invalid_response"
+                if truncated:
+                    status = "error"
+                    error_code = "limit_exhausted"
     except (TypeError, ValueError, KeyError):
         latency_ms = int(round((time.perf_counter() - started) * 1000))
         status = "error"
@@ -1873,7 +1882,7 @@ def complete(
             completion_tokens=completion_tokens,
             config=config,
         )
-        if status == "ok"
+        if status == "ok" or error_code in ("limit_exhausted", "empty_response")
         else None
     )
     if status == "ok" and cost_amount is None:
@@ -1907,7 +1916,7 @@ def complete(
          run=run.id, status=int(error_code[5:]) if error_code and error_code.startswith("http_")
          and error_code[5:].isdigit() else metrics.get("http"))
     settled = cost_amount
-    if settled is None and cost_unknown and reservations:
+    if settled is None and (cost_unknown or error_code in ("limit_exhausted", "empty_response")) and reservations:
         # The price is unknown, so the conservative reserve stays charged.
         settled = reservations[0].amount
     _record_run(
@@ -1915,6 +1924,7 @@ def complete(
         run,
         reservations=reservations,
         actual=settled,
+        diagnostics=limit.diagnostics(),
     )
 
     if status != "ok":
@@ -1933,4 +1943,4 @@ def complete(
             ],
         )
 
-    return {"run": run, "content": content, "tool_calls": tool_calls}
+    return {"run": run, "content": content, "tool_calls": tool_calls, "limits": limit.diagnostics()}
