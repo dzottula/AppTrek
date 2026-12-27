@@ -527,7 +527,7 @@ def test_model_check_of_a_plan_model_goes_through_the_owner_binding(
     assert [(c["id"], c["model_id"], c["provider_id"]) for c in listed] == [
         (str(config_id), "gpt-synthetic", str(plan.provider_id))]
     assert listed[0]["limits"]["max_output"] == {
-        "model": None, "provider": None, "colleague": None, "effective": 2048}
+        "model": None, "provider": None, "colleague": None, "effective": None}
 
     def check() -> dict:
         response = client.post(url, json={}, headers=headers)

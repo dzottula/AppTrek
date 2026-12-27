@@ -184,6 +184,9 @@ def _reserve_for(settings: Settings, *, cost_input: str, cost_output: str) -> De
             cost_output_per_1k=Decimal(cost_output),
         ),
         max_tokens=MAX_TOKENS,
+        # "hi": one content token, four framing, three priming;
+        # default margin is ceil(8 * .05) + 16. Exactly one call fits.
+        estimated_input=8 + 17,
         settings=settings,
     )
 
