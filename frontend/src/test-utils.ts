@@ -193,6 +193,7 @@ export function makeApi(
     getMe: vi.fn().mockResolvedValue(testMe),
     listProjects: vi.fn().mockResolvedValue([]),
     getProject: vi.fn().mockResolvedValue(makeProject()),
+    saveManagement: vi.fn(),
     createProject: vi.fn().mockResolvedValue(makeProject()),
     archiveProject: vi
       .fn()

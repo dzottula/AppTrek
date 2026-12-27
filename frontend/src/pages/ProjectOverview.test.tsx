@@ -217,6 +217,19 @@ describe('project overview', () => {
     });
   });
 
+  it('shows project management with no premature planning actions', async () => {
+    const project = makeProject({ id: 'p1', management: {
+      lead_id: 'lead', lead_version: 1, advisor_id: 'expert', advisor_version: 1,
+      policy_version: 2, mode: 'a2', effective_autonomy: 'a2', blockers: [], can_configure: false,
+    } });
+    renderAt('/projects/p1/overview', overviewClient({ getProject: vi.fn().mockResolvedValue(project) }));
+    const panel = await screen.findByRole('region', { name: ru['management.title'] });
+    expect(within(panel).getByText('expert')).toBeVisible();
+    expect(within(panel).getByText(/A2 ·/)).toBeVisible();
+    expect(within(panel).getByRole('link')).toHaveAttribute('href', '/projects/p1/team');
+    expect(within(panel).queryByRole('button')).toBeNull();
+  });
+
   it('shows honest states for the plan and the pulse', async () => {
     renderAt('/projects/p1/overview', overviewClient());
 

@@ -32,7 +32,7 @@ from app.models.membership import Membership
 from app.models.participant import Participant
 from app.models.project import Project
 from app.services.audit import record_audit
-from app.services import project_lead as lead
+from app.services import management, project_lead as lead
 from app.models.auth import ApiToken
 from app.services.stops import check_stop
 from app.services.auth import utcnow
@@ -351,6 +351,7 @@ def transfer_owner(
         new_owner_id=body.participant_id,
         now=utcnow(),
     )
+    management.notify_change(db, project)
     _audit(
         db,
         request,
@@ -451,6 +452,7 @@ def get_project(
              "eligible": not person.stopped and (not colleague or colleague.status == "active")}
             for person,colleague in rows if person.kind == "human" or colleague is not None
         ]
+        payload["management"] = management.state(db, project, principal.participant, membership)
     return {"project": payload}
 
 
@@ -502,8 +504,11 @@ def transfer_lead(project_id: uuid.UUID, body: RoleChange, request: Request,
         lead.deny("stale_assignment", 409)
     if body.candidate == body.previous:
         lead.deny("invalid_candidate", 409)
+    if body.candidate == project.advisor_id:
+        lead.deny("management_role_conflict", 409)
     project.lead_id = lead.eligible(db, project_id, body.candidate).id
     project.lead_version += 1
+    management.notify_change(db, project)
     db.execute(update(ApiToken).where(ApiToken.project_id == project_id,
                ApiToken.lead_participant_id.is_not(None), ApiToken.revoked_at.is_(None)).values(revoked_at=utcnow()))
     record_audit(db, action="lead.transfer", result="allow", actor_participant_id=principal.participant_id,

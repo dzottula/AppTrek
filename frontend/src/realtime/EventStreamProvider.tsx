@@ -26,6 +26,7 @@ const EVENT_TYPES = [
   'admin.stopped',
   'discussion.created',
   'message.created',
+  'project.management_changed',
   'proposal.created',
   'proposal.decided',
   'task.command',

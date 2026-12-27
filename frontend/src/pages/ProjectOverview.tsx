@@ -13,6 +13,7 @@ import {
 } from '../api/types';
 import { useApiClient } from '../auth/AuthProvider';
 import { useI18n } from '../i18n';
+import { ProjectManagement } from '../components/ProjectManagement';
 import type { TranslationKey } from '../i18n/ru';
 import { useEventReload } from '../app/useEventReload';
 import { useScopeGuard } from '../app/useScopeGuard';
@@ -200,6 +201,17 @@ export function ProjectOverview() {
     void load();
   }, [load]);
 
+  useEventReload(() => {
+    if (!id) return;
+    const attempt = enter(scope, 'management');
+    void client.getProject(id).then(updated => {
+      if (isLive(scope, attempt, 'management')) setProject(updated);
+    }).catch(err => {
+      if (!isLive(scope, attempt, 'management')) return;
+      setProject(null);
+      setProjectError(describeApiError(err, t).message);
+    });
+  }, event => event.project_id === id && event.type === 'project.management_changed');
   useEventReload(() => void reloadTasks(), (event) => event.type.startsWith('task.'));
 
   // Единый диалог создания задачи (CR-13). Создание выполняется в scope
@@ -400,7 +412,8 @@ export function ProjectOverview() {
 
         <div>
           <Panel title={t('po.planTitle')}>
-            <EmptyState description={t('po.planNotConnected')} />
+            {project.management ? <ProjectManagement project={project} /> :
+              <EmptyState description={t('po.planNotConnected')} />}
           </Panel>
 
           <Panel

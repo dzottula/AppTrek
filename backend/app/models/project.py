@@ -29,7 +29,12 @@ class Project(UuidPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "project"
     lead_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("participant.id"))
     lead_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    advisor_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("participant.id"))
+    advisor_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
     __table_args__ = (
+        CheckConstraint("advisor_id <> lead_id", name="ck_project_distinct_advisor"),
+        CheckConstraint("advisor_version >= 0", name="ck_project_advisor_version"),
+        Index("ix_project_advisor", "advisor_id"),
         CheckConstraint(
             "status IN ('active', 'archived')",
             name="ck_project_status",

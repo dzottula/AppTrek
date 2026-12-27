@@ -94,6 +94,11 @@ def protect(db, who, project_id=None, *, lock=True):
         query = query.where(Project.id == project_id)
     if db.scalar(query.with_for_update() if lock else query):
         deny("transfer_lead_first", 409)
+    advisors = select(Project.id).where(Project.advisor_id == who, Project.status == "active")
+    if project_id:
+        advisors = advisors.where(Project.id == project_id)
+    if db.scalar(advisors.with_for_update() if lock else advisors):
+        deny("transfer_advisor_first", 409)
 
 
 def provision(db, project, issuer, now, request_id, ip):
