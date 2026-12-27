@@ -146,7 +146,6 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
   const [revisionPersona, setRevisionPersona] = useState('');
   const [revisionModel, setRevisionModel] = useState('');
   const [revisionTemperature, setRevisionTemperature] = useState('0.7');
-  const [revisionMaxTokens, setRevisionMaxTokens] = useState('');
   const [revisionSaving, setRevisionSaving] = useState(false);
   const [revisionError, setRevisionError] = useState<string | null>(null);
   const [revisionSaved, setRevisionSaved] = useState(false);
@@ -284,7 +283,6 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
       if (loaded.revision) {
         setRevisionPersona(loaded.revision.persona_text ?? '');
         setRevisionTemperature(temperatureOf(loaded.revision.temperature));
-        setRevisionMaxTokens(String(loaded.revision.max_tokens ?? ''));
       }
       // По умолчанию подставляется только доступная модель.
       setRevisionModel(
@@ -487,7 +485,6 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
               persona_text: revisionPersona.trim(),
               model_config_id: revisionModel,
               temperature: Number(revisionTemperature),
-              max_tokens: revisionMaxTokens.trim() ? Number(revisionMaxTokens) : null,
             };
       await client.addColleagueRevision(colleagueId, body);
       setRevisionOpen(false);
@@ -1032,20 +1029,6 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
                             }
                           />
                         </FormField>
-                        <FormField
-                          label={t('colleagues.maxTokens')}
-                          htmlFor="cp-revision-max-tokens"
-                        >
-                          <input
-                            id="cp-revision-max-tokens"
-                            type="number"
-                            min={1}
-                            value={revisionMaxTokens}
-                            onChange={(event) =>
-                              setRevisionMaxTokens(event.target.value)
-                            }
-                          />
-                        </FormField>
                       </div>
                     </>
                   )}
@@ -1094,7 +1077,6 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
                       setRevisionPersona(revision.persona_text ?? '');
                       setRevisionModel(revision.model_config_id ?? '');
                       setRevisionTemperature(temperatureOf(revision.temperature));
-                      setRevisionMaxTokens(String(revision.max_tokens ?? ''));
                       setRevisionOpen(true);
                     }}>{lang==='ru'?'Взять за основу':'Use as a starting point'}</button>}
                     {revision.persona_text ? (

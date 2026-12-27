@@ -131,7 +131,6 @@ interface PersonaFormState {
   traits: string;
   modelConfigId: string;
   temperature: string;
-  maxTokens: string;
   externalModel: string;
   externalHarness: string;
 }
@@ -150,7 +149,6 @@ function formFromPersona(
     traits: persona.traits,
     modelConfigId,
     temperature: '0.7',
-    maxTokens: '',
     externalModel: '',
     externalHarness: '',
   };
@@ -531,7 +529,6 @@ export function Team() {
             persona_text: personaText(form.legend, form.traits, t),
             model_config_id: form.modelConfigId,
             temperature: Number(form.temperature) || 0.7,
-            max_tokens: form.maxTokens.trim() ? Number(form.maxTokens) : null,
             portrait_path: portraitPath,
           }
         : {
@@ -1128,17 +1125,6 @@ export function Team() {
                         value={form.temperature}
                         onChange={(event) =>
                           setForm({ ...form, temperature: event.target.value })
-                        }
-                      />
-                    </FormField>
-                    <FormField label={t('colleagues.maxTokens')} htmlFor="tg-max-tokens">
-                      <input
-                        id="tg-max-tokens"
-                        type="number"
-                        min={1}
-                        value={form.maxTokens}
-                        onChange={(event) =>
-                          setForm({ ...form, maxTokens: event.target.value })
                         }
                       />
                     </FormField>

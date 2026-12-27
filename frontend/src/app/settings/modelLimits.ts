@@ -66,8 +66,8 @@ export function previewLimits(input: {
   if (colleague) {
     ceilings.push(colleague);
   }
-  const output = Math.max(1, Math.min(context, ...(ceilings.length ? ceilings : [8192, Math.floor(context / 4)])));
-  const reserve = Math.max(input.reserve ?? DEFAULT_CONTEXT_RESERVE, output);
+  const output = ceilings.length ? Math.min(context, ...ceilings) : null;
+  const reserve = Math.min(input.reserve ?? DEFAULT_CONTEXT_RESERVE, output ?? context);
   return {
     declared: input.declared,
     chosen: input.chosen,

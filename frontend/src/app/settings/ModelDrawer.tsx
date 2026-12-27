@@ -29,8 +29,6 @@ import {
   CONTEXT_MAX,
   CONTEXT_MIN,
   CONTEXT_STOPS,
-  MAX_OUTPUT_MAX,
-  MAX_OUTPUT_MIN,
   previewLimits,
 } from './modelLimits';
 import { modelStatus, StatusPill, type ProviderTestMap } from './pmStatus';
@@ -163,9 +161,6 @@ export function ModelDrawer({
   const [declaredWindow, setDeclaredWindow] = useState(
     config?.context_window_declared != null ? String(config.context_window_declared) : '',
   );
-  const [maxOutput, setMaxOutput] = useState(
-    config?.max_output_tokens != null ? String(config.max_output_tokens) : '',
-  );
 
 
   // Тарифы: бесплатная модель, валюта, отдельные цены входа/выхода и единица.
@@ -248,11 +243,6 @@ export function ModelDrawer({
     chosenValue <= CONTEXT_MAX;
   const ceiling = Math.min(declaredValid && declaredValue ? declaredValue : Infinity, config?.runtime_context ?? Infinity);
   const contextExceedsDeclared = contextValid && chosenValue > ceiling;
-  const maxOutputValid =
-    maxOutput.trim() === '' ||
-    (Number.isInteger(Number(maxOutput)) &&
-      Number(maxOutput) >= MAX_OUTPUT_MIN &&
-      Number(maxOutput) <= MAX_OUTPUT_MAX);
 
   const dirty = config
     ? displayName !== config.display_name ||
@@ -261,8 +251,6 @@ export function ModelDrawer({
         (config.context_window_declared != null
           ? String(config.context_window_declared)
           : '') ||
-      maxOutput !==
-        (config.max_output_tokens != null ? String(config.max_output_tokens) : '') ||
 
       !samePrice(parsedIn, savedCostIn) ||
       !samePrice(parsedOut, savedCostOut) ||
@@ -271,7 +259,6 @@ export function ModelDrawer({
       modelId !== '' ||
       contextWindow !== '8192' ||
       declaredWindow !== '' ||
-      maxOutput !== '' ||
 
       !samePrice(parsedIn, null) ||
       !samePrice(parsedOut, null) ||
@@ -291,7 +278,7 @@ export function ModelDrawer({
     return previewLimits({
       declared: declaredValid ? declaredValue : base?.declared ?? null,
       chosen: contextValid ? chosenValue : base?.chosen ?? 8192,
-      maxOutput: maxOutput.trim() === '' || !maxOutputValid ? null : Number(maxOutput),
+      maxOutput: config?.max_output_tokens ?? null,
       providerMaxOutput: provider?.max_output_tokens ?? base?.max_output.provider ?? null,
       runtime: config?.runtime_context,
       reportedOutput: config?.reported_output,
@@ -306,8 +293,6 @@ export function ModelDrawer({
     declaredValue,
     contextValid,
     chosenValue,
-    maxOutput,
-    maxOutputValid,
     provider,
     revisionMaxTokens,
   ]);
@@ -319,7 +304,7 @@ export function ModelDrawer({
     [answer.colleague, t('models.limitMaxOutputColleague')],
     [config?.reported_output, lang === 'ru' ? 'Предел из каталога' : 'Catalog output limit'],
     [limits.effective_context, t('models.limitEffectiveContext')],
-  ].filter(([value]) => value === answer.effective).map(([, label]) => label);
+  ].filter(([value]) => value != null && value === answer.effective).map(([, label]) => label);
   const outputSource = outputSources.join(', ') || (lang === 'ru'
     ? 'Расчётное значение до уточнения предела' : 'Estimated until an output limit is available');
 
@@ -341,9 +326,6 @@ export function ModelDrawer({
         '{declared}',
         formatNumber(ceiling, lang),
       );
-    }
-    if (!maxOutputValid) {
-      return t('models.errMaxOutput');
     }
     if (costInInvalid || costOutInvalid) {
       return t('models.errCostPrecision').replace(
@@ -386,7 +368,6 @@ export function ModelDrawer({
       const nextIn = parsedIn;
       const nextOut = parsedOut;
       const declared = declaredWindow.trim() === '' ? null : Number(declaredWindow);
-      const maxTokens = maxOutput.trim() === '' ? null : Number(maxOutput);
       if (serverConfig) {
         const original = config!;
         const patch: ModelConfigPatchRequest = {};
@@ -398,9 +379,6 @@ export function ModelDrawer({
         }
         if (declared !== (original.context_window_declared ?? null)) {
           patch.context_window_declared = declared;
-        }
-        if (maxTokens !== (original.max_output_tokens ?? null)) {
-          patch.max_output_tokens = maxTokens;
         }
         if (!subscriptionModel) {
           if (!samePrice(nextIn, original.cost_input_per_1k)) {
@@ -425,7 +403,6 @@ export function ModelDrawer({
           display_name: displayName.trim(),
           context_window: Number(contextWindow),
           context_window_declared: declared,
-          max_output_tokens: maxTokens,
 
           currency,
         };
@@ -606,7 +583,7 @@ export function ModelDrawer({
       }
       onSave={() => void save()}
       savePending={saving}
-      saveDisabled={contextExceedsDeclared || !contextValid || !declaredValid || !maxOutputValid}
+      saveDisabled={contextExceedsDeclared || !contextValid || !declaredValid}
       dirty={dirty}
       error={error}
       onClose={onClose}
@@ -733,22 +710,6 @@ export function ModelDrawer({
                 aria-invalid={!declaredValid}
               />
             </div>
-            <div className="pm-field">
-              <label htmlFor="pm-model-max-output">{t('models.maxOutput')}</label>
-              <input
-                id="pm-model-max-output"
-                type="number"
-                min={MAX_OUTPUT_MIN}
-                max={MAX_OUTPUT_MAX}
-                step={1}
-                value={maxOutput}
-                placeholder={t('models.maxOutputPlaceholder')}
-                onChange={(event) => setMaxOutput(event.target.value)}
-                data-testid="pm-model-max-output"
-                aria-invalid={!maxOutputValid}
-              />
-
-            </div>
 
             </div>
             {!declaredValid ? (
@@ -814,9 +775,9 @@ export function ModelDrawer({
                 <dt>{t('models.limitEffectiveContext')}</dt>
                 <dd>{formatNumber(limits.effective_context, lang)}</dd>
                 <dt>{t('models.limitMaxOutputEffective')}</dt>
-                <dd>{formatNumber(limits.max_output.effective, lang)}</dd>
+                <dd>{answer.effective == null ? (lang === 'ru' ? 'Нет данных' : 'Unknown') : formatNumber(answer.effective, lang)}</dd>
               </dl>
-              <small>{outputSource}</small>
+              <small>{lang === 'ru' ? 'Размер ответа определяется автоматически' : 'Automatic response length'}{answer.effective != null && ' · ' + outputSource}</small>
               <details><summary>{lang === 'ru' ? 'Подробная информация' : 'Details'}</summary>
               <dl className="pm-limits-grid">
                 {config?.runtime_context && <><dt>{lang === 'ru' ? 'Предел подключения' : 'Runtime context'}</dt><dd>{formatNumber(config.runtime_context, lang)}</dd></>}
@@ -869,7 +830,7 @@ export function ModelDrawer({
                 </dd>
                 <dt>{t('models.limitMaxOutputEffective')}</dt>
                 <dd data-testid="limit-max-output-effective">
-                  {formatNumber(limits.max_output.effective, lang)}
+                  {answer.effective == null ? (lang === 'ru' ? 'Нет данных' : 'Unknown') : formatNumber(answer.effective, lang)}
                 </dd>
               </dl>
               </details>

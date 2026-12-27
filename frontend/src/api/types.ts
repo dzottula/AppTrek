@@ -502,7 +502,7 @@ export interface ModelProviderCreateRequest {
   base_url: string;
   api_key?: string | null;
   timeout_seconds?: number;
-  max_output_tokens?: number | null;
+  max_output_tokens?: null;
 }
 
 export interface ModelProviderTestResult {
@@ -551,7 +551,7 @@ export interface ModelLimits {
     model: number | null;
     provider: number | null;
     colleague: number | null;
-    effective: number;
+    effective: number | null;
   };
 }
 
@@ -602,7 +602,7 @@ export interface ModelConfigCreateRequest {
   /** Declared maximum context; null = unknown. */
   context_window_declared?: number | null;
   /** Answer limit of the model; null = the provider limit applies. */
-  max_output_tokens?: number | null;
+  max_output_tokens?: null;
   capabilities?: Record<string, unknown>;
   is_default?: boolean;
   /** Explicit null clears the stored cost (unknown). */
@@ -672,7 +672,7 @@ export interface ColleagueCreateRequest {
   persona_text: string | null;
   model_config_id: string | null;
   temperature?: number;
-  max_tokens?: number | null;
+  max_tokens?: null;
   /** Локальный путь портрета из библиотеки `/portraits/*.webp`; может быть null. */
   portrait_path?: string | null;
   /** Только для kind: "external"; для внутреннего сервер отвечает 422. */
@@ -719,7 +719,7 @@ export interface ColleagueRevisionCreateRequest {
   persona_text: string;
   model_config_id?: string | null;
   temperature?: number;
-  max_tokens?: number | null;
+  max_tokens?: null;
 }
 
 export interface CompleteRequest {
@@ -728,7 +728,7 @@ export interface CompleteRequest {
   project_id?: string | null;
   model_config_id?: string | null;
   temperature?: number | null;
-  max_tokens?: number | null;
+  max_tokens?: null;
 }
 
 export interface ModelRun {

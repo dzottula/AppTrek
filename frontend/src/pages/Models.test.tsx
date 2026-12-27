@@ -1804,7 +1804,7 @@ describe('settings: FIN-01.3 C2 — model catalog and model card', () => {
     expect(screen.getByTestId('limit-chosen').closest('details')).not.toHaveAttribute('open');
   });
 
-  it('saves context_window, context_window_declared and max_output_tokens via PATCH', async () => {
+  it('saves context_window, context_window_declared without a manual output limit via PATCH', async () => {
     const api = modelApi({
       listModelConfigs: vi
         .fn()
@@ -1823,25 +1823,25 @@ describe('settings: FIN-01.3 C2 — model catalog and model card', () => {
     await user.type(screen.getByTestId('pm-model-declared'), '65536');
     await user.clear(screen.getByTestId('pm-model-context'));
     await user.type(screen.getByTestId('pm-model-context'), '32768');
-    await user.type(screen.getByTestId('pm-model-max-output'), '2048');
+    expect(screen.queryByTestId('pm-model-max-output')).toBeNull();
     await user.click(screen.getByRole('button', { name: ru['gateway.save'] }));
     await waitFor(() =>
       expect(api.patchModelConfig).toHaveBeenCalledWith('cfg1', {
         context_window: 32768,
         context_window_declared: 65536,
-        max_output_tokens: 2048,
       }),
     );
   });
 
   it('provider card has no max_output_tokens field', async () => {
     const api = adminClient({
-      listModelProviders: vi.fn().mockResolvedValue([makeProvider()]),
+      listModelProviders: vi.fn().mockResolvedValue([makeProvider({ max_output_tokens: 1024 })]),
     });
     const user = userEvent.setup();
     renderAt('/settings?section=models', api);
     await user.click(await screen.findByTestId('provider-row-prov1'));
     await screen.findByRole('dialog', { name: ru['models.providerEditor'] });
+    expect(screen.queryByText(/Снять ограничение ответа провайдера/)).toBeNull();
     expect(screen.queryByLabelText(ru['models.maxTokens'])).not.toBeInTheDocument();
     expect(screen.queryByText(ru['models.maxTokens'])).not.toBeInTheDocument();
   });
@@ -1865,7 +1865,7 @@ describe('settings: FIN-01.3 C2 — model catalog and model card', () => {
     await user.type(screen.getByTestId('pm-model-declared'), '131072');
     await user.clear(screen.getByTestId('pm-model-context'));
     await user.type(screen.getByTestId('pm-model-context'), '65536');
-    await user.type(screen.getByTestId('pm-model-max-output'), '4096');
+    expect(screen.queryByTestId('pm-model-max-output')).toBeNull();
     await user.click(screen.getByRole('button', { name: ru['gateway.save'] }));
     await waitFor(() =>
       expect(api.createModelConfig).toHaveBeenCalledWith(
@@ -1874,7 +1874,6 @@ describe('settings: FIN-01.3 C2 — model catalog and model card', () => {
           model_id: 'qwen-new',
           context_window: 65536,
           context_window_declared: 131072,
-          max_output_tokens: 4096,
         }),
       ),
     );

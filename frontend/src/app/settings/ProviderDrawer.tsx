@@ -148,14 +148,13 @@ export function ProviderDrawer({
   // Do not silently transfer credentials or project grants across protocols.
   const switching = !!provider && isAccount !== personal;
 
-  const [inheritLimit, setInheritLimit] = useState(false);
   const timeoutValue = Number(timeoutSeconds);
   const timeoutValid =
     Number.isInteger(timeoutValue) && timeoutValue >= 1 && timeoutValue <= 600;
   const draftTestReady = !switching && (isAccount ? !!provider : isValidBaseUrl(baseUrl.trim())) && timeoutValid;
 
   const dirty = provider
-    ? switching || inheritLimit || (!personal && kind !== provider.kind) ||
+    ? switching || (!personal && kind !== provider.kind) ||
       (!personal && effectiveAuth !== initialAuthMethod(provider)) ||
       name !== provider.name ||
       (!isAccount && baseUrl !== provider.base_url) ||
@@ -221,7 +220,6 @@ export function ProviderDrawer({
     try {
       if (provider) {
         const patch: Record<string, unknown> = {};
-        if (inheritLimit) patch.max_output_tokens = null;
         if (personal && !isAccount) {
           patch.switch_to_key = true;
           patch.kind = kind;
@@ -682,12 +680,6 @@ export function ProviderDrawer({
           </div>
         </div>
 
-        {provider?.max_output_tokens != null && (
-          <label>
-            <input type="checkbox" checked={inheritLimit} onChange={event => setInheritLimit(event.target.checked)} />
-            {lang === 'ru' ? 'Снять ограничение ответа провайдера' : 'Remove provider response limit'} ({provider.max_output_tokens})
-          </label>
-        )}
         {switching && personal && <p role="status">{lang === 'ru'
           ? 'После сохранения запросы будут оплачиваться через API. Локальный доступ через аккаунт будет удалён.'
           : 'Saving switches billing to the API and removes local account access.'}</p>}
