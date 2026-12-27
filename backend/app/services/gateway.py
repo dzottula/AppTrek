@@ -1460,6 +1460,8 @@ def complete(
     transport: httpx.BaseTransport | None = None,
     snapshot: dict | None = None,
     chat_run=None,
+    before_dispatch=None,
+    management_run_id: uuid.UUID | None = None,
 ) -> dict:
     """Run one chat completion and journal the outcome.
 
@@ -1623,6 +1625,7 @@ def complete(
             request_fingerprint=prompt_fingerprint(messages),
             budget_period="monthly",
         )
+        failed_run.management_run_id = management_run_id
         _record_run(db, failed_run)
         if chat_run:
             observe(db, chat_run.id, "models", "limits", "blocked", project=project_id,
@@ -1687,6 +1690,7 @@ def complete(
                 cost_unknown=True,
                 budget_period="monthly",
             )
+            run.management_run_id = management_run_id
             _record_run(db, run)
             if chat_run:
                 observe(db, chat_run.id, "models", "budget", "blocked", project=project_id,
@@ -1707,6 +1711,8 @@ def complete(
         reserve = Decimal(str(provider.unknown_cost_reserve or 0))
         cost_unknown = True
 
+    if before_dispatch is not None:
+        before_dispatch()
     try:
         reservations = _reserve_budgets(
             db,
@@ -1734,6 +1740,7 @@ def complete(
             cost_unknown=cost_unknown,
             budget_period="monthly",
         )
+        run.management_run_id = management_run_id
         _record_run(db, run)
         if chat_run:
             observe(db, chat_run.id, "models", "budget", "blocked", project=project_id,
@@ -1918,6 +1925,10 @@ def complete(
     if settled is None and (cost_unknown or error_code in ("limit_exhausted", "empty_response")) and reservations:
         # The price is unknown, so the conservative reserve stays charged.
         settled = reservations[0].amount
+    if management_run_id is not None:
+        run.management_run_id = management_run_id
+        if status == "ok" and not tool_calls and content and content.strip():
+            run.management_answer = content.strip()
     _record_run(
         db,
         run,

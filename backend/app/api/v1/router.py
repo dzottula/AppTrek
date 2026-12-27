@@ -16,6 +16,7 @@ from app.api.v1 import (
     jobs,
     logs,
     management,
+    management_chat,
     participants,
     projects,
     repository,
@@ -32,6 +33,7 @@ api_router.include_router(auth.router, tags=["auth"])
 api_router.include_router(participants.router, tags=["participants"])
 api_router.include_router(projects.router, tags=["projects"])
 api_router.include_router(management.router, tags=["projects"])
+api_router.include_router(management_chat.router, tags=["projects"])
 api_router.include_router(tasks.router, tags=["tasks"])
 api_router.include_router(discussions.router, tags=["discussions"])
 api_router.include_router(votes.router, tags=["votes"])

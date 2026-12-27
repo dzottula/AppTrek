@@ -74,7 +74,7 @@ def list_discussion_runs(
     from app.models.collab import Discussion
 
     discussion = db.get(Discussion, discussion_id)
-    if discussion is None:
+    if discussion is None or discussion.kind != "ordinary":
         raise _not_found("discussion")
     _require_project_access(db, principal, discussion.project_id, write=False)
     runs = list(
@@ -95,7 +95,9 @@ def get_run(
 ) -> dict:
     enforce_scope(principal, "runs:read")
     run = db.get(ColleagueRun, run_id)
-    if run is None:
+    from app.models.collab import Discussion
+
+    if run is None or db.get(Discussion, run.discussion_id).kind != "ordinary":
         raise _not_found("run")
     _require_project_access(db, principal, run.project_id, write=False)
     manifests = list(

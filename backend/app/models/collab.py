@@ -32,8 +32,13 @@ DECISION_KINDS = ("accept", "reject")
 
 class Discussion(Base):
     __tablename__ = "discussion"
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, server_default=text("'ordinary'"))
     __table_args__ = (
         CheckConstraint("version >= 1", name="ck_discussion_version_positive"),
+        CheckConstraint("kind = 'ordinary' OR (kind = 'management' AND task_id IS NULL)",
+                        name="ck_discussion_kind"),
+        Index("uq_discussion_management_project", "project_id", unique=True,
+              postgresql_where=text("kind = 'management'")),
         Index("ix_discussion_project", "project_id"),
         Index("ix_discussion_task", "task_id"),
     )

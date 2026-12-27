@@ -1,0 +1,211 @@
+"""Exercise the actual queue, Gateway journal and project channel on PostgreSQL."""
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from sqlalchemy import text
+
+from app.services import gateway as gateway_service
+from test_colleague_runtime_integration import (
+    _agent, _clean_database, _create_project, _login, _run_worker,
+    app, client, csrf_and_owner, engine, gateway, session_factory, settings,
+)
+from test_dog01_colleague_lifecycle_integration import _add_member, _create_participant
+
+pytestmark = pytest.mark.integration
+
+
+def headers(csrf):
+    return {"X-CSRF-Token": csrf, "Idempotency-Key": str(uuid.uuid4())}
+
+
+@pytest.fixture
+def project_chat(client, csrf_and_owner):
+    csrf, owner = csrf_and_owner
+    project = _create_project(client, csrf)
+    _, _, colleague = _agent(client, csrf)
+    lead = colleague["participant_id"]
+    path = "/api/v1/projects/" + project["id"]
+    assert _add_member(client, csrf, project_id=project["id"], participant_id=lead).status_code == 201
+    result = client.put(path + "/lead", headers=headers(csrf), json={
+        "previous": owner, "candidate": lead, "version": 1,
+    })
+    assert result.status_code == 200, result.text
+    return path, path + "/management/channel", csrf, project["id"], lead
+
+
+def send(client, url, csrf, *, intent="request_reply", key=None):
+    return client.post(url + "/messages", headers=key or headers(csrf),
+                       json={"body": "Project objective: @alice investigate the schedule.",
+                             "intent": intent, "lead_version": 2})
+
+
+def test_permanent_private_channel(client, project_chat, session_factory, settings, gateway):
+    path, url, csrf, pid, lead = project_chat
+    peer = _create_participant(client, csrf)
+    assert _add_member(client, csrf, project_id=pid, participant_id=peer).status_code == 201
+    with ThreadPoolExecutor(2) as pool:
+        opening = list(pool.map(lambda _: client.post(url, headers=headers(csrf)).json(), range(2)))
+    assert opening[0] == opening[1]
+    thread = opening[0]["id"]
+    assert send(client, url, csrf, intent="note").status_code == 201
+    assert client.get(url).json()["turn"] is None
+    h = headers(csrf)
+    job = send(client, url, csrf, key=h)
+    assert job.status_code == 201, job.text
+    assert send(client, url, csrf, key=h).json() == job.json()
+    assert send(client, url, csrf).status_code == 409
+    gateway.queue = [{"content": "The project schedule needs a dependency review."}]
+    _run_worker(session_factory, settings, gateway)
+    view = client.get(url).json()
+    assert view["id"] == thread and len(view["messages"]) == 3, view
+    assert view["turn"]["status"] == "completed"
+    assert view["turn"]["usage"]["prompt_tokens"] == 10
+    assert len(gateway.calls) == 1 and "tools" not in gateway.calls[0]
+    assert client.get(path + "/discussions").json()["discussions"] == []
+    assert client.get("/api/v1/discussions/" + thread + "/messages").status_code == 404
+    response = client.get("/api/v1/runs/" + view["turn"]["id"])
+    assert response.status_code == 404
+    assert client.get("/api/v1/model-runs/" + view["turn"]["usage"]["id"]).status_code == 404
+    assert client.put(path + "/lead", headers=headers(csrf), json={
+        "previous": lead, "candidate": peer, "version": 2,
+    }).status_code == 200
+    _login(client, email="member@example.com", password="another long password")
+    successor = client.get(url).json()
+    assert successor["id"] == thread and successor["messages"] == view["messages"]
+
+
+def test_human_reply_and_revoked_lead(client, project_chat):
+    path, url, csrf, pid, lead = project_chat
+    peer = _create_participant(client, csrf)
+    assert _add_member(client, csrf, project_id=pid, participant_id=peer).status_code == 201
+    assert client.put(path + "/lead", headers=headers(csrf), json={
+        "previous": lead, "candidate": peer, "version": 2,
+    }).status_code == 200
+    res = client.post(url + "/messages", headers=headers(csrf),
+                      json={"body": "What is next?", "intent": "request_reply", "lead_version": 3})
+    assert res.status_code == 201, res.text
+    assert res.json()["turn"]["status"] == "waiting_for_lead"
+    run_id = res.json()["turn"]["id"]
+    peer_csrf = _login(client, email="member@example.com", password="another long password")
+    reply = client.post(url + "/messages", headers=headers(peer_csrf), json={
+        "body": "Review the requirements.", "intent": "reply", "lead_version": 3, "run_id": run_id,
+    })
+    assert reply.status_code == 201 and reply.json()["turn"]["status"] == "completed", reply.text
+    thread = client.get(url).json()["id"]
+    csrf = _login(client, email="owner@example.com", password="correct horse battery staple")
+    assert client.put(path + "/lead", headers=headers(csrf), json={
+        "previous": peer, "candidate": lead, "version": 3,
+    }).status_code == 200
+    assert client.get(url).json()["id"] == thread
+    peer_csrf = _login(client, email="member@example.com", password="another long password")
+    assert client.get(url).status_code == 404
+    assert client.get("/api/v1/discussions/" + thread + "/messages").status_code == 404
+    assert client.post(url + "/messages", headers=headers(peer_csrf), json={
+        "body": "Late reply", "intent": "reply", "lead_version": 3, "run_id": run_id,
+    }).status_code == 404
+
+
+def test_context_overflow_stops_before_provider(
+    client, project_chat, session_factory, settings, gateway, engine,
+):
+    _, url, csrf, _, _ = project_chat
+    with engine.begin() as conn:
+        conn.execute(text("update model_config set context_window = 512"))
+    res = client.post(url + "/messages", headers=headers(csrf), json={
+        "body": "Unique lengthy detail. " * 1200, "intent": "request_reply", "lead_version": 2,
+    })
+    assert res.status_code == 201, res.text
+    _run_worker(session_factory, settings, gateway)
+    assert gateway.calls == []
+    assert client.get(url).json()["turn"]["reason"] in ("context_overflow", "context_limit_exceeded")
+
+
+def test_recover_saved_reply_without_second_call(
+    client, project_chat, session_factory, settings, gateway, engine, monkeypatch,
+):
+    _, url, csrf, pid, _ = project_chat
+    with engine.begin() as conn:
+        conn.execute(text("update model_config set cost_input_per_1k=1, cost_output_per_1k=2"))
+        conn.execute(text("insert into model_budget (id, scope, scope_id, limit_amount) "
+                          "values (gen_random_uuid(), 'project', :pid, 100)"), {"pid": pid})
+    assert send(client, url, csrf).status_code == 201
+    complete = gateway_service.complete
+
+    def crash_after_accounting(*args, **kwargs):
+        complete(*args, **kwargs)
+        raise SystemExit("test interruption after committed provider result")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gateway_service, "complete", crash_after_accounting)
+        with pytest.raises(SystemExit):
+            _run_worker(session_factory, settings, gateway)
+    before = client.get(url).json()
+    assert len(before["messages"]) == 1 and before["turn"]["usage"]["completion_tokens"] == 5
+    with engine.begin() as conn:
+        conn.execute(text("update job set lease_expires_at = now() - interval '1 minute' "
+                          "where kind = 'management_turn'"))
+    from app.services import jobs
+    with session_factory() as db:
+        assert jobs.reconcile_expired_leases(db) == 1
+    with engine.begin() as conn:
+        conn.execute(text("update job set run_at = now() where kind = 'management_turn'"))
+    _run_worker(session_factory, settings, gateway)
+    assert len(gateway.calls) == 1
+    after = client.get(url).json()
+    assert len(after["messages"]) == 2 and after["turn"]["status"] == "completed"
+    assert after["turn"]["usage"]["id"] == before["turn"]["usage"]["id"]
+    from decimal import Decimal
+    with engine.connect() as conn:
+        assert conn.scalar(text("select spent_amount from model_budget")) == Decimal("0.020")
+        assert conn.scalar(text("select count(*) from model_run")) == 1
+
+
+def test_stop_during_delivery_and_resume_saved_reply(
+    client, project_chat, session_factory, settings, gateway,
+):
+    _, url, csrf, _, _ = project_chat
+    posted = send(client, url, csrf)
+    assert posted.status_code == 201, posted.text
+    turn = url + "/turns/" + posted.json()["turn"]["id"]
+    control = {"generation": posted.json()["turn"]["generation"]}
+
+    def stop(_):
+        assert client.post(turn + "/stop", headers=headers(csrf), json=control).json()["reason"] == "turn_stopped"
+
+    gateway.after_call = stop
+    _run_worker(session_factory, settings, gateway)
+    view = client.get(url).json()
+    assert len(view["messages"]) == 1 and view["turn"]["can_resume"]
+    assert client.post(turn + "/resume", headers=headers(csrf), json=control).status_code == 200
+    assert client.post(turn + "/stop", headers=headers(csrf), json=control).status_code == 409
+    _run_worker(session_factory, settings, gateway)
+    assert len(gateway.calls) == 1
+    assert client.get(url).json()["turn"]["status"] == "completed"
+
+
+def test_recover_unknown_delivery_without_resending(
+    client, project_chat, session_factory, settings, gateway, engine, monkeypatch,
+):
+    _, url, csrf, _, _ = project_chat
+    assert send(client, url, csrf).status_code == 201
+
+    def no_journal(*args, **kwargs):
+        raise SystemExit("provider outcome unknown")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gateway_service, "_record_run", no_journal)
+        with pytest.raises(SystemExit):
+            _run_worker(session_factory, settings, gateway)
+    with engine.begin() as conn:
+        conn.execute(text("update job set lease_expires_at = now() - interval '1 minute' "
+                          "where kind = 'management_turn'"))
+    from app.services import jobs
+    with session_factory() as db:
+        assert jobs.reconcile_expired_leases(db) == 1
+    with engine.begin() as conn:
+        conn.execute(text("update job set run_at = now() where kind = 'management_turn'"))
+    _run_worker(session_factory, settings, gateway)
+    assert len(gateway.calls) == 1
+    turn = client.get(url).json()["turn"]
+    assert turn["reason"] == "delivery_unknown" and not turn["can_resume"]

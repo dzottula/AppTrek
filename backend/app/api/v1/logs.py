@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import Principal, enforce_scope, get_db, get_principal, require_csrf
 from app.models.audit import AuditEvent as A
 from app.models.colleague_runtime import ColleagueRun as C
+from app.models.collab import Discussion
 from app.models.diagnostics import Observation as O
 from app.models.gateway import ChatPlan, ModelRun as M
 from app.models.membership import Membership
@@ -102,6 +103,7 @@ def _sources(db, principal, tab):
     enforce_scope(principal, "runs:read")
     other_plans = select(ChatPlan.provider_id).where(ChatPlan.owner_id != actor)
     visible_runs = select(C.id).where(C.project_id.in_(projects),
+        C.discussion_id.in_(select(Discussion.id).where(Discussion.kind == "ordinary")),
         ~C.colleague_id.in_(select(ChatPlan.colleague_id).where(ChatPlan.owner_id != actor)))
     yield trace.where(or_(and_(O.project_id.is_(None), O.owner_id == actor,
                                O.stage == "provider_test", admin),
@@ -122,7 +124,7 @@ def _sources(db, principal, tab):
                currency=M.currency, unknown=M.cost_unknown, revision=M.config_revision_id
                ).where(or_(M.project_id.in_(projects),
                             and_(admin, M.project_id.is_(None), M.colleague_id.is_(None))),
-                       ~M.provider_id.in_(other_plans))
+                       M.management_run_id.is_(None), ~M.provider_id.in_(other_plans))
 
 
 def _read(db, principal, filters, limit):

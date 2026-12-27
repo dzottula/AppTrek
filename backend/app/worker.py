@@ -31,6 +31,7 @@ from app.services import (
     colleague_runtime,
     idempotency,
     jobs,
+    management_chat,
     outbox,
     publications,
 )
@@ -234,6 +235,18 @@ def run_once(
             )
             if job is None:
                 break
+            if job.kind == management_chat.JOB_KIND:
+                job_id, epoch = job.id, job.lease_epoch
+                try:
+                    management_chat.handle_job(db, job, settings=settings)
+                except Exception:
+                    db.rollback()
+                    logger.warning("management_turn_interrupted", extra={"job_id": str(job_id)})
+                    _fail_in_new_session(session_factory, job_id=job_id, lease_epoch=epoch,
+                                         kind=management_chat.JOB_KIND, worker_id=worker_id,
+                                         error="management turn interrupted")
+                counters["processed_jobs"] += 1
+                continue
             _process_job(
                 session_factory,
                 db,
