@@ -23,6 +23,16 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     database_url: str = Field(repr=False)
 
+    # Shared bounds for project management. No provider-specific overrides.
+    management_clarification_rounds: int = Field(default=1, gt=0)
+    management_advisor_wait_minutes: int = Field(default=15, gt=0)
+    management_plan_requests: int = Field(default=8, gt=0)
+    management_chat_requests: int = Field(default=3, gt=0)
+    management_batch_requests: int = Field(default=3, gt=0)
+    management_permission_hours: int = Field(default=24, gt=0)
+    management_batch_size: int = Field(default=20, gt=0)
+    management_plan_stages: int = Field(default=50, gt=0)
+
     # Authentication / session configuration.
     app_secret_key: str = Field(default="", repr=False)
     # Former APP_SECRET_KEY values (comma-separated) that stay readable during

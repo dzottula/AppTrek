@@ -63,6 +63,7 @@ WRITE_ROLES = frozenset({"owner", "admin", "member"})
 ADMIN_ROLES = frozenset({"owner", "admin"})
 
 ACTION_ROLES: dict[str, frozenset[str]] = {
+    "management.configure": frozenset({"owner"}),
     "read": READ_ROLES,
     "list": READ_ROLES,
     "events": READ_ROLES,
@@ -112,6 +113,7 @@ GIT_ACTIONS = frozenset({"git_operation", "git_merge", "publish", "l2_operation"
 # check, not part of ``policy`` or ``feasibility``.
 AVAILABILITY_GATED_ACTIONS = frozenset(
     {
+        "management.configure",
         "create_task",
         "patch_task",
         "change_profile",
@@ -207,6 +209,18 @@ def latest_policy(db: Session, project_id: uuid.UUID) -> ProjectPolicy | None:
 def effective_rules(db: Session, project_id: uuid.UUID) -> dict[str, dict[str, str]]:
     policy = latest_policy(db, project_id)
     return _merge_rules(policy.rules if policy is not None else None)
+
+
+def management_autonomy(policy: ProjectPolicy | None) -> tuple[str, str]:
+    """Delegation is project-specific and cannot raise the project ceiling."""
+    rules = policy.rules if policy else {}
+    mode = rules.get("management_autonomy", "a1")
+    ceiling = rules.get("max_autonomy", "a3")
+    if mode not in ("a1", "a2", "a3"):
+        mode = "a1"
+    if ceiling not in ("a0", "a1", "a2", "a3"):
+        ceiling = "a0"
+    return mode, min(mode, ceiling, key=AUTONOMY_ORDER.__getitem__)
 
 
 def effective_autonomy(db: Session, task: Task) -> str:
