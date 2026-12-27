@@ -538,6 +538,24 @@ function newIdempotencyKey(): string {
   ).join('');
 }
 
+const managementPath = (id: string) => `/api/v1/projects/${id}/management/channel`;
+
+export const managementChat = {
+  key: newIdempotencyKey,
+  open: (id: string) => request<{ id: string }>(managementPath(id), { method: 'POST' }),
+  read: (id: string, before?: number) => request<import('./types').ManagementChannel>(
+    managementPath(id) + (before === undefined ? '' : `?before=${before}`)),
+  send: (id: string, body: { body: string; intent: 'note' | 'request_reply' | 'reply';
+    lead_version: number; run_id?: string | null }, key: string) =>
+    request(`${managementPath(id)}/messages`, {
+      method: 'POST', body, headers: { 'Idempotency-Key': key },
+    }),
+  control: (id: string, turn: string, action: 'stop' | 'resume', generation: string | null) =>
+    request(`${managementPath(id)}/turns/${turn}/${action}`, {
+      method: 'POST', body: { generation },
+    }),
+};
+
 export const apiClient: AppTrekApiClient = {
   getHealth: () => request<HealthResponse>('/api/v1/health'),
   getReady: () => request<ReadyResponse>('/api/v1/ready'),

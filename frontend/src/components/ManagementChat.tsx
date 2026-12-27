@@ -1,0 +1,147 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiError, managementChat } from '../api/client';
+import type { ManagementChannel } from '../api/types';
+import { useAuth } from '../auth/AuthProvider';
+import { useI18n } from '../i18n';
+
+const statusKeys = {
+  queued: 'mgchat.queued', running: 'mgchat.running', completed: 'mgchat.completed',
+  blocked: 'mgchat.blocked', waiting_for_lead: 'mgchat.waiting',
+} as const;
+
+export function ManagementChat({ projectId }: { projectId: string }) {
+  const { t } = useI18n();
+  const me = useAuth().session?.participant.id;
+  const [shown, show] = useState(false);
+  const [data, setData] = useState<ManagementChannel>();
+  const [older, setOlder] = useState<ManagementChannel['messages']>([]);
+  const [cursor, setCursor] = useState<number | null>();
+  const [draft, setDraft] = useState('');
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState(false);
+  const generation = useRef(0);
+  const request = useRef<{ fingerprint: string; key: string }>();
+  const busy = useRef(false);
+
+  const refresh = useCallback(async (epoch: number) => {
+    try {
+      let next = await managementChat.read(projectId);
+      if (generation.current === epoch && next.active && !next.id) {
+        await managementChat.open(projectId);
+        next = await managementChat.read(projectId);
+      }
+      if (generation.current === epoch) setData(next);
+    } catch (err) {
+      if (generation.current !== epoch) return;
+      if (err instanceof ApiError && [401, 403, 404].includes(err.status)) {
+        setData(undefined);
+        setOlder([]);
+        setCursor(undefined);
+        setDraft('');
+      }
+      setError(true);
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    if (!shown) return;
+    const epoch = ++generation.current;
+    let reading = false;
+    async function poll() {
+      if (reading || busy.current) return;
+      reading = true;
+      try { await refresh(epoch); } finally { reading = false; }
+    }
+    void poll();
+    const timer = window.setInterval(() => void poll(), 2500);
+    return () => { ++generation.current; window.clearInterval(timer); };
+  }, [shown, refresh]);
+
+  async function perform(action: () => Promise<unknown>) {
+    if (busy.current) return;
+    busy.current = true;
+    setPending(true);
+    setError(false);
+    const epoch = generation.current;
+    try {
+      await action();
+      await refresh(epoch);
+    } catch {
+      if (generation.current === epoch) setError(true);
+      await refresh(epoch);
+    } finally {
+      busy.current = false;
+      if (generation.current === epoch) setPending(false);
+    }
+  }
+
+  const turn = data?.turn;
+  const active = turn && ['queued', 'running', 'waiting_for_lead'].includes(turn.status);
+  const canReply = data?.is_lead && turn?.status === 'waiting_for_lead';
+  const send = (intent: 'note' | 'request_reply' | 'reply') => {
+    if (!data || !draft.trim()) return;
+    const body = { body: draft.trim(), intent, lead_version: data.lead_version,
+      run_id: intent === 'reply' ? turn?.id : null };
+    const fingerprint = JSON.stringify(body);
+    void perform(async () => {
+      if (request.current?.fingerprint !== fingerprint) {
+        request.current = { fingerprint, key: managementChat.key() };
+      }
+      await managementChat.send(projectId, body, request.current.key);
+      request.current = undefined;
+      setDraft('');
+    });
+  };
+  const page = cursor === undefined ? data?.before : cursor;
+
+  return <section className="stack" aria-label={t('mgchat.title')}>
+    <button className="button" type="button" aria-expanded={shown} disabled={pending}
+      onClick={() => { show(!shown); setError(false); if (shown) { setData(undefined); setOlder([]); setCursor(undefined); } }}>
+      {t('mgchat.title')}
+    </button>
+    {shown && <>
+      {error && <p role="alert">{t('mgchat.error')}</p>}
+      {data && <>
+        {page != null && <button className="button" type="button" disabled={pending} onClick={() =>
+          void perform(async () => {
+            const previous = await managementChat.read(projectId, page);
+            setOlder(items => [...previous.messages, ...items]);
+            setCursor(previous.before);
+          })}>{t('mgchat.older')}</button>}
+        <div className="chat-scroll" style={{ maxHeight: '24rem', overflowY: 'auto' }}>
+          {[...new Map([...older, ...data.messages].map(m => [m.id, m])).values()].map(message =>
+            <article key={message.id} className="item">
+              <strong>{message.author_name ?? message.author_participant_id.slice(0, 8)}</strong>
+              <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{message.body}</p>
+            </article>)}
+        </div>
+        {turn && <div>
+          <p role="status">{t(statusKeys[turn.status])}{turn.reason && ` · ${turn.reason}`}</p>
+          {turn.usage && <p className="muted">
+            {t('mgchat.tokens')} {turn.usage.prompt_tokens ?? '—'} / {turn.usage.completion_tokens ?? '—'}
+            {' · '}{t('mgchat.cost')} {turn.usage.cost_unknown || turn.usage.cost_amount == null
+              ? '—' : `${turn.usage.cost_amount} ${turn.usage.currency}`}
+          </p>}
+          {data.owner && (active || turn.can_resume) && <button className="button" type="button"
+            disabled={pending} onClick={() => void perform(() =>
+              managementChat.control(projectId, turn.id, active ? 'stop' : 'resume', turn.generation))}>
+            {t(active ? 'mgchat.stop' : 'mgchat.resume')}
+          </button>}
+        </div>}
+        {data.active && <div className="stack">
+          <textarea aria-label={t('mgchat.message')} rows={3} maxLength={30000} value={draft}
+            disabled={pending} onChange={event => setDraft(event.target.value)} />
+          <div className="row">
+            <button type="button" className="button" disabled={pending || !draft.trim()}
+              onClick={() => send('note')}>{t('mgchat.note')}</button>
+            {data.owner && !canReply && <button type="button" className="button primary"
+              disabled={pending || !!active || !draft.trim() || !data.lead_id || data.lead_id === me}
+              onClick={() => send('request_reply')}>{t('mgchat.ask')}</button>}
+            {canReply && <button type="button" className="button primary" disabled={pending || !draft.trim()}
+              onClick={() => send('reply')}>{t('mgchat.reply')}</button>}
+          </div>
+        </div>}
+      </>}
+    </>}
+  </section>;
+}

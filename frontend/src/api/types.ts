@@ -47,6 +47,24 @@ export type LoginResult =
 
 export type LoginSuccess = Extract<LoginResult, { totp_required: false }>;
 
+export interface ManagementChannel {
+  id: string | null;
+  lead_version: number;
+  owner: boolean;
+  is_lead: boolean;
+  lead_id: string | null;
+  active: boolean;
+  messages: { id: string; author_name: string | null; author_participant_id: string; body: string }[];
+  before: number | null;
+  turn: {
+    id: string; generation: string | null;
+    status: 'queued' | 'running' | 'waiting_for_lead' | 'blocked' | 'completed';
+    reason: string | null; can_resume: boolean;
+    usage: { prompt_tokens: number | null; completion_tokens: number | null;
+      cost_amount: string | null; currency: string; cost_unknown: boolean } | null;
+  } | null;
+}
+
 export interface ManagementSettings {
   advisor_id: string | null;
   advisor_version: number;

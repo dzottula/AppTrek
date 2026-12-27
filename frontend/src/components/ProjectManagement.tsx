@@ -4,6 +4,8 @@ import { ApiError } from '../api/client';
 import { describeApiError } from '../api/errors';
 import type { ManagementState, Project } from '../api/types';
 import { useApiClient } from '../auth/AuthProvider';
+import { ManagementChat } from './ManagementChat';
+import { useAuth } from '../auth/AuthProvider';
 import { useI18n } from '../i18n';
 
 type Props = { project: Project; refresh?: () => Promise<void> };
@@ -18,6 +20,7 @@ export function ProjectManagement({ project, refresh }: Props) {
 function Roles({ project, state, refresh }: Props & { state: ManagementState }) {
   const { t } = useI18n();
   const client = useApiClient();
+  const me = useAuth().session?.participant.id;
   const [advisor, setAdvisor] = useState(state.advisor_id ?? '');
   const [mode, setMode] = useState(state.mode);
   const [pending, setPending] = useState(false);
@@ -85,6 +88,8 @@ function Roles({ project, state, refresh }: Props & { state: ManagementState }) 
         onClick={() => void refresh()}>{t('management.reload')}</button></p>}
     </div>}
     {!refresh && <>
+      {(project.role === 'owner' || state.lead_id === me) &&
+        <ManagementChat key={project.id} projectId={project.id} />}
       <p className="muted">{t('management.plan')}</p>
       <Link className="link" to={`/projects/${project.id}/team`}>{t('management.team')}</Link>
     </>}
