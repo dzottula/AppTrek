@@ -3,6 +3,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { App } from '../App';
+import { managementChat } from '../api/client';
 import { I18nProvider } from '../i18n';
 import { ThemeProvider } from '../theme/ThemeProvider';
 import { ru } from '../i18n/ru';
@@ -228,6 +229,32 @@ describe('project overview', () => {
     expect(within(panel).getByText(/A2 ·/)).toBeVisible();
     expect(within(panel).getByRole('link')).toHaveAttribute('href', '/projects/p1/team');
     expect(within(panel).queryByRole('button')).toBeNull();
+  });
+
+  it('opens the project chat and sends an explicit reply request', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1', role: 'owner', management: {
+      lead_id: 'lead', lead_version: 2, advisor_id: null, advisor_version: 0,
+      policy_version: 1, mode: 'a1', effective_autonomy: 'a1',
+      blockers: ['advisor_missing'], can_configure: true,
+    } });
+    const data = { id: 'chat', lead_version: 2, lead_id: 'lead', owner: true, is_lead: false,
+      active: true, messages: [], before: null, turn: null };
+    const read = vi.spyOn(managementChat, 'read').mockResolvedValue(data);
+    const send = vi.spyOn(managementChat, 'send').mockResolvedValue({});
+    try {
+      renderAt('/projects/p1/overview', overviewClient({ getProject: vi.fn().mockResolvedValue(project) }));
+      await user.click(await screen.findByRole('button', { name: ru['mgchat.title'] }));
+      await user.type(await screen.findByRole('textbox', { name: ru['mgchat.message'] }), 'What is next?');
+      await user.click(screen.getByRole('button', { name: ru['mgchat.ask'] }));
+      expect(read).toHaveBeenCalledWith('p1');
+      expect(send).toHaveBeenCalledOnce();
+      expect(send).toHaveBeenCalledWith('p1', {
+        body: 'What is next?', intent: 'request_reply', lead_version: 2, run_id: null,
+      }, expect.any(String));
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it('shows honest states for the plan and the pulse', async () => {

@@ -90,6 +90,7 @@ def _message(reason_code: str) -> str:
         "policy_denied": "the project policy forbids this action",
         "needs_human_approval": "a human approval is required before this action",
         "not_feasible": "the action cannot be executed at this stage",
+        "task_dependencies_open": "task prerequisites must be completed and unarchived",
         "stale_version": "task version does not match the expected version",
         "invalid_transition": "the command is not valid for the current state",
         "not_found": "task not found",
@@ -292,6 +293,7 @@ def _enforce_policy(
     request_id: str | None,
     ip: str | None,
     membership: Membership | None = None,
+    commit_denial: bool = True,
 ):
     result = evaluate(
         db,
@@ -316,10 +318,12 @@ def _enforce_policy(
         reason=result.reason_code,
         details={"reasons": result.reasons},
     )
-    db.commit()
+    if commit_denial:
+        db.commit()
     status = (
         409
         if result.reason_code in (REASON_NOT_FEASIBLE, REASON_NEEDS_HUMAN_APPROVAL)
+        or result.reason_code == "task_dependencies_open"
         or result.reason_code in STOP_REASON_CODES
         else 403
     )
@@ -514,6 +518,7 @@ def create_task(
     acceptance_criteria: str | None = None,
     request_id: str | None = None,
     ip: str | None = None,
+    commit_denial: bool = True,
 ) -> Task:
     project = db.get(Project, project_id)
     membership = (
@@ -542,14 +547,14 @@ def create_task(
         request_id=request_id,
         ip=ip,
         membership=membership,
+        commit_denial=commit_denial,
     )
     if project.status == "archived":
         raise _invalid_transition("project is archived")
 
-    db.execute(
-        text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
-        {"key": f"tasknum:{project_id}"},
-    )
+    from app.services.task_dependencies import lock_task_inventory
+
+    lock_task_inventory(db, project_id)
     max_number = (
         db.execute(
             select(func.max(Task.number)).where(Task.project_id == project_id)
@@ -1586,6 +1591,7 @@ def create_spec_revision(
     criteria: list[dict] | None = None,
     request_id: str | None = None,
     ip: str | None = None,
+    commit_denial: bool = True,
 ) -> SpecRevision:
     task, membership = _load_task(db, actor=actor, task_id=task_id, lock=False)
     _enforce_policy(
@@ -1600,6 +1606,7 @@ def create_spec_revision(
         request_id=request_id,
         ip=ip,
         membership=membership,
+        commit_denial=commit_denial,
     )
     # H2: authoritative read under the row lock, after the stop/policy locks.
     task, membership = _load_task(db, actor=actor, task_id=task_id, lock=True)

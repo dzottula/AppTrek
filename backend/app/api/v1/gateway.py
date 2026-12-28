@@ -1930,6 +1930,7 @@ def list_model_runs(
         stmt = select(ModelRun).where(
             ModelRun.project_id.in_(member_projects)
         )
+    stmt = stmt.where(ModelRun.management_run_id.is_(None))
     if project_id is not None:
         stmt = stmt.where(ModelRun.project_id == project_id)
     if colleague_id is not None:
@@ -1959,7 +1960,7 @@ def get_model_run(
 ) -> dict:
     enforce_scope(principal, "runs:read")
     run = db.get(ModelRun, run_id)
-    if run is None:
+    if run is None or run.management_run_id is not None:
         raise HTTPException(status_code=404, detail="model run not found")
     if run.project_id is None:
         if not is_instance_admin(db, principal.participant_id):

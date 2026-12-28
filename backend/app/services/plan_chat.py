@@ -73,7 +73,7 @@ def bind(db, project_id, owner_id, setup):
     return plan
 
 
-def authorize(db, settings, run, provider_id, *, publishing=False):
+def authorize(db, settings, run, provider_id, *, publishing=False, check_session=True):
     if not oauth.enabled(settings) or run is None:
         deny("chatgpt_disabled", 403)
     plan = db.get(ChatPlan, provider_id, populate_existing=True, with_for_update=publishing)
@@ -99,7 +99,8 @@ def authorize(db, settings, run, provider_id, *, publishing=False):
         deny("chatgpt_access", 403)
     if not plan.credentials or not plan.consent_at or trigger.created_at < plan.consent_at:
         deny("chatgpt_not_connected")
-    chat_session.lookup(settings, plan)
+    if check_session:
+        chat_session.lookup(settings, plan)
     return plan
 
 

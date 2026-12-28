@@ -298,6 +298,9 @@ class ColleagueRevision(Base):
 
 class ModelRun(Base):
     __tablename__ = "model_run"
+    management_run_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("colleague_run.id", ondelete="CASCADE"), unique=True)
+    management_answer: Mapped[str | None] = mapped_column(Text)
     __table_args__ = (
         CheckConstraint(
             "purpose IN ('chat', 'proposal', 'summary', 'review')",

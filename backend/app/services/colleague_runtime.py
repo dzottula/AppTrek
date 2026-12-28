@@ -816,11 +816,14 @@ def _dispatch(
         return True, {"proposal_id":str(proposal.id)}, None
 
     if name == "propose_task":
+        from app.services.task_dependencies import lock_task_inventory
+
         source_refs = list(dict.fromkeys(parsed.source_refs))
         if any(
             not _valid_source_ref(db, run=run, ref=ref) for ref in source_refs
         ):
             return False, {"error": "invalid_source_ref"}, "invalid_source_ref"
+        lock_task_inventory(db, run.project_id)
         proposal = TaskProposal(
             id=uuid.uuid4(),
             project_id=run.project_id,

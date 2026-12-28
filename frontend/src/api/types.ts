@@ -47,6 +47,106 @@ export type LoginResult =
 
 export type LoginSuccess = Extract<LoginResult, { totp_required: false }>;
 
+export interface ManagementChannel {
+  base_revision_id?: string | null;
+  progress_version?: number;
+  id: string | null;
+  lead_version: number;
+  owner: boolean;
+  is_lead: boolean;
+  lead_id: string | null;
+  active: boolean;
+  messages: { id: string; author_name: string | null; author_participant_id: string; body: string }[];
+  before: number | null;
+  turn: {
+    id: string; generation: string | null;
+    status: 'queued' | 'running' | 'waiting_for_lead' | 'blocked' | 'completed';
+    reason: string | null; can_resume: boolean;
+    usage: { prompt_tokens: number | null; completion_tokens: number | null;
+      cost_amount: string | null; currency: string; cost_unknown: boolean } | null;
+  } | null;
+  consultation?: ManagementConsultation | null;
+}
+
+export interface PlanStage {
+  stage_id: string;
+  order: number;
+  goal: string;
+  outcomes: string[];
+  exit_criteria: string[];
+  detail: 'outline' | 'detailed';
+}
+
+export interface PlanVersion {
+  id: string;
+  number: number;
+  status: string;
+  digest: string;
+  consultation_id?: string;
+  opinion?: unknown;
+  dispositions?: unknown;
+  content: { strategy: string; reason: string; stages: PlanStage[] };
+  changes: { added: string[]; removed: string[]; changed: string[] };
+  decision: { outcome: string; reason: string; actor_id: string } | null;
+}
+
+export interface PlanState {
+  active: PlanVersion | null;
+  history: PlanVersion[];
+  before: number | null;
+  progress_version: number;
+  current_stage_id: string | null;
+  completed: Record<string, Record<string, string>>;
+  window: Record<string, string>;
+  owner?: boolean;
+  stage_work?: { stage_id: string; task_id: string; title: string; number: number;
+    state: string; archived: boolean; blocked_by: string[] }[];
+}
+
+export interface TaskBatch {
+  id: string;
+  revision_id: string;
+  state: string;
+  owner?: boolean;
+  digest: string | null;
+  error: string | null;
+  input?: object;
+  response_schema?: object;
+  proposal: {
+    items: { ref: string; title: string; op: string; task_ref: string | null; stage_ref: string;
+      requirements: string[]; expected_results: string[];
+      criteria: { key: string; title: string; required: boolean }[]; depends_on: string[] }[];
+    conflicts: Record<string, { reason: string; matches: string[]; task_matches: string[] }>;
+  } | null;
+  result: { created?: number; items?: { ref: string; task_id: string; operation: string }[] } | null;
+}
+
+export interface ManagementConsultation {
+  id: string;
+  state: 'drafting' | 'awaiting_opinion' | 'awaiting_initiator' | 'awaiting_reply' | 'awaiting_final' | 'proposed' | 'blocked' | 'cancelled';
+  expected_actor_id: string | null;
+  clarification_count: number;
+  draft: unknown;
+  opinion: unknown;
+  clarification: unknown;
+  reply: unknown;
+  proposal: unknown;
+  proposal_hash: string | null;
+  error: string | null;
+  response_schema: unknown;
+  steps?: { id: string; step: string; status: string; actor_id: string | null;
+    created_at: string; usage: NonNullable<ManagementChannel["turn"]>["usage"] }[];
+}
+
+export interface ConsultationInput {
+  id: string;
+  state: 'awaiting_opinion' | 'awaiting_reply';
+  step: 'opinion' | 'reply';
+  input: unknown;
+  source_refs: string[];
+  response_schema: unknown;
+}
+
 export interface ManagementSettings {
   advisor_id: string | null;
   advisor_version: number;

@@ -35,6 +35,7 @@ from app.models.work import (
     Submission,
 )
 from app.services.membership import active_membership
+from app.services.task_dependencies import blocking_predecessors
 
 # --- Reason codes (stable, machine readable) -------------------------------
 REASON_ALLOWED = "allowed"
@@ -64,6 +65,13 @@ ADMIN_ROLES = frozenset({"owner", "admin"})
 
 ACTION_ROLES: dict[str, frozenset[str]] = {
     "management.configure": frozenset({"owner"}),
+    "management.chat_request": frozenset({"owner"}),
+    "management.prepare": frozenset({"owner"}),
+    "management.consult": WRITE_ROLES,
+    "management.activate": WRITE_ROLES,
+    "management.advance": WRITE_ROLES,
+    "management.apply_batch": WRITE_ROLES,
+    "management.decide": WRITE_ROLES,
     "read": READ_ROLES,
     "list": READ_ROLES,
     "events": READ_ROLES,
@@ -114,6 +122,13 @@ GIT_ACTIONS = frozenset({"git_operation", "git_merge", "publish", "l2_operation"
 AVAILABILITY_GATED_ACTIONS = frozenset(
     {
         "management.configure",
+        "management.chat_request",
+        "management.prepare",
+        "management.consult",
+        "management.activate",
+        "management.advance",
+        "management.apply_batch",
+        "management.decide",
         "create_task",
         "patch_task",
         "change_profile",
@@ -550,6 +565,8 @@ def _policy(
     action: str,
     task: Task | None,
     human_approval: bool | None,
+    management_risk: str | None = None,
+    owner_action: bool = False,
 ) -> tuple[str, str | None, dict[str, Any]]:
     if action in READ_ACTIONS or project_id is None:
         return (
@@ -557,7 +574,8 @@ def _policy(
             None,
             _entry("policy", "allow", None, "no policy gate for this action"),
         )
-    if action not in POLICY_GATED_ACTIONS:
+    management_action = action in ("management.activate", "management.advance", "management.apply_batch")
+    if action not in POLICY_GATED_ACTIONS and not management_action:
         return (
             "allow",
             None,
@@ -569,17 +587,19 @@ def _policy(
             ),
         )
 
-    risk = task.risk if task is not None else "low"
-    autonomy = (
-        effective_autonomy(db, task) if task is not None else "a1"
-    )
+    if management_action:
+        risk = management_risk or "high"
+        _, autonomy = management_autonomy(latest_policy(db, project_id))
+    else:
+        risk = task.risk if task is not None else "low"
+        autonomy = effective_autonomy(db, task) if task is not None else "a1"
     rules = effective_rules(db, project_id)
     cell = rules.get(risk, {}).get(autonomy, "ask")
 
     if human_approval is None and task is not None:
         human_approval = has_active_human_approval(db, task=task)
 
-    if cell == "deny":
+    if cell == "deny" or (management_action and autonomy == "a0" and not owner_action):
         return (
             "deny",
             REASON_POLICY_DENIED,
@@ -593,7 +613,9 @@ def _policy(
             ),
         )
 
-    needs_human = risk in HUMAN_APPROVAL_RISKS or cell == "ask"
+    minimum = "a3" if action == "management.activate" else "a2"
+    needs_human = (risk in HUMAN_APPROVAL_RISKS or cell == "ask" or
+                   (management_action and AUTONOMY_ORDER[autonomy] < AUTONOMY_ORDER[minimum]))
     if needs_human and not human_approval:
         return (
             "ask",
@@ -631,6 +653,8 @@ def evaluate(
     task: Task | None = None,
     membership: Membership | None = None,
     human_approval: bool | None = None,
+    management_risk: str | None = None,
+    owner_action: bool = False,
 ) -> PolicyResult:
     """Run all independent checks and combine them.
 
@@ -656,12 +680,20 @@ def evaluate(
     feas_decision, feas_code, feas_entry = _feasibility(
         action=action, task=task
     )
+    if action == "start" and task is not None and feas_decision != "deny":
+        blockers = blocking_predecessors(db, task, lock=True)
+        if blockers:
+            feas_decision, feas_code = "deny", "task_dependencies_open"
+            feas_entry = _entry("feasibility", feas_decision, feas_code, "task prerequisites are incomplete",
+                                predecessor_ids=[str(value) for value in blockers])
     pol_decision, pol_code, pol_entry = _policy(
         db,
         project_id=project_id,
         action=action,
         task=task,
         human_approval=human_approval,
+        management_risk=management_risk,
+        owner_action=owner_action,
     )
 
     reasons = [auth_entry, avail_entry, feas_entry, pol_entry]

@@ -26,6 +26,7 @@ const EVENT_TYPES = [
   'admin.stopped',
   'discussion.created',
   'message.created',
+  'management.channel_changed',
   'project.management_changed',
   'proposal.created',
   'proposal.decided',
@@ -132,6 +133,23 @@ export function useEventStream(): EventStreamValue {
     throw new Error('useEventStream must be used within EventStreamProvider');
   }
   return value;
+}
+
+/** Management events are hints. A reconnect always refreshes protected REST state. */
+export function useManagementUpdates(projectId: string, refresh: () => void): void {
+  const stream = useContext(EventStreamContext);
+  const callback = useRef(refresh);
+  callback.current = refresh;
+  const subscribe = stream?.subscribe;
+  const status = stream?.status;
+  useEffect(() => subscribe?.(event => {
+    if (event.project_id === projectId && (
+      event.type === 'management.channel_changed' || event.type === 'project.management_changed'
+    )) callback.current();
+  }), [subscribe, projectId]);
+  useEffect(() => {
+    if (status === 'online') callback.current();
+  }, [status, projectId]);
 }
 
 export function useAppEvent(

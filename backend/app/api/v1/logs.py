@@ -14,12 +14,14 @@ from sqlalchemy.orm import Session
 from app.api.deps import Principal, enforce_scope, get_db, get_principal, require_csrf
 from app.models.audit import AuditEvent as A
 from app.models.colleague_runtime import ColleagueRun as C
+from app.models.collab import Discussion
 from app.models.diagnostics import Observation as O
 from app.models.gateway import ChatPlan, ModelRun as M
 from app.models.membership import Membership
 from app.models.task import Task
 from app.models.work import TaskEvent as T
 from app.services.audit import record_audit
+from app.services.management_chat import visible_project_ids
 from app.services.membership import is_instance_admin
 from app.services.collab import READ_ROLES
 
@@ -83,7 +85,9 @@ def _sources(db, principal, tab):
                    request=func.substring(A.request_id, "^[a-fA-F0-9-]{36}$"),
                    reason=func.substring(A.reason, "^[a-z][a-z0-9_]{0,63}$")).where(
             visible, or_(A.project_id.is_(None), A.project_id.in_(projects)),
-            or_(~A.action.like("chatgpt.%"), A.actor_participant_id == actor))
+            or_(~A.action.like("chatgpt.%"), A.actor_participant_id == actor),
+            or_(~A.action.like("management.%"),
+                and_(principal.auth_kind == "session", A.project_id.in_(visible_project_ids(actor)))))
         return
     if tab == "system" and not admin:
         raise HTTPException(403, "instance administrator required")
@@ -102,6 +106,7 @@ def _sources(db, principal, tab):
     enforce_scope(principal, "runs:read")
     other_plans = select(ChatPlan.provider_id).where(ChatPlan.owner_id != actor)
     visible_runs = select(C.id).where(C.project_id.in_(projects),
+        C.discussion_id.in_(select(Discussion.id).where(Discussion.kind == "ordinary")),
         ~C.colleague_id.in_(select(ChatPlan.colleague_id).where(ChatPlan.owner_id != actor)))
     yield trace.where(or_(and_(O.project_id.is_(None), O.owner_id == actor,
                                O.stage == "provider_test", admin),
@@ -122,7 +127,7 @@ def _sources(db, principal, tab):
                currency=M.currency, unknown=M.cost_unknown, revision=M.config_revision_id
                ).where(or_(M.project_id.in_(projects),
                             and_(admin, M.project_id.is_(None), M.colleague_id.is_(None))),
-                       ~M.provider_id.in_(other_plans))
+                       M.management_run_id.is_(None), ~M.provider_id.in_(other_plans))
 
 
 def _read(db, principal, filters, limit):

@@ -158,7 +158,7 @@ def require_discussion_access(
     """Membership gate used before idempotency replay on message creation."""
 
     discussion = db.get(Discussion, discussion_id)
-    if discussion is None:
+    if discussion is None or discussion.kind != "ordinary":
         raise _not_found("discussion")
     membership = active_membership(
         db,
@@ -212,7 +212,7 @@ def _load_discussion(
     if lock:
         stmt = stmt.with_for_update()
     discussion = db.execute(stmt).scalar_one_or_none()
-    if discussion is None:
+    if discussion is None or discussion.kind != "ordinary":
         raise _not_found("discussion")
     membership = active_membership(
         db,
@@ -311,7 +311,7 @@ def list_discussions(
     return list(
         db.execute(
             select(Discussion)
-            .where(Discussion.project_id == project_id)
+            .where(Discussion.project_id == project_id, Discussion.kind == "ordinary")
             .order_by(Discussion.created_at, Discussion.id)
         ).scalars()
     )

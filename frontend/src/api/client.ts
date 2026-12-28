@@ -538,6 +538,56 @@ function newIdempotencyKey(): string {
   ).join('');
 }
 
+const managementPath = (id: string) => `/api/v1/projects/${id}/management/channel`;
+
+export const managementChat = {
+  key: newIdempotencyKey,
+  open: (id: string) => request<{ id: string }>(managementPath(id), { method: 'POST' }),
+  read: (id: string, before?: number) => request<import('./types').ManagementChannel>(
+    managementPath(id) + (before === undefined ? '' : `?before=${before}`)),
+  send: (id: string, body: { body: string; intent: 'note' | 'request_reply' | 'reply';
+    lead_version: number; run_id?: string | null }, key: string) =>
+    request(`${managementPath(id)}/messages`, {
+      method: 'POST', body, headers: { 'Idempotency-Key': key },
+    }),
+  control: (id: string, turn: string, action: 'stop' | 'resume', generation: string | null) =>
+    request(`${managementPath(id)}/turns/${turn}/${action}`, {
+      method: 'POST', body: { generation },
+    }),
+  preparePlan: (id: string, body: { request: string; lead_version: number; base_revision_id?: string | null; progress_version?: number }, key: string) =>
+    request<import('./types').ManagementConsultation>(`${managementPath(id)}/plan-proposals`, {
+      method: 'POST', body, headers: { 'Idempotency-Key': key },
+    }),
+  respondPlan: (id: string, consultation: string, response: string, key: string) =>
+    request<import('./types').ManagementConsultation>(`${managementPath(id)}/plan-proposals/${consultation}/responses`, {
+      method: 'POST', body: { response }, headers: { 'Idempotency-Key': key },
+    }),
+  cancelPlan: (id: string, consultation: string, key: string) =>
+    request<import('./types').ManagementConsultation>(`${managementPath(id)}/plan-proposals/${consultation}/cancel`, {
+      method: 'POST', headers: { 'Idempotency-Key': key },
+    }),
+  consultationInput: (id: string) =>
+    request<import('./types').ConsultationInput>(`${managementPath(id)}/consultation-input`),
+  consultation: (id: string, consultationId: string) =>
+    request<import('./types').ManagementConsultation>(`${managementPath(id)}/consultations/${consultationId}`),
+  plans: (id: string, before?: number) => request<import('./types').PlanState>(
+    `${managementPath(id)}/plans${before === undefined ? '' : `?before=${before}`}`),
+  planCommand: (id: string, revision: string, action: 'decisions' | 'advance', body: object, key: string) =>
+    request<import('./types').PlanState>(`${managementPath(id)}/plans/${revision}/${action}`, {
+      method: 'POST', body, headers: { 'Idempotency-Key': key },
+    }),
+  latestBatch: (id: string) =>
+    request<import('./types').TaskBatch | null>(`${managementPath(id)}/task-batches/latest`),
+  prepareBatch: (id: string, body: { revision_id: string; progress_version: number; reason: string }, key: string) =>
+    request<import('./types').TaskBatch>(`${managementPath(id)}/task-batches`, {
+      method: 'POST', body, headers: { 'Idempotency-Key': key },
+    }),
+  batchCommand: (id: string, batch: string, operation: 'response' | 'decision' | 'resolve' | 'cancel', body: object, key: string) =>
+    request<import('./types').TaskBatch>(`${managementPath(id)}/task-batches/${batch}/${operation}`, {
+      method: 'POST', body, headers: { 'Idempotency-Key': key },
+    }),
+};
+
 export const apiClient: AppTrekApiClient = {
   getHealth: () => request<HealthResponse>('/api/v1/health'),
   getReady: () => request<ReadyResponse>('/api/v1/ready'),

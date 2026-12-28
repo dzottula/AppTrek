@@ -56,6 +56,7 @@ from app.models.human_account import HumanAccount
 from app.models.instance_settings import STOP_SCOPES, InstanceSettings
 from app.models.invitation import Invitation
 from app.models.membership import Membership
+from app.models.management import ManagementConsultation
 from app.models.participant import Participant
 from app.models.pipeline import JOB_STATUSES, IdempotencyKey, Job, OutboxEvent
 from app.models.project import PROJECT_STATUSES, Project
@@ -139,6 +140,7 @@ __all__ = [
     "LoginAttempt",
     "LoginChallenge",
     "Membership",
+    "ManagementConsultation",
     "MERGE_POLICIES",
     "Message",
     "MessageRevision",

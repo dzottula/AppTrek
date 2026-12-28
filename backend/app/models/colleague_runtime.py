@@ -35,8 +35,16 @@ PROPOSAL_STATES = ("open", "accepted", "rejected")
 
 class ColleagueRun(Base):
     __tablename__ = "colleague_run"
+    management_job_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("job.id", ondelete="SET NULL"))
+    dispatch_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     secretary_version: Mapped[int | None] = mapped_column(Integer)
     lead_version: Mapped[int | None] = mapped_column(Integer)
+    management_consultation_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("management_consultation.id", ondelete="CASCADE"))
+    management_step: Mapped[str | None] = mapped_column(String(24))
+    management_batch_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("management_task_batch.id"))
     __table_args__ = (
         UniqueConstraint(
             "colleague_id",

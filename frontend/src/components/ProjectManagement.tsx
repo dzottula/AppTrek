@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ApiError } from '../api/client';
+import { ApiError, managementChat } from '../api/client';
 import { describeApiError } from '../api/errors';
 import type { ManagementState, Project } from '../api/types';
 import { useApiClient } from '../auth/AuthProvider';
+import { ManagementChat } from './ManagementChat';
+import { ProjectPlan } from './ProjectPlan';
+import { useAuth } from '../auth/AuthProvider';
 import { useI18n } from '../i18n';
 
 type Props = { project: Project; refresh?: () => Promise<void> };
@@ -18,6 +21,7 @@ export function ProjectManagement({ project, refresh }: Props) {
 function Roles({ project, state, refresh }: Props & { state: ManagementState }) {
   const { t } = useI18n();
   const client = useApiClient();
+  const me = useAuth().session?.participant.id;
   const [advisor, setAdvisor] = useState(state.advisor_id ?? '');
   const [mode, setMode] = useState(state.mode);
   const [pending, setPending] = useState(false);
@@ -85,8 +89,67 @@ function Roles({ project, state, refresh }: Props & { state: ManagementState }) 
         onClick={() => void refresh()}>{t('management.reload')}</button></p>}
     </div>}
     {!refresh && <>
-      <p className="muted">{t('management.plan')}</p>
+      {(project.role === 'owner' || state.lead_id === me) &&
+        <>
+          <ProjectPlan key={project.id} projectId={project.id} />
+          <ManagementChat projectId={project.id} />
+        </>}
+      {state.advisor_id === me && state.lead_id !== me && project.role !== 'owner' &&
+        <AdvisorConsultation projectId={project.id} />}
       <Link className="link" to={`/projects/${project.id}/team`}>{t('management.team')}</Link>
     </>}
+  </section>;
+}
+
+function AdvisorConsultation({ projectId }: { projectId: string }) {
+  const { t } = useI18n();
+  const [input, setInput] = useState<import('../api/types').ConsultationInput>();
+  const [response, setResponse] = useState('');
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState(false);
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    let active = true;
+    async function refreshInput() {
+      try {
+        const next = await managementChat.consultationInput(projectId);
+        if (active) setInput(next);
+      } catch {
+        if (active) setInput(undefined);
+      }
+    }
+    void refreshInput();
+    const timer = window.setInterval(() => void refreshInput(), 3000);
+    return () => { active = false; live.current = false; window.clearInterval(timer); };
+  }, [projectId]);
+  if (!input) return null;
+  return <section className="card stack" aria-label={t('mgplan.advisorTitle')}>
+    <h3>{t('mgplan.advisorTitle')}</h3>
+    <p>{t(`mgplan.state.${input.state}`)}</p>
+    <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+      {JSON.stringify(input.input, null, 2)}
+    </pre>
+    <details>
+      <summary>{t('mgplan.responseSchema')}</summary>
+      <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+        {JSON.stringify(input.response_schema, null, 2)}
+      </pre>
+    </details>
+    {input.source_refs.length > 0 && <p>{t('mgplan.sources')} · {input.source_refs.join(', ')}</p>}
+    <label>{t('mgplan.response')}
+      <textarea rows={7} maxLength={262144} value={response} disabled={pending}
+        onChange={event => setResponse(event.target.value)} />
+    </label>
+    {error && <p role="alert">{t('mgchat.error')}</p>}
+    <button className="button primary" type="button" disabled={pending || !response.trim()}
+      onClick={() => {
+        if (pending || !response.trim()) return;
+        setPending(true); setError(false);
+        void managementChat.respondPlan(projectId, input.id, response.trim(), managementChat.key())
+          .then(() => { if (live.current) { setResponse(''); setInput(undefined); } })
+          .catch(() => { if (live.current) setError(true); })
+          .finally(() => { if (live.current) setPending(false); });
+      }}>{t('mgplan.submitResponse')}</button>
   </section>;
 }

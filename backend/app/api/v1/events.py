@@ -27,12 +27,12 @@ import json
 import time
 import uuid
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.concurrency import run_in_threadpool
 
@@ -50,6 +50,7 @@ from app.models.membership import Membership
 from app.models.participant import Participant
 from app.models.pipeline import OutboxEvent
 from app.services.auth import utcnow
+from app.services.management_chat import PRIVATE_EVENT, visible_project_ids
 
 router = APIRouter()
 
@@ -98,13 +99,16 @@ def _has_instance_membership(db: Session, participant_id: uuid.UUID) -> bool:
 
 
 def _scope_filters(
-    project_ids: set[uuid.UUID], include_instance: bool
+    project_ids: set[uuid.UUID], include_instance: bool,
+    management_ids: set[uuid.UUID] | None = None,
 ) -> list:
     filters = []
     if include_instance:
-        filters.append(OutboxEvent.project_id.is_(None))
+        filters.append(and_(OutboxEvent.project_id.is_(None), OutboxEvent.event_type != PRIVATE_EVENT))
     if project_ids:
-        filters.append(OutboxEvent.project_id.in_(project_ids))
+        filters.append(and_(OutboxEvent.project_id.in_(project_ids), OutboxEvent.event_type != PRIVATE_EVENT))
+    if management_ids:
+        filters.append(and_(OutboxEvent.project_id.in_(management_ids), OutboxEvent.event_type == PRIVATE_EVENT))
     return filters
 
 
@@ -115,13 +119,14 @@ def _seed_seen(
     include_instance: bool,
     upto_id: int,
     grace_seconds: float,
+    management_ids: set[uuid.UUID] | None = None,
 ) -> dict[int, datetime]:
     """Ids at or below the resume cursor that are already recent enough to be
     re-read by the grace window, so a reconnect does not deliver them again."""
 
     if grace_seconds <= 0 or upto_id <= 0:
         return {}
-    filters = _scope_filters(project_ids, include_instance)
+    filters = _scope_filters(project_ids, include_instance, management_ids)
     if not filters:
         return {}
     cutoff = utcnow() - timedelta(seconds=grace_seconds)
@@ -144,8 +149,9 @@ def _fetch_frames(
     last_id: int,
     grace_seconds: float = 0.0,
     seen: dict[int, datetime] | None = None,
+    management_ids: set[uuid.UUID] | None = None,
 ) -> tuple[list[str], int]:
-    filters = _scope_filters(project_ids, include_instance)
+    filters = _scope_filters(project_ids, include_instance, management_ids)
     if not filters:
         return [], last_id
     delivered = seen if seen is not None else {}
@@ -204,6 +210,7 @@ def _fetch_frames(
 class StreamView:
     project_ids: set[uuid.UUID]
     include_instance: bool
+    management_ids: set[uuid.UUID] = field(default_factory=set)
 
 
 def _revalidate(
@@ -251,6 +258,7 @@ def _revalidate(
         return StreamView(
             project_ids=_member_project_ids(session, participant_id),
             include_instance=_has_instance_membership(session, participant_id),
+            management_ids=set(session.scalars(visible_project_ids(participant_id))) if auth_kind == "session" else set(),
         )
 
 
@@ -297,6 +305,7 @@ async def _stream(
                 include_instance=view.include_instance,
                 upto_id=last_id,
                 grace_seconds=grace_seconds,
+                management_ids=view.management_ids,
             )
             seeded = True
         frames, last_id = await run_in_threadpool(
@@ -307,6 +316,7 @@ async def _stream(
             last_id=last_id,
             grace_seconds=grace_seconds,
             seen=seen,
+            management_ids=view.management_ids,
         )
         for frame in frames:
             yield frame
