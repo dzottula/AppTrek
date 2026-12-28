@@ -40,7 +40,6 @@ from app.models.document import (
 from app.models.gateway import (
     BUDGET_PERIODS,
     BUDGET_SCOPES,
-    COLLEAGUE_ROLES,
     COLLEAGUE_STATUSES,
     PROVIDER_KINDS,
     RUN_PURPOSES,
@@ -111,7 +110,6 @@ __all__ = [
     "ColleagueRevision",
     "ColleagueRun",
     "ColleagueToolCall",
-    "COLLEAGUE_ROLES",
     "COLLEAGUE_STATUSES",
     "ContextManifest",
     "Decision",

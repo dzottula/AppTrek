@@ -127,7 +127,6 @@ def _create_colleague(client: TestClient, csrf: str, handle: str = "worker") -> 
         json={
             "name": handle.title(),
             "handle": handle,
-            "role": "developer",
             "kind": "external",
         },
         headers={"X-CSRF-Token": csrf},

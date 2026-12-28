@@ -220,7 +220,7 @@ def archive_participant(
         .with_for_update()
     ).scalar_one_or_none()
     if db.scalar(select(Colleague.id).where(Colleague.participant_id == participant.id,
-                                            Colleague.role == "system_secretary").with_for_update()):
+                                            Colleague.is_system_secretary.is_(True)).with_for_update()):
         deny("transfer_secretary_first", 409)
     db.refresh(participant, with_for_update=True)
     protect(db, participant.id, lock=False)

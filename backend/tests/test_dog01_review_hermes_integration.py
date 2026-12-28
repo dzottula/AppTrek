@@ -225,13 +225,11 @@ def _colleague_create(
     config_id: str | None = None,
     persona: str | None = None,
     handle: str = "worker",
-    role: str = "developer",
     name: str | None = None,
 ):
     body: dict = {
         "name": name or handle.title(),
         "handle": handle,
-        "role": role,
         "kind": kind,
     }
     if persona is not None:

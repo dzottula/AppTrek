@@ -350,7 +350,7 @@ def schedule_mentions(
             continue
         project = db.get(Project, discussion.project_id)
         run = ColleagueRun(
-            secretary_version=colleague.seat_version if colleague.role == "system_secretary" else None,
+            secretary_version=colleague.seat_version if colleague.is_system_secretary else None,
             lead_version=(project.lead_version if interactive and project.lead_id
                           and project.lead_id == colleague.participant_id else None),
             id=uuid.uuid4(),
@@ -799,7 +799,7 @@ def _dispatch(
     if name == "propose_document":
         from app.services import collab, project_lead
         row = db.get(Colleague, run.colleague_id, populate_existing=True, with_for_update={"read":True})
-        if (not row or row.role != "system_secretary" or row.seat_version != run.secretary_version
+        if (not row or not row.is_system_secretary or row.seat_version != run.secretary_version
                 or row.kind != "internal" or row.status != "active" or not row.participant_id):
             return False, {"error":"secretary_required"}, "secretary_required"
         project_lead.eligible(db, run.project_id, row.participant_id, "internal")

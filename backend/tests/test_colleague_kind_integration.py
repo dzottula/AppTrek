@@ -159,15 +159,16 @@ def _create_colleague(
     config_id: str | None = None,
     persona: str | None = None,
     handle: str = "alice",
-    role: str = "developer",
+    is_system_secretary: bool = False,
     name: str | None = None,
 ):
     body: dict = {
         "name": name or handle.title(),
         "handle": handle,
-        "role": role,
         "kind": kind,
     }
+    if is_system_secretary:
+        body["is_system_secretary"] = True
     if persona is not None:
         body["persona_text"] = persona
     if config_id is not None:
@@ -399,7 +400,7 @@ def test_create_colleague_validation(client: TestClient):
     # internal requires a persona and a model config
     no_persona = client.post(
         "/api/v1/colleagues",
-        json={"name": "A", "handle": "aaa", "role": "developer", "kind": "internal",
+        json={"name": "A", "handle": "aaa", "kind": "internal",
               "model_config_id": config["id"]},
         headers={"X-CSRF-Token": csrf},
     )
@@ -408,7 +409,7 @@ def test_create_colleague_validation(client: TestClient):
 
     no_model = client.post(
         "/api/v1/colleagues",
-        json={"name": "A", "handle": "aab", "role": "developer", "kind": "internal",
+        json={"name": "A", "handle": "aab", "kind": "internal",
               "persona_text": "p"},
         headers={"X-CSRF-Token": csrf},
     )
@@ -418,7 +419,7 @@ def test_create_colleague_validation(client: TestClient):
     # external forbids a model binding in create
     with_model = client.post(
         "/api/v1/colleagues",
-        json={"name": "E", "handle": "eee", "role": "developer", "kind": "external",
+        json={"name": "E", "handle": "eee", "kind": "external",
               "model_config_id": config["id"]},
         headers={"X-CSRF-Token": csrf},
     )
@@ -428,7 +429,7 @@ def test_create_colleague_validation(client: TestClient):
     # the system secretary can only be internal
     secretary = client.post(
         "/api/v1/colleagues",
-        json={"name": "Даша", "handle": "masha", "role": "system_secretary",
+        json={"name": "Даша", "handle": "masha", "is_system_secretary": True,
               "kind": "external"},
         headers={"X-CSRF-Token": csrf},
     )
@@ -535,7 +536,7 @@ def test_system_secretary_cannot_become_external(client: TestClient):
     config = _create_config(client, csrf, provider["id"])
     secretary = _create_colleague(
         client, csrf, kind="internal", config_id=config["id"],
-        persona="You are Даша.", handle="masha", role="system_secretary",
+        persona="You are Даша.", handle="masha", is_system_secretary=True,
     )
     patched = _patch_colleague(client, csrf, secretary["id"], {"kind": "external"})
     assert patched.status_code == 422
@@ -592,8 +593,8 @@ def test_stats_are_honest(client: TestClient, session_factory):
     lonely_id = str(uuid.uuid4())
     _run(
         client.app,
-        "INSERT INTO colleague (id, name, handle, role, kind, status, created_by) "
-        "VALUES (:id, 'Lonely', 'lonely', 'developer', 'internal', 'active', :owner)",
+        "INSERT INTO colleague (id, name, handle, kind, status, created_by) "
+        "VALUES (:id, 'Lonely', 'lonely', 'internal', 'active', :owner)",
         {"id": lonely_id, "owner": owner},
     )
     stats = client.get(f"/api/v1/colleagues/{lonely_id}/stats").json()["stats"]

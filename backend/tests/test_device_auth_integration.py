@@ -1080,7 +1080,7 @@ def test_connected_account_can_assign_another_colleague_without_login(client, cs
     before = len(codex.requests)
     config = next(c for c in client.get("/api/v1/model-configs").json()["configs"]
                   if c["provider_id"] == str(plan.provider_id) and c["is_enabled"])
-    body = {"name": "Second", "handle": "second", "role": "developer",
+    body = {"name": "Second", "handle": "second",
             "model_config_id": config["id"], "persona_text": "You are Second."}
     url = "/api/v1/colleagues"
     assert client.post(url, json=body).status_code == 403

@@ -412,7 +412,6 @@ class ResumeRequest(BaseModel):
 
 # --- Model Gateway (ТЗ-03 stage 1) --------------------------------------
 ProviderKind = Literal["openai_compatible", "openai_responses", "anthropic_messages"]
-ColleagueRole = Literal["system_secretary", "developer", "reviewer"]
 RunPurpose = Literal["chat", "proposal", "summary", "review"]
 
 
@@ -522,7 +521,9 @@ class ColleagueCreateRequest(BaseModel):
 
     name: Annotated[str, Field(min_length=1, max_length=200)]
     handle: Handle
-    role: ColleagueRole
+    # System status only: the single system secretary seat. Regular colleagues
+    # are created without it; working roles are assigned inside projects.
+    is_system_secretary: bool = False
     portrait_path: Annotated[str | None, Field(default=None, max_length=500)] = None
     # ADR-057: ``internal`` requires a persona and an AppTrek model config;
     # ``external`` works through an external harness and takes neither.
@@ -539,11 +540,10 @@ class ColleagueCreateRequest(BaseModel):
 class ColleaguePatchRequest(BaseModel):
     """Authorized colleague edit (ADR-057 + DOG-01).
 
-    Kind change follows ADR-057; name, handle, role, avatar and external
-    info are the regular editing controls. Identity, revisions and links
-    persist. Unset fields are left untouched; ``portrait_path``,
-    ``external_model`` and ``external_harness`` accept an explicit ``null``
-    to clear the value.
+    Kind change follows ADR-057; name, handle, avatar and external info are
+    the regular editing controls. Identity, revisions and links persist.
+    Unset fields are left untouched; ``portrait_path``, ``external_model``
+    and ``external_harness`` accept an explicit ``null`` to clear the value.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -553,7 +553,6 @@ class ColleaguePatchRequest(BaseModel):
     persona_text: Annotated[str | None, Field(min_length=1)] = None
     name: Annotated[str | None, Field(min_length=1, max_length=200)] = None
     handle: Handle | None = None
-    role: Literal["developer", "reviewer"] | None = None
     portrait_path: Annotated[str | None, Field(default=None, max_length=500)] = None
     external_model: Annotated[str | None, Field(default=None, max_length=200)] = None
     external_harness: Annotated[str | None, Field(default=None, max_length=200)] = None

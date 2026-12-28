@@ -349,7 +349,7 @@ def decide_proposal(
         lead.eligible(db, pid, proposal.created_by, "internal")
         from sqlalchemy import select
         author = db.scalar(select(Colleague).where(Colleague.participant_id == proposal.created_by))
-        if (author.role != "system_secretary" or author.seat_version != change["version"]
+        if (not author.is_system_secretary or author.seat_version != change["version"]
                 or body.document_digest != change["digest"] or documents.sha256_of(proposal.body) != change["digest"]):
             lead.deny("stale_proposal",409)
         key = change["key"]

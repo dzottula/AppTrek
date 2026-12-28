@@ -130,7 +130,7 @@ def _human(
 def _colleague(client: TestClient, csrf: str, handle: str) -> dict:
     response = client.post(
         "/api/v1/colleagues",
-        json={"name": handle.title(), "handle": handle, "role": "developer", "kind": "external"},
+        json={"name": handle.title(), "handle": handle, "kind": "external"},
         headers={"X-CSRF-Token": csrf},
     )
     assert response.status_code == 201, response.text

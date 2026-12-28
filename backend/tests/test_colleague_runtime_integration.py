@@ -267,7 +267,6 @@ def _create_colleague(
             json={
                 "name": "Alice",
                 "handle": handle,
-                "role": "developer",
                 "persona_text": "You are Alice, a careful engineer.",
                 "model_config_id": config_id,
             },
@@ -1912,7 +1911,7 @@ def test_independent_seats_and_lead_generation(client, csrf_and_owner):
     _, model, first = _agent(client, csrf)
     second = _create_colleague(client, csrf, model["id"], handle="bob")
     ext = client.post("/api/v1/colleagues", headers=headers, json={
-        "name":"Partner", "handle":"partner", "kind":"external", "role":"reviewer"}).json()["colleague"]
+        "name":"Partner", "handle":"partner", "kind":"external"}).json()["colleague"]
     seat = "/api/v1/roles/secretary"
     initial = {"previous":None, "candidate":first["id"], "version":0}
     assert client.put(seat, headers=headers, json={**initial,"candidate":ext["id"]}).status_code == 409

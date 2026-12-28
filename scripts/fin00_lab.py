@@ -109,7 +109,7 @@ def seed():
     auth = post("auth/login", email="owner@example.test", password=password)
     headers["X-CSRF-Token"] = auth["csrf_token"]
     try:
-        post("colleagues", name="FIN External", handle="finexternal", role="developer", kind="external")
+        post("colleagues", name="FIN External", handle="finexternal", kind="external")
         post("model-providers", name="FIN Synthetic", base_url="http://127.0.0.1:9999/v1",
              api_key=secrets.token_hex(24))
         post("admin/stop", scope="installation", reason="FIN synthetic")

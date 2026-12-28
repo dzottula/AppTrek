@@ -205,17 +205,18 @@ def _create_colleague(
     config_id: str | None = None,
     persona: str | None = None,
     handle: str = "worker",
-    role: str = "developer",
+    is_system_secretary: bool = False,
     name: str | None = None,
     **extra,
 ) -> dict:
     body: dict = {
         "name": name or handle.title(),
         "handle": handle,
-        "role": role,
         "kind": kind,
         **extra,
     }
+    if is_system_secretary:
+        body["is_system_secretary"] = True
     if persona is not None:
         body["persona_text"] = persona
     if config_id is not None:
@@ -489,8 +490,8 @@ def test_legacy_colleague_link_repair_is_safe_and_idempotent(client):
     colleague_id = str(uuid.uuid4())
     _run(
         client.app,
-        "INSERT INTO colleague (id, name, handle, role, kind, status, created_by, participant_id) "
-        "VALUES (:id, 'Legacy', 'legacy', 'developer', 'internal', 'active', :owner, NULL)",
+        "INSERT INTO colleague (id, name, handle, kind, status, created_by, participant_id) "
+        "VALUES (:id, 'Legacy', 'legacy', 'internal', 'active', :owner, NULL)",
         {"id": colleague_id, "owner": owner},
     )
     # The legacy card itself is the important part: identity and created_at
@@ -531,7 +532,7 @@ def test_handle_conflict_is_diagnosed_on_create_and_rename(client):
 
     duplicate = client.post(
         "/api/v1/colleagues",
-        json={"name": "Other", "handle": "alice", "role": "developer", "kind": "external"},
+        json={"name": "Other", "handle": "alice", "kind": "external"},
         headers={"X-CSRF-Token": csrf},
     )
     assert duplicate.status_code == 409
@@ -550,7 +551,7 @@ def test_handle_conflict_is_diagnosed_on_create_and_rename(client):
     _create_participant(client, csrf, handle="carol", email="carol@example.com")
     clash = client.post(
         "/api/v1/colleagues",
-        json={"name": "Carol", "handle": "carol", "role": "developer", "kind": "external"},
+        json={"name": "Carol", "handle": "carol", "kind": "external"},
         headers={"X-CSRF-Token": csrf},
     )
     assert clash.status_code == 409
@@ -576,13 +577,13 @@ def test_handle_conflict_is_diagnosed_on_create_and_rename(client):
     # The previous handle stays reserved for mention history.
     reuse = client.post(
         "/api/v1/colleagues",
-        json={"name": "Reuse", "handle": "bob", "role": "developer", "kind": "external"},
+        json={"name": "Reuse", "handle": "bob", "kind": "external"},
         headers={"X-CSRF-Token": csrf},
     )
     assert reuse.status_code == 409
 
 
-def test_patch_edits_name_role_avatar_and_external_info(client):
+def test_patch_edits_name_avatar_and_external_info(client):
     csrf, _ = _bootstrap(client)
     provider = _create_provider(client, csrf)
     config = _create_config(client, csrf, provider["id"])
@@ -593,13 +594,13 @@ def test_patch_edits_name_role_avatar_and_external_info(client):
 
     edited = _patch(client, csrf, internal["id"], {
         "name": "Dev Updated",
-        "role": "reviewer",
         "portrait_path": "/portraits/dev.webp",
     })
     assert edited.status_code == 200, edited.text
     body = edited.json()["colleague"]
     assert body["name"] == "Dev Updated"
-    assert body["role"] == "reviewer"
+    assert body["is_system_secretary"] is False
+    assert "role" not in body
     assert body["portrait_path"] == "/portraits/dev.webp"
     assert body["id"] == internal["id"]
     assert body["handle"] == internal["handle"]
@@ -639,14 +640,18 @@ def test_patch_edits_name_role_avatar_and_external_info(client):
     assert wrong.status_code == 422
     assert wrong.json()["reason_code"] == "invalid_colleague_config"
 
-    # System roles are not edited through the regular patch.
+    # The secretary seat is not edited through the regular patch: neither the
+    # removed working role nor the system flag are accepted fields.
     secretary = _create_colleague(
         client, csrf, kind="internal", config_id=config["id"],
-        persona="dasha", handle="dasha", role="system_secretary",
+        persona="dasha", handle="dasha", is_system_secretary=True,
     )
     denied = _patch(client, csrf, secretary["id"], {"role": "developer"})
-    assert denied.status_code == 409
-    assert denied.json()["reason_code"] == "transfer_secretary_first"
+    assert denied.status_code == 422
+    flag = _patch(client, csrf, secretary["id"], {"is_system_secretary": False})
+    assert flag.status_code == 422
+    current = client.get(f"/api/v1/colleagues/{secretary['id']}").json()["colleague"]
+    assert current["is_system_secretary"] is True
 
 
 def test_disable_enable_archive_restore_keep_identity_and_history(client):
@@ -870,7 +875,7 @@ def test_admin_project_owner_and_member_permissions(client):
     assert _patch(client, other_csrf, cid, {"name": "X"}).status_code == 403
     assert client.post(
         "/api/v1/colleagues",
-        json={"name": "Y", "handle": "yyy", "role": "developer", "kind": "external"},
+        json={"name": "Y", "handle": "yyy", "kind": "external"},
         headers={"X-CSRF-Token": other_csrf},
     ).status_code == 403
     assert client.post(
@@ -897,7 +902,7 @@ def test_secretary_and_project_lead_cannot_be_disabled_or_archived(client):
     config = _create_config(client, csrf, provider["id"])
     secretary = _create_colleague(
         client, csrf, kind="internal", config_id=config["id"],
-        persona="secretary", handle="dasha", role="system_secretary",
+        persona="secretary", handle="dasha", is_system_secretary=True,
     )
     for action in ("disable", "archive"):
         denied = _lifecycle(client, csrf, secretary["id"], action)

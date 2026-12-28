@@ -31,7 +31,6 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.models.base import Base
 
 PROVIDER_KINDS = ('openai_compatible', 'openai_responses', 'anthropic_messages', 'chatgpt_plan')
-COLLEAGUE_ROLES = ("system_secretary", "developer", "reviewer")
 # DOG-01: three lifecycle states. ``disabled`` is a reversible pause,
 # ``archived`` is a team exit that keeps identity and history.
 COLLEAGUE_STATUSES = ("active", "disabled", "archived")
@@ -179,30 +178,26 @@ class ModelConfig(Base):
 class Colleague(Base):
     __tablename__ = "colleague"
     seat_version: Mapped[int] = mapped_column(Integer, deferred=True, nullable=False, server_default=text("1"))
-    prior_role: Mapped[str | None] = mapped_column(String(32), deferred=True)
     __table_args__ = (
-        CheckConstraint(
-            "role IN ('system_secretary', 'developer', 'reviewer')",
-            name="ck_colleague_role",
-        ),
         CheckConstraint(
             "status IN ('active', 'disabled', 'archived')",
             name="ck_colleague_status",
         ),
         CheckConstraint(
-            "kind IN ('internal', 'external')", name="ck_colleague_kind"
+            "kind IN ('internal', 'external')",
+            name="ck_colleague_kind"
         ),
         CheckConstraint(
             "handle ~ '^[a-z0-9_.-]{3,32}$'", name="ck_colleague_handle"
         ),
         # The system secretary (Даша) is unique per installation regardless of
         # status (ADR-050); the API rejects duplicates with 409 and this index
-        # is the race safety net (migration 0018_one_system_secretary).
+        # is the race safety net (migration 0042_colleague_system_secretary).
         Index(
             "uq_colleague_single_system_secretary",
-            "role",
+            "is_system_secretary",
             unique=True,
-            postgresql_where=text("role = 'system_secretary'"),
+            postgresql_where=text("is_system_secretary"),
         ),
         # 1:1 link between a colleague and its AI participant identity
         # (CR-08, ADR-050): two colleagues must never share one participant.
@@ -220,7 +215,11 @@ class Colleague(Base):
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     handle: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
     portrait_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
-    role: Mapped[str] = mapped_column(String(32), nullable=False)
+    # System status only: the single system secretary seat (Даша). This is not
+    # a working role and grants no working permissions.
+    is_system_secretary: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, server_default=text("'active'")
     )

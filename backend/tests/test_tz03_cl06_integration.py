@@ -1021,7 +1021,7 @@ def test_browser_l1(client, app, live_server):
 def _appoint_external(client, csrf, project):
     headers = {"X-CSRF-Token": csrf}
     result = client.post("/api/v1/colleagues", headers=headers, json={
-        "name": "Coordinator", "handle": "coord", "kind": "external", "role": "developer"})
+        "name": "Coordinator", "handle": "coord", "kind": "external"})
     assert result.status_code == 201, result.text
     who = result.json()["colleague"]["participant_id"]
     path = "/api/v1/projects/" + project

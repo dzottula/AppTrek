@@ -207,18 +207,20 @@ def _create_colleague(
     *,
     name: str = "Alice",
     handle: str = "alice",
-    role: str = "developer",
+    is_system_secretary: bool = False,
     persona_text: str = "You are Alice, a careful engineer.",
 ) -> httpx.Response:
+    body: dict = {
+        "name": name,
+        "handle": handle,
+        "persona_text": persona_text,
+        "model_config_id": config_id,
+    }
+    if is_system_secretary:
+        body["is_system_secretary"] = True
     return client.post(
         "/api/v1/colleagues",
-        json={
-            "name": name,
-            "handle": handle,
-            "role": role,
-            "persona_text": persona_text,
-            "model_config_id": config_id,
-        },
+        json=body,
         headers={"X-CSRF-Token": csrf},
     )
 
@@ -230,7 +232,7 @@ def _create_dasha(client: TestClient, csrf: str, config_id: str) -> dict:
         config_id,
         name="Даша",
         handle="dasha",
-        role="system_secretary",
+        is_system_secretary=True,
         persona_text=SECRET_PERSONA,
     )
     assert response.status_code == 201, response.text
@@ -294,7 +296,7 @@ def test_second_system_secretary_is_rejected(client, csrf_and_owner, engine):
         config["id"],
         name="Даша-дубль",
         handle="dasha2",
-        role="system_secretary",
+        is_system_secretary=True,
         persona_text="Another secretary.",
     )
     assert response.status_code == 409, response.text
@@ -307,7 +309,7 @@ def test_second_system_secretary_is_rejected(client, csrf_and_owner, engine):
 def test_system_secretary_requires_successor_and_blocks_second(
     client, csrf_and_owner
 ):
-    """A disabled Dasha keeps the seat: the role stays unique.
+    """A disabled Dasha keeps the seat: the system status stays unique.
 
     Re-enabling is not part of the API; the unique rule deliberately ignores
     status so a disabled secretary cannot be silently replaced.
@@ -330,34 +332,47 @@ def test_system_secretary_requires_successor_and_blocks_second(
         config["id"],
         name="Даша-дубль",
         handle="dasha2",
-        role="system_secretary",
+        is_system_secretary=True,
         persona_text="Another secretary.",
     )
     assert response.status_code == 409, response.text
     assert response.json()["reason_code"] == "system_secretary_exists"
 
 
-def test_multiple_developers_and_reviewers_are_allowed(client, csrf_and_owner):
+def test_regular_colleagues_are_created_without_global_role(client, csrf_and_owner):
     csrf, _ = csrf_and_owner
     provider = _create_provider(client, csrf)
     config = _create_config(client, csrf, provider["id"], MODEL_A)
 
-    handles = [("Bob", "bob", "developer"), ("Carol", "carol", "developer"),
-               ("Dave", "dave", "reviewer"), ("Eve", "eve", "reviewer")]
-    created = []
-    for name, handle, role in handles:
+    handles = [("Bob", "bob"), ("Carol", "carol"),
+               ("Dave", "dave"), ("Eve", "eve")]
+    for name, handle in handles:
         response = _create_colleague(
             client,
             csrf,
             config["id"],
             name=name,
             handle=handle,
-            role=role,
             persona_text=f"You are {name}.",
         )
         assert response.status_code == 201, response.text
-        created.append(response.json()["colleague"]["role"])
-    assert created == ["developer", "developer", "reviewer", "reviewer"]
+        colleague = response.json()["colleague"]
+        assert colleague["is_system_secretary"] is False
+        assert "role" not in colleague
+
+    # The removed global working role is not accepted by the API anymore.
+    legacy = client.post(
+        "/api/v1/colleagues",
+        json={
+            "name": "Frank",
+            "handle": "frank",
+            "role": "developer",
+            "persona_text": "You are Frank.",
+            "model_config_id": config["id"],
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert legacy.status_code == 422
 
 
 def test_database_rejects_concurrent_second_secretary(engine):
@@ -390,9 +405,9 @@ def test_database_rejects_concurrent_second_secretary(engine):
         ).scalar_one()
         colleague = connection.execute(
             text(
-                "INSERT INTO colleague (id, name, handle, role, created_by) "
+                "INSERT INTO colleague (id, name, handle, is_system_secretary, created_by) "
                 "VALUES (gen_random_uuid(), 'Даша', 'dasha-seed', "
-                "'system_secretary', :owner) RETURNING id"
+                "true, :owner) RETURNING id"
             ),
             {"owner": owner},
         ).scalar_one()
@@ -409,9 +424,9 @@ def test_database_rejects_concurrent_second_secretary(engine):
         with pytest.raises(DBAPIError):
             connection.execute(
                 text(
-                    "INSERT INTO colleague (id, name, handle, role, "
+                    "INSERT INTO colleague (id, name, handle, is_system_secretary, "
                     "created_by) VALUES (gen_random_uuid(), 'Дубль', "
-                    "'dasha-dup', 'system_secretary', :owner)"
+                    "'dasha-dup', true, :owner)"
                 ),
                 {"owner": owner},
             )
@@ -439,7 +454,7 @@ def test_identity_is_permanent_across_model_switch(client, csrf_and_owner):
     assert current["id"] == colleague["id"]
     assert current["handle"] == colleague["handle"]
     assert current["name"] == colleague["name"]
-    assert current["role"] == colleague["role"]
+    assert current["is_system_secretary"] == colleague["is_system_secretary"]
     assert current["revision"]["id"] == revision["id"]
 
     revisions = client.get(
@@ -673,7 +688,7 @@ def test_second_secretary_denial_is_audited(client, csrf_and_owner, engine):
         config["id"],
         name="Даша-дубль",
         handle="dasha2",
-        role="system_secretary",
+        is_system_secretary=True,
         persona_text="Another secretary.",
     )
     assert denied.status_code == 409, denied.text
@@ -694,12 +709,15 @@ def test_transfer_and_rename(client, csrf_and_owner):
     config = _create_config(client, csrf, _create_provider(client, csrf)["id"], MODEL_A)
     old = _create_dasha(client, csrf, config["id"])
     other = _create_colleague(client, csrf, config["id"], name="Peer", handle="peer",
-                              role="reviewer", persona_text="custom").json()["colleague"]
+                              persona_text="custom").json()["colleague"]
     path = "/api/v1/roles/secretary"
     body = {"previous":old["id"], "version":old["seat_version"], "candidate":other["id"]}
     result = client.put(path, headers=headers, json=body)
     assert result.status_code == 200, result.text
-    assert result.json()["colleague"]["role"] == "system_secretary"
+    assert result.json()["colleague"]["is_system_secretary"] is True
+    assert client.get(f"/api/v1/colleagues/{old['id']}").json()["colleague"][
+        "is_system_secretary"
+    ] is False
     assert client.put(path, headers=headers, json=body).status_code == 409
     identity = "/api/v1/colleagues/"+old["id"]+"/identity"
     updated = client.put(identity, headers=headers, json={"previous":"dasha","handle":"masha","name":"Masha"})
@@ -707,3 +725,129 @@ def test_transfer_and_rename(client, csrf_and_owner):
     assert updated.json()["colleague"]["id"] == old["id"]
     assert client.put(identity.replace(old["id"],other["id"]),headers=headers,
                       json={"previous":"peer","handle":"dasha","name":"Dasha"}).status_code == 409
+
+
+def test_migration_0042_keeps_secretary_seat_and_project_assignments(engine):
+    """Migration 0042 drops the working role, keeps the system secretary seat
+    and touches no project memberships or task assignments."""
+    config = Config(str(BACKEND_DIR / "alembic.ini"))
+    command.downgrade(config, "0041_management_task_batch")
+    try:
+        with engine.begin() as connection:
+            owner = connection.execute(
+                text(
+                    "INSERT INTO participant (id, handle, kind, display_name) "
+                    "VALUES (gen_random_uuid(), 'mig-owner', 'human', 'Owner') "
+                    "RETURNING id"
+                )
+            ).scalar_one()
+            ai = connection.execute(
+                text(
+                    "INSERT INTO participant (id, handle, kind, display_name) "
+                    "VALUES (gen_random_uuid(), 'mig-ai', 'ai', 'Alice') "
+                    "RETURNING id"
+                )
+            ).scalar_one()
+            secretary = connection.execute(
+                text(
+                    "INSERT INTO colleague (id, name, handle, role, created_by) "
+                    "VALUES (gen_random_uuid(), 'Даша', 'mig-dasha', "
+                    "'system_secretary', :owner) RETURNING id"
+                ),
+                {"owner": owner},
+            ).scalar_one()
+            worker = connection.execute(
+                text(
+                    "INSERT INTO colleague (id, name, handle, role, created_by, "
+                    "participant_id) VALUES (gen_random_uuid(), 'Alice', "
+                    "'mig-alice', 'reviewer', :owner, :ai) RETURNING id"
+                ),
+                {"owner": owner, "ai": ai},
+            ).scalar_one()
+            project = connection.execute(
+                text(
+                    "INSERT INTO project (id, slug, name, owner_participant_id) "
+                    "VALUES (gen_random_uuid(), 'mig-project', 'Mig', :owner) "
+                    "RETURNING id"
+                ),
+                {"owner": owner},
+            ).scalar_one()
+            connection.execute(
+                text(
+                    "INSERT INTO membership (id, participant_id, scope_kind, "
+                    "scope_id, role) VALUES (gen_random_uuid(), :ai, "
+                    "'project', :project, 'member')"
+                ),
+                {"ai": ai, "project": project},
+            )
+            task = connection.execute(
+                text(
+                    "INSERT INTO task (id, project_id, number, title, state, "
+                    "created_by) VALUES (gen_random_uuid(), :project, 1, "
+                    "'Task', 'planned', :owner) RETURNING id"
+                ),
+                {"project": project, "owner": owner},
+            ).scalar_one()
+            assignment = connection.execute(
+                text(
+                    "INSERT INTO assignment (id, task_id, participant_id, role, "
+                    "assigned_by) VALUES (gen_random_uuid(), :task, :ai, "
+                    "'coder', :owner) RETURNING id"
+                ),
+                {"task": task, "ai": ai, "owner": owner},
+            ).scalar_one()
+
+        command.upgrade(config, "head")
+        with engine.begin() as connection:
+            columns = {
+                row[0]
+                for row in connection.execute(
+                    text(
+                        "SELECT column_name FROM information_schema.columns "
+                        "WHERE table_name = 'colleague'"
+                    )
+                )
+            }
+            assert "role" not in columns
+            assert "prior_role" not in columns
+            rows = dict(
+                connection.execute(
+                    text("SELECT handle, is_system_secretary FROM colleague")
+                ).all()
+            )
+            assert rows == {"mig-dasha": True, "mig-alice": False}
+            assert connection.execute(
+                text(
+                    "SELECT count(*) FROM membership WHERE participant_id = :ai "
+                    "AND role = 'member'"
+                ),
+                {"ai": ai},
+            ).scalar() == 1
+            assert connection.execute(
+                text(
+                    "SELECT count(*) FROM assignment WHERE id = :assignment "
+                    "AND participant_id = :ai AND role = 'coder' "
+                    "AND released_at IS NULL"
+                ),
+                {"assignment": assignment, "ai": ai},
+            ).scalar() == 1
+            assert connection.execute(
+                text("SELECT count(*) FROM task WHERE id = :task"),
+                {"task": task},
+            ).scalar() == 1
+
+        # Downgrade restores the dropped column for older application builds;
+        # the secretary seat maps back to system_secretary.
+        command.downgrade(config, "0041_management_task_batch")
+        with engine.begin() as connection:
+            roles = dict(
+                connection.execute(text("SELECT handle, role FROM colleague")).all()
+            )
+            assert roles == {"mig-dasha": "system_secretary", "mig-alice": "developer"}
+            assert connection.execute(
+                text("SELECT count(*) FROM assignment WHERE id = :assignment"),
+                {"assignment": assignment},
+            ).scalar() == 1
+        assert secretary and worker and project
+    finally:
+        command.upgrade(config, "head")
