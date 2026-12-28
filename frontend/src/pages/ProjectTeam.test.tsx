@@ -99,9 +99,13 @@ function optionOf(select: HTMLSelectElement, value: string): HTMLOptionElement {
 }
 
 function teamClient(overrides: Record<string, unknown> = {}) {
-  const project = makeProject({ id: 'p1', name: 'Alpha', role: 'owner' });
+  const project = makeProject({ id: 'p1', name: 'Alpha', role: 'owner', management: {
+    lead_id: null, advisor_id: null, lead_version: 0, advisor_version: 0,
+    policy_version: 1, mode: 'a1', effective_autonomy: 'a1', can_configure: true, blockers: [],
+  } });
   return makeApi({
     getProject: vi.fn().mockResolvedValue(project),
+    saveProjectTeam: vi.fn().mockResolvedValue({ members: [ownerMember, memberMember] }),
     listProjectMembers: vi
       .fn()
       .mockResolvedValue([ownerMember, memberMember]),
@@ -176,6 +180,7 @@ describe('project team view', () => {
 
     const cards = await screen.findByTestId('team-cards');
     expect(within(cards).getByText('11111111')).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole('button', { name: ru['staff.addColleague'] }));
     expect(screen.getByText(ru['pt.participantsNote'])).toBeInTheDocument();
     // The kind filter stays hidden without participant data.
     expect(
@@ -204,12 +209,13 @@ describe('project team view', () => {
 
     const cards = await screen.findByTestId('team-cards');
     expect(within(cards).getByText('11111111')).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole('button', { name: ru['staff.addColleague'] }));
     // The CATALOG error is not shown: the empty catalog is a success state.
     expect(screen.queryByText('catalog denied')).not.toBeInTheDocument();
     // The global colleagues list still failed honestly, next to the empty
     // form state.
     expect(screen.getByText('colleagues denied')).toBeInTheDocument();
-    expect(screen.getAllByText(ru['team.noParticipants']).length).toBeGreaterThan(0);
+    expect(screen.getByText(ru['staff.noCandidates'])).toBeInTheDocument();
   });
 });
 
@@ -381,6 +387,8 @@ describe('project team colleagues', () => {
     const owner = kindAndStatus('Owner');
     expect(owner.kind).toBe(ru['pt.kindHuman']);
     expect(owner.status).toHaveTextContent(ru['colleagues.status.active']);
+    expect(within(cards).queryByRole('img', { name: 'Max' })).toBeNull();
+    await userEvent.setup().click(screen.getByRole('checkbox', { name: ru['staff.showArchived'] }));
     const gone = kindAndStatus('Max');
     expect(gone.kind).toBe(ru['pt.kindHuman']);
     expect(gone.status).toHaveTextContent(ru['pt.statusArchivedHuman']);
@@ -404,11 +412,11 @@ describe('project team colleagues', () => {
 
   it('labels a colleague candidate with name, @handle and kind, and adds them to the project', async () => {
     const user = userEvent.setup();
-    const addProjectMember = vi.fn().mockResolvedValue(memberMember);
+    const saveProjectTeam = vi.fn().mockResolvedValue({});
     renderAt(
       '/projects/p1/team',
       teamClient({
-        addProjectMember,
+        saveProjectTeam,
         listParticipants: vi
           .fn()
           .mockResolvedValue([testParticipant, humanPeer, aliceParticipant]),
@@ -417,6 +425,7 @@ describe('project team colleagues', () => {
     );
 
     await screen.findByTestId('team-cards');
+  await user.click(screen.getByRole('button', { name: ru['staff.addColleague'] }));
     const select = screen.getByLabelText(ru['team.participant']) as HTMLSelectElement;
     const option = optionOf(select, 'p-alice');
     expect(option.textContent).toBe(
@@ -427,12 +436,15 @@ describe('project team colleagues', () => {
     await user.selectOptions(select, 'p-alice');
     await user.click(screen.getByRole('button', { name: ru['team.add'] }));
 
-    await waitFor(() =>
-      expect(addProjectMember).toHaveBeenCalledWith('p1', 'p-alice', 'member'),
-    );
+    expect(saveProjectTeam).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: ru['common.save'] }));
+    expect(saveProjectTeam).toHaveBeenCalledWith('p1', expect.objectContaining({
+      members: expect.objectContaining({ 'p-alice': { role: 'member', functions: [] } }),
+    }));
   });
 
-  it('keeps disabled and archived colleagues in the candidate list but unselectable', async () => {
+  it('disables inactive colleagues and omits archived candidates', async () => {
+  const user = userEvent.setup();
     const external: Colleague = makeColleague({
       id: 'col-eve',
       name: 'Eve',
@@ -473,17 +485,14 @@ describe('project team colleagues', () => {
     );
 
     await screen.findByTestId('team-cards');
+  await user.click(screen.getByRole('button', { name: ru['staff.addColleague'] }));
     const select = screen.getByLabelText(ru['team.participant']) as HTMLSelectElement;
     const disabled = optionOf(select, 'p-eve');
     expect(disabled.disabled).toBe(true);
     expect(disabled.textContent).toBe(
       `Eve (@eve) — ${ru['pt.kindExternalColleague']} · ${ru['colleagues.status.disabled']}`,
     );
-    const gone = optionOf(select, 'p-rob');
-    expect(gone.disabled).toBe(true);
-    expect(gone.textContent).toBe(
-      `Rob (@rob) — ${ru['pt.kindInternalColleague']} · ${ru['colleagues.status.archived']}`,
-    );
+    expect(Array.from(select.options).some(option => option.value === 'p-rob')).toBe(false);
     // Человек выбирается как раньше.
     const human = optionOf(select, leo.id);
     expect(human.disabled).toBe(false);
@@ -573,11 +582,11 @@ describe('project team assignments', () => {
 
     // Матрица состава: отключённый коллега виден с причиной, но не выбирается.
     const matrixSelect = (await screen.findByLabelText(
-      'Коллега, строка 1',
+      /Коллега — Кодер/,
     )) as HTMLSelectElement;
     const robOption = optionOf(matrixSelect, 'p-rob');
     expect(robOption.disabled).toBe(true);
-    expect(robOption.textContent).toBe(`Rob · ${ru['colleagues.status.disabled']}`);
+    expect(robOption.textContent).toBe('Rob');
     const aliceOption = optionOf(matrixSelect, 'p-alice');
     expect(aliceOption.disabled).toBe(false);
     expect(aliceOption.textContent).toBe('Alice');
@@ -592,60 +601,42 @@ describe('project team assignments', () => {
     ]);
   });
 
-  it('offers only server-eligible lead candidates', async () => {
-    renderAt(
-      '/projects/p1/team',
-      teamClient({
-        getProject: vi.fn().mockResolvedValue(
-          makeProject({
-            id: 'p1',
-            name: 'Alpha',
-            role: 'owner',
-            lead_id: null,
-            lead_version: 0,
-            lead_candidates: [
-              { id: 'p-alice', name: 'Alice', kind: 'internal', handle: 'alice', eligible: true },
-              // Сервер пометил отключённого/архивного коллегу недоступным.
-              { id: 'p-rob', name: 'Rob', kind: 'internal', handle: 'rob', eligible: false },
-            ],
-          }),
-        ),
-      }),
-    );
-
-    await screen.findByTestId('team-cards');
-    const select = screen.getByLabelText('Новый руководитель') as HTMLSelectElement;
-    expect(Array.from(select.options).map((option) => option.value)).toEqual([
-      '',
-      'p-alice',
-    ]);
+  it('places both management roles in the matrix', async () => {
+    renderAt('/projects/p1/team', teamClient());
+    const matrix = await screen.findByRole('table', { name: ru['staff.matrix'] });
+    expect(within(matrix).getByLabelText(/Коллега — Менеджер проекта/)).toBeInTheDocument();
+    expect(within(matrix).getByLabelText(/Коллега — Технический советник/)).toBeInTheDocument();
+    expect(screen.queryByText('Передать руководство')).not.toBeInTheDocument();
   });
+
 });
 
 describe('project team management', () => {
   it('adds an existing participant with a project role', async () => {
     const user = userEvent.setup();
-    const addProjectMember = vi.fn().mockResolvedValue(memberMember);
+    const saveProjectTeam = vi.fn().mockResolvedValue({});
     renderAt(
       '/projects/p1/team',
-      teamClient({ addProjectMember }),
+      teamClient({ saveProjectTeam }),
     );
 
     await screen.findByTestId('team-cards');
-    await user.type(screen.getByLabelText(ru['team.participant']), 'a');
+  await user.click(screen.getByRole('button', { name: ru['staff.addColleague'] }));
     await user.selectOptions(
       screen.getByLabelText(ru['team.participant']),
       aiCandidate.id,
     );
     await user.selectOptions(
-      screen.getByLabelText(ru['team.role']),
+      screen.getByLabelText(ru['staff.permissions']),
       'admin',
     );
     await user.click(screen.getByRole('button', { name: ru['team.add'] }));
 
-    await waitFor(() =>
-      expect(addProjectMember).toHaveBeenCalledWith('p1', aiCandidate.id, 'admin'),
-    );
+    expect(saveProjectTeam).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: ru['common.save'] }));
+    expect(saveProjectTeam).toHaveBeenCalledWith('p1', expect.objectContaining({
+      members: expect.objectContaining({ [aiCandidate.id]: { role: 'admin', functions: [] } }),
+    }));
   });
 
   it('removes a member after confirmation and protects the owner', async () => {
@@ -700,6 +691,8 @@ describe('project team management', () => {
     renderAt('/projects/p1/team', teamClient({ createInvitation }));
 
     await screen.findByTestId('team-cards');
+  await user.click(screen.getByRole('button', { name: ru['staff.addColleague'] }));
+    await user.click(screen.getByRole('tab', { name: ru['team.invite'] }));
     await user.type(
       screen.getByLabelText(ru['team.inviteEmail']),
       'new@example.com',
@@ -754,12 +747,12 @@ it('сохраняет совмещение функций без повышен
   const user = userEvent.setup();
   const client = teamClient();
   renderAt('/projects/p1/team',client);
-  await user.selectOptions(await screen.findByLabelText('Коллега, строка 1'),humanPeer.id);
-  await user.selectOptions(screen.getByLabelText('Коллега, строка 2'),humanPeer.id);
-  await user.click(screen.getByRole('button',{name:'Сохранить состав'}));
-  expect(client.setFunctions).toHaveBeenCalledWith('p1',[ownerMember,memberMember],[
-    {...ownerMember, functions:[]}, {...memberMember, functions:['manager','architect']},
-  ]);
+  await user.selectOptions(await screen.findByLabelText(/Коллега — Архитектор/),humanPeer.id);
+  await user.selectOptions(screen.getByLabelText(/Коллега — Кодер/),humanPeer.id);
+  await user.click(screen.getByRole('button',{name:ru['common.save']}));
+  expect(client.saveProjectTeam).toHaveBeenCalledWith('p1', expect.objectContaining({
+    members: expect.objectContaining({ [humanPeer.id]: { role: 'member', functions: ['architect', 'coder'] } }),
+  }));
   expect(client.addProjectMember).not.toHaveBeenCalled();
 });
 
@@ -788,6 +781,7 @@ it('блокирует выбор участника-коллеги при от�
   renderAt('/projects/p1/team', client);
 
   await screen.findByTestId('team-cards');
+  await user.click(screen.getByRole('button', { name: ru['staff.addColleague'] }));
   // Форма остаётся доступной — ошибка показывается рядом с ней (Q1a).
   const select = screen.getByLabelText(ru['team.participant']) as HTMLSelectElement;
   const linked = optionOf(select, 'p-ai-unknown');
@@ -799,7 +793,7 @@ it('блокирует выбор участника-коллеги при от�
   expect(human.disabled).toBe(false);
   expect(human.textContent).toBe('Nora (@nora)');
   // Честная ошибка рядом с формой, а не «участников нет».
-  expect(screen.queryByText(ru['team.noParticipants'])).not.toBeInTheDocument();
+  expect(screen.queryByText(ru['staff.noCandidates'])).not.toBeInTheDocument();
   expect(screen.getByText('boom')).toBeInTheDocument();
 
   // Недоступного кандидата выбрать нельзя, запрос на добавление не уходит.
@@ -828,20 +822,25 @@ it('блокирует выбор участника-коллеги при от�
   });
 });
 
-it('подтверждает проектный доступ отдельно от выбора менеджера из общей команды', async () => {
+it('назначает нового менеджера и добавляет его одним запросом', async () => {
   const user = userEvent.setup();
   const client = teamClient();
-  renderAt('/projects/p1/team',client);
-  const selector = await screen.findByLabelText('Коллега, строка 1');
+  renderAt('/projects/p1/team', client);
+  const selector = await screen.findByLabelText(/Коллега — Менеджер проекта/);
   await waitFor(() => expect(within(selector).getByText(/Alice/)).toBeInTheDocument());
   await user.selectOptions(selector, aiCandidate.id);
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  expect(client.saveProjectTeam).not.toHaveBeenCalled();
+  await user.click(screen.getByRole('button', { name: ru['common.save'] }));
+  expect(client.saveProjectTeam).toHaveBeenCalledWith('p1', expect.objectContaining({
+    lead_id: aiCandidate.id,
+    members: expect.objectContaining({ [aiCandidate.id]: { role: 'member', functions: [] } }),
+  }));
   expect(client.addProjectMember).not.toHaveBeenCalled();
-  await user.click(screen.getByRole('button', {name:'Добавить в проект'}));
-  expect(client.addProjectMember).toHaveBeenCalledWith('p1',aiCandidate.id,'member',
-    {require_new:true, initial_function:'manager'});
 });
 
 it('владелец проекта без прав администратора видит каталог коллег проекта', async () => {
+  const user = userEvent.setup();
   const client = teamClient({
     listParticipants: vi.fn().mockRejectedValue(new Error('403')),
     listColleagues: vi.fn().mockRejectedValue(new Error('403')),
@@ -851,6 +850,7 @@ it('владелец проекта без прав администратора
     ]),
   });
   renderAt('/projects/p1/team', client);
+  await user.click(await screen.findByRole('button', { name: ru['staff.addColleague'] }));
   const select = (await screen.findByLabelText(ru['team.participant'])) as HTMLSelectElement;
   await waitFor(() => expect(optionOf(select, 'pa1').disabled).toBe(false));
   expect(optionOf(select, 'pa1').textContent).toContain('Alice Internal');
@@ -882,6 +882,7 @@ it('ошибка проектного каталога сохраняется, �
 
   // Успешный глобальный список коллег не затирает ошибку проектного каталога.
   await screen.findByTestId('team-cards');
+  await user.click(screen.getByRole('button', { name: ru['staff.addColleague'] }));
   expect(await screen.findByText('catalog 500')).toBeInTheDocument();
   expect(
     await screen.findByRole('button', { name: ru['common.retry'] }),
@@ -932,6 +933,7 @@ it('неполный успешный ответ коллег блокирует
   renderAt('/projects/p1/team', client);
 
   await screen.findByTestId('team-cards');
+  await user.click(screen.getByRole('button', { name: ru['staff.addColleague'] }));
   const select = screen.getByLabelText(ru['team.participant']) as HTMLSelectElement;
   const ghost = optionOf(select, 'p-ai-ghost');
   expect(ghost.disabled).toBe(true);
@@ -944,67 +946,30 @@ it('неполный успешный ответ коллег блокирует
   expect(addProjectMember).not.toHaveBeenCalled();
 });
 
-it('повторная загрузка со изменившимся статусом выбранного кандидата блокирует отправку', async () => {
-  const user = userEvent.setup();
-  const addProjectMember = vi.fn().mockResolvedValue(memberMember);
-  const aliceCard = makeColleague({
-    id: 'col-alice',
-    name: 'Alice',
-    handle: 'alice',
-    participant_id: 'p-alice',
-    status: 'active',
-  });
-  const client = teamClient({
-    addProjectMember,
-    listParticipants: vi.fn().mockResolvedValue([
-      testParticipant,
-      humanPeer,
-      colleagueParticipant('p-alice', 'col-alice', 'alice'),
-    ]),
-    listColleagues: vi.fn().mockResolvedValue([aliceCard]),
-  });
-  renderAt('/projects/p1/team', client);
-
-  await screen.findByTestId('team-cards');
-  const select = screen.getByLabelText(ru['team.participant']) as HTMLSelectElement;
-  expect(optionOf(select, 'p-alice').disabled).toBe(false);
-  await user.selectOptions(select, 'p-alice');
-
-  // Коллега отключён между загрузками: обновление после действия (или
-  // повтор по ошибке) обязано заново проверить выбранного кандидата.
-  vi.mocked(client.listColleagues).mockResolvedValue([
-    { ...aliceCard, status: 'disabled' },
-  ]);
-  await user.click(screen.getByRole('button', { name: ru['team.add'] }));
-  await waitFor(() => {
-    expect(addProjectMember).toHaveBeenCalledTimes(1);
-  });
-  await waitFor(() => {
-    expect(optionOf(select, 'p-alice').disabled).toBe(true);
-  });
-  const submit = screen.getByRole('button', { name: ru['team.add'] });
-  expect(submit).toBeDisabled();
-  await user.click(submit);
-  expect(addProjectMember).toHaveBeenCalledTimes(1);
-});
-
-it.each(['missing', 'disabled'])('матрица отменяет устаревшее добавление (%s)', async (state) => {
+it('подтверждает замену без потери других ролей и членства', async () => {
   const user = userEvent.setup();
   const client = teamClient();
-  const alice = { id: aiCandidate.id, label: 'Alice' };
-  const matrix = (candidates: MatrixCandidate[]) => (
-    <I18nProvider>
-      <AuthProvider client={client}>
-        <ProjectMatrix projectId="p1" members={[ownerMember as ProjectMember]}
-          candidates={candidates} name={(id) => id} editable refresh={vi.fn()} />
-      </AuthProvider>
-    </I18nProvider>
-  );
-  const view = render(matrix([alice]));
-  await user.selectOptions(await screen.findByLabelText('Коллега, строка 1'), alice.id);
-  const confirm = screen.getByRole('button', { name: 'Добавить в проект' });
-  view.rerender(matrix(state === 'missing' ? [] : [{ ...alice, disabled: true }]));
-  await user.click(confirm);
-  expect(client.addProjectMember).not.toHaveBeenCalled();
-  expect(screen.queryByRole('button', { name: 'Добавить в проект' })).not.toBeInTheDocument();
+  const project = makeProject({ id: 'p1', role: 'owner', management: {
+    lead_id: humanPeer.id, advisor_id: null, lead_version: 2, advisor_version: 0,
+    policy_version: 1, mode: 'a1', effective_autonomy: 'a1', can_configure: true, blockers: [],
+  } });
+  render(<I18nProvider><AuthProvider client={client}>
+    <ProjectMatrix project={project} members={[ownerMember, projectMember(humanPeer.id, ['coder'])]}
+      candidates={[{id: aiCandidate.id, label: 'Alice'}] satisfies MatrixCandidate[]}
+      archived={new Set()} name={id => id} portrait={() => undefined} unavailable={() => null}
+      editable refresh={vi.fn()} addContent={() => null} />
+  </AuthProvider></I18nProvider>);
+  const select = await screen.findByLabelText(/Коллега — Менеджер проекта/);
+  await user.selectOptions(select, aiCandidate.id);
+  await user.click(within(screen.getByRole('dialog')).getByRole('button', {name: ru['common.cancel']}));
+  expect(select).toHaveValue(humanPeer.id);
+  await user.selectOptions(select, aiCandidate.id);
+  await user.click(within(screen.getByRole('dialog')).getByRole('button', {name: ru['staff.replaceConfirm']}));
+  expect(select).toHaveValue(aiCandidate.id);
+  await user.click(screen.getByRole('button', {name: ru['common.save']}));
+  expect(client.saveProjectTeam).toHaveBeenCalledWith('p1', expect.objectContaining({
+    lead_id: aiCandidate.id, members: expect.objectContaining({
+      [humanPeer.id]: {role: 'member', functions: ['coder']},
+    }),
+  }));
 });

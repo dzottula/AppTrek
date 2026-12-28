@@ -202,6 +202,7 @@ export function makeApi(
     putProjectBudget: vi.fn().mockResolvedValue(makeProjectBudget()),
     listTasks: vi.fn().mockResolvedValue([]),
     setFunctions: vi.fn(),
+    saveProjectTeam: vi.fn(),
     changeTeam: vi.fn().mockResolvedValue(makeTask()),
     createTask: vi.fn().mockResolvedValue(makeTask()),
     getTask: vi.fn().mockResolvedValue(makeTask()),

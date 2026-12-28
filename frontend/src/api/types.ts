@@ -201,6 +201,21 @@ export type TaskCommand =
   | 'archive';
 
 export type FunctionName = 'manager' | 'architect' | 'coder' | 'reviewer';
+
+export type MatrixMember = {
+  role: 'owner' | 'admin' | 'member' | 'viewer';
+  functions: FunctionName[];
+};
+
+export interface ProjectTeamUpdate {
+  expected: Record<string, MatrixMember>;
+  members: Record<string, MatrixMember>;
+  lead_id: string | null;
+  advisor_id: string | null;
+  lead_version: number;
+  advisor_version: number;
+  policy_version: number;
+}
 export type Staffing = Partial<Record<FunctionName, string | null>>;
 export type Priority = 'low' | 'normal' | 'high' | 'blocker';
 export interface StaffingFields {

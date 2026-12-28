@@ -1,6 +1,16 @@
 import type { TranslationKey } from './ru';
 
 export const en: Record<TranslationKey, string> = {
+  'staff.noCandidates': 'There are no colleagues to add.',
+  'staff.conflict': 'The team or management settings changed. Reload the page and reapply your changes.',
+  'staff.taskManager': 'Task manager',
+  'staff.addRole': 'Add role',
+  'staff.addColleague': 'Add colleague',
+  'staff.showArchived': 'Show archived',
+  'staff.roleRequired': 'Choose a role for the selected colleague.',
+  'staff.replaceTitle': 'Replace colleague?',
+  'staff.replaceText': 'Replace {old} with {new} in this role?',
+  'staff.replaceConfirm': 'Replace',
   'staff.manager': "Project manager",
   'staff.architect': "Architect",
   'staff.coder': "Developer",

@@ -240,6 +240,7 @@ export interface AppTrekApiClient extends SystemApiClient {
   listParticipants: () => Promise<Participant[]>;
   listProjectMembers: (projectId: string) => Promise<ProjectMember[]>;
   setFunctions: (projectId: string, members: ProjectMember[], updated: ProjectMember[]) => Promise<ProjectMember[]>;
+  saveProjectTeam: (projectId: string, body: import('./types').ProjectTeamUpdate) => Promise<{members: ProjectMember[]}>;
   addProjectMember: (
     projectId: string,
     participantId: string,
@@ -981,6 +982,9 @@ export const apiClient: AppTrekApiClient = {
       method: 'PUT', body: {expected: matrix(members), functions: matrix(updated)},
     })).members;
   },
+  saveProjectTeam: (projectId, body) => request(`/api/v1/projects/${projectId}/team`, {
+    method: 'PUT', body,
+  }),
 
   addProjectMember: async (projectId, participantId, role, options) =>
     unwrap(
