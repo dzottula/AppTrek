@@ -245,6 +245,7 @@ def advance(db, project, revision, progress, actor, owner, stage_id, proof, reas
     progress.completed = {**progress.completed, str(stage_id): verified}
     progress.version += 1
     progress.current_stage_id = uuid.UUID(following[0]["stage_id"]) if following else None
+    db.flush()
 
 
 def view(db, project, row, progress):
