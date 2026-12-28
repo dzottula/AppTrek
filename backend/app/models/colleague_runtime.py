@@ -43,6 +43,8 @@ class ColleagueRun(Base):
     management_consultation_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("management_consultation.id", ondelete="CASCADE"))
     management_step: Mapped[str | None] = mapped_column(String(24))
+    management_batch_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("management_task_batch.id"))
     __table_args__ = (
         UniqueConstraint(
             "colleague_id",

@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { managementChat } from '../api/client';
 import type { PlanStage, PlanState, PlanVersion } from '../api/types';
 import { useI18n } from '../i18n';
+import { ProjectTaskBatch } from './ProjectTaskBatch';
 
 export function ProjectPlan({ projectId }: { projectId: string }) {
   const { t } = useI18n();
@@ -81,6 +83,16 @@ export function ProjectPlan({ projectId }: { projectId: string }) {
       <strong>{t('mgplan.active')} v{active.number}</strong>
       <p>{active.content.strategy}</p>
       <ol>{active.content.stages.map(item => renderStage(item, item.stage_id === stage?.stage_id))}</ol>
+    </div>}
+    {active && <div>
+      {(state.stage_work ?? []).map(work => <div key={`${work.stage_id}/${work.task_id}`}>
+        <Link to={`/tasks/${work.task_id}`}>#{work.number} {work.title}</Link>
+        {' · '}{active.content.stages.find(item => item.stage_id === work.stage_id)?.goal}
+        {work.blocked_by.length > 0 && <span> · {t('mgbatch.blockedBy')} {work.blocked_by.map(id =>
+          <Link className="link" key={id} to={`/tasks/${id}`}> {id.slice(0, 8)}</Link>)}</span>}
+      </div>)}
+      <ProjectTaskBatch key={projectId} projectId={projectId} revisionId={active.id}
+        progressVersion={state.progress_version} owner={!!state.owner} canPrepare={!!stage} />
     </div>}
     <label>{t('mgplan.versions')}
       <select value={displayed?.id ?? ''} disabled={pending} onChange={event => {

@@ -9,7 +9,7 @@ from app.models.collab import Discussion, Message
 from app.models.colleague_runtime import ColleagueRun
 from app.models.gateway import Colleague, ColleagueRevision, ModelRun
 from app.models.instance_settings import InstanceSettings
-from app.models.management import ManagementConsultation
+from app.models.management import ManagementConsultation, ManagementTaskBatch
 from app.models.participant import Participant
 from app.models.project import Project
 from app.services import colleague_runtime as runtime, context, gateway, jobs, plan_chat
@@ -134,6 +134,14 @@ def check_turn(db, project, run):
         stop = check_stop(db, project_id=project.id, participant_id=actor, lock=True)
         if stop:
             deny(stop)
+    if run.management_batch_id:
+        from app.services import task_batches
+        batch = db.get(ManagementTaskBatch, run.management_batch_id, populate_existing=True)
+        if batch is None or batch.state != "preparing" or trigger.current_revision_number != 1:
+            deny("task_batch_closed")
+        task_batches.check_current(db, project, batch)
+        if task_batches.inventory(db, project.id, batch.revision_id) != batch.input["inventory"]:
+            deny("stale_batch_inventory")
     return trigger
 
 
@@ -206,6 +214,13 @@ def handle_job(db: Session, job, *, settings):
                     db, run=run, step=1, messages=messages, tools=None, revision=revision,
                     settings=settings, now=utcnow(), token_limit=limit, answer_reserve=reserve,
                     source_items=manifest_items)
+            elif run.management_batch_id:
+                from app.services import task_batches
+                batch = db.get(ManagementTaskBatch, run.management_batch_id)
+                messages = task_batches.model_messages(batch, revision, settings)
+                _, overflow = context.build_step_manifest(
+                    db, run=run, step=1, messages=messages, tools=None, revision=revision,
+                    settings=settings, now=utcnow(), token_limit=limit, answer_reserve=reserve)
             else:
                 manifest, messages = context.build_context(
                     db, run=run, colleague=colleague, revision=revision, discussion=thread,
@@ -254,6 +269,14 @@ def handle_job(db: Session, job, *, settings):
                 # Keep the Gateway journal, but discard a partially applied protocol step.
                 with db.begin_nested():
                     management_plan.advance(db, row, project, row.expected_actor_id, response, settings)
+            elif run.management_batch_id:
+                from app.services import task_batches
+                batch = db.get(ManagementTaskBatch, run.management_batch_id, with_for_update=True)
+                with db.begin_nested():
+                    task_batches.publish(db, project, batch, recorded.management_answer, settings)
+                    result = append(db, db.get(Discussion, run.discussion_id), project.lead_id,
+                                    f"Task batch {batch.id}: {batch.state}")
+                    run.response_message_id = result.id
             else:
                 result = append(db, db.get(Discussion, run.discussion_id),
                                 project.lead_id, recorded.management_answer)
@@ -277,6 +300,10 @@ def handle_job(db: Session, job, *, settings):
             row = db.get(ManagementConsultation, run.management_consultation_id, with_for_update=True)
             if row is not None and row.state not in ("proposed", "cancelled"):
                 row.state, row.error_code = "blocked", exc.reason_code
+    if run.management_batch_id and run.status == "blocked":
+        batch = db.get(ManagementTaskBatch, run.management_batch_id, with_for_update=True)
+        if batch and batch.state == "preparing":
+            batch.state, batch.error_code = "blocked", run.error_code
     record_audit(db, action="management.turn.finish", result="allow" if run.status == "completed" else "deny",
                  project_id=run.project_id, target_type="colleague_run", target_id=str(run.id),
                  reason=run.error_code)

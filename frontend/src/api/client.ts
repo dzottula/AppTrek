@@ -574,6 +574,16 @@ export const managementChat = {
     request<import('./types').PlanState>(`${managementPath(id)}/plans/${revision}/${action}`, {
       method: 'POST', body, headers: { 'Idempotency-Key': key },
     }),
+  latestBatch: (id: string) =>
+    request<import('./types').TaskBatch | null>(`${managementPath(id)}/task-batches/latest`),
+  prepareBatch: (id: string, body: { revision_id: string; progress_version: number; reason: string }, key: string) =>
+    request<import('./types').TaskBatch>(`${managementPath(id)}/task-batches`, {
+      method: 'POST', body, headers: { 'Idempotency-Key': key },
+    }),
+  batchCommand: (id: string, batch: string, operation: 'response' | 'decision' | 'resolve' | 'cancel', body: object, key: string) =>
+    request<import('./types').TaskBatch>(`${managementPath(id)}/task-batches/${batch}/${operation}`, {
+      method: 'POST', body, headers: { 'Idempotency-Key': key },
+    }),
 };
 
 export const apiClient: AppTrekApiClient = {

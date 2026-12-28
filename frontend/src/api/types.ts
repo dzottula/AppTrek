@@ -96,6 +96,26 @@ export interface PlanState {
   completed: Record<string, Record<string, string>>;
   window: Record<string, string>;
   owner?: boolean;
+  stage_work?: { stage_id: string; task_id: string; title: string; number: number;
+    state: string; archived: boolean; blocked_by: string[] }[];
+}
+
+export interface TaskBatch {
+  id: string;
+  revision_id: string;
+  state: string;
+  owner?: boolean;
+  digest: string | null;
+  error: string | null;
+  input?: object;
+  response_schema?: object;
+  proposal: {
+    items: { ref: string; title: string; op: string; task_ref: string | null; stage_ref: string;
+      requirements: string[]; expected_results: string[];
+      criteria: { key: string; title: string; required: boolean }[]; depends_on: string[] }[];
+    conflicts: Record<string, { reason: string; matches: string[]; task_matches: string[] }>;
+  } | null;
+  result: { created?: number; items?: { ref: string; task_id: string; operation: string }[] } | null;
 }
 
 export interface ManagementConsultation {

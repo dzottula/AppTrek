@@ -35,6 +35,7 @@ from app.models.work import (
     Submission,
 )
 from app.services.membership import active_membership
+from app.services.task_dependencies import blocking_predecessors
 
 # --- Reason codes (stable, machine readable) -------------------------------
 REASON_ALLOWED = "allowed"
@@ -69,6 +70,7 @@ ACTION_ROLES: dict[str, frozenset[str]] = {
     "management.consult": WRITE_ROLES,
     "management.activate": WRITE_ROLES,
     "management.advance": WRITE_ROLES,
+    "management.apply_batch": WRITE_ROLES,
     "management.decide": WRITE_ROLES,
     "read": READ_ROLES,
     "list": READ_ROLES,
@@ -125,6 +127,7 @@ AVAILABILITY_GATED_ACTIONS = frozenset(
         "management.consult",
         "management.activate",
         "management.advance",
+        "management.apply_batch",
         "management.decide",
         "create_task",
         "patch_task",
@@ -571,7 +574,7 @@ def _policy(
             None,
             _entry("policy", "allow", None, "no policy gate for this action"),
         )
-    management_action = action in ("management.activate", "management.advance")
+    management_action = action in ("management.activate", "management.advance", "management.apply_batch")
     if action not in POLICY_GATED_ACTIONS and not management_action:
         return (
             "allow",
@@ -677,6 +680,12 @@ def evaluate(
     feas_decision, feas_code, feas_entry = _feasibility(
         action=action, task=task
     )
+    if action == "start" and task is not None and feas_decision != "deny":
+        blockers = blocking_predecessors(db, task, lock=True)
+        if blockers:
+            feas_decision, feas_code = "deny", "task_dependencies_open"
+            feas_entry = _entry("feasibility", feas_decision, feas_code, "task prerequisites are incomplete",
+                                predecessor_ids=[str(value) for value in blockers])
     pol_decision, pol_code, pol_entry = _policy(
         db,
         project_id=project_id,

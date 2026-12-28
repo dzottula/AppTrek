@@ -182,6 +182,8 @@ def decide(db, project, revision, actor, owner, outcome, reason):
         deny(policy.reason_code)
     details = facts(db, project, policy, risk_level)
     if is_approval:
+        from app.services.task_batches import carry_stage_links, invalidate_open
+
         completed = retained_progress(parent, revision, progress, db=db, project=project)
         remaining = [s for s in ordered(revision.content) if s["stage_id"] not in completed]
         check_window(remaining)
@@ -194,6 +196,8 @@ def decide(db, project, revision, actor, owner, outcome, reason):
         progress.current_stage_id = uuid.UUID(remaining[0]["stage_id"]) if remaining else None
         progress.version = version + 1
         progress.completed = completed
+        carry_stage_links(db, parent, revision)
+        invalidate_open(db, project.id)
     record(db, project, revision, actor, "activate", outcome, version, revision.digest, reason, details)
 
 
@@ -214,6 +218,8 @@ def verified_evidence(db, project, stage, proof):
 
 
 def advance(db, project, revision, progress, actor, owner, stage_id, proof, reason, next_detail):
+    from app.services.task_batches import check_stage_complete, invalidate_open
+
     if project.status != "active":
         deny("inactive_project")
     require_running(db, project, actor)
@@ -226,6 +232,7 @@ def advance(db, project, revision, progress, actor, owner, stage_id, proof, reas
     policy = gate(db, project, actor, "advance", "low", owner=owner)
     if policy.decision != "allow":
         deny(policy.reason_code)
+    check_stage_complete(db, revision, stage_id)
     verified = verified_evidence(db, project, stage, proof)
     following = [s for s in remaining if s is not stage]
     previous = decision(db, revision, "advance")
@@ -245,6 +252,7 @@ def advance(db, project, revision, progress, actor, owner, stage_id, proof, reas
     progress.completed = {**progress.completed, str(stage_id): verified}
     progress.version += 1
     progress.current_stage_id = uuid.UUID(following[0]["stage_id"]) if following else None
+    invalidate_open(db, project.id)
     db.flush()
 
 

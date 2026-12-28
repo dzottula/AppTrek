@@ -15,11 +15,11 @@ from app.models.collab import Message
 from app.models.colleague_runtime import ColleagueRun
 from app.models.participant import Participant
 from app.models.pipeline import Job
-from app.models.management import ManagementConsultation, PlanRevision
+from app.models.management import ManagementConsultation, ManagementTaskBatch, PlanRevision
 from app.models.project import Project
 from app.models.instance_settings import InstanceSettings
 from app.policy.engine import evaluate
-from app.services import management_chat as chat, management_plan, plan_versions
+from app.services import management_chat as chat, management_plan, plan_versions, task_batches
 from app.services.audit import record_audit
 from app.services.membership import active_membership
 
@@ -72,6 +72,26 @@ class PlanAdvanceCommand(PlanCommand):
     next_detail: PlanReason | None = None
 
 
+class PrepareBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision_id: uuid.UUID
+    progress_version: int = Field(ge=1)
+    reason: PlanReason
+
+
+class BatchDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    reason: PlanReason
+    decision: Literal["approve", "reject"]
+
+
+class BatchResolution(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    resolutions: dict[str, uuid.UUID | None] = Field(min_length=1, max_length=50)
+
+
 def session_actor(principal):
     if principal.auth_kind != "session":
         chat.deny("session_required", 403)
@@ -99,6 +119,7 @@ def turn_state(db, project, run):
     result = chat.saved_result(db, run)
     consultation = (db.get(ManagementConsultation, run.management_consultation_id)
                     if run.management_consultation_id else None)
+    batch = db.get(ManagementTaskBatch, run.management_batch_id) if run.management_batch_id else None
     usage = model_run_dict(result) if result else None
     if usage:
         usage = {k: usage[k] for k in (
@@ -110,6 +131,7 @@ def turn_state(db, project, run):
             "can_resume": status == "blocked" and run.lead_version == project.lead_version
             and reason not in ("stale_assignment", "config_changed", "stale_owner_request")
             and (consultation is None or consultation.state not in ("proposed", "blocked", "cancelled"))
+            and (batch is None or batch.state == "preparing")
             and (run.dispatch_at is None or bool(result and result.management_answer))
             and run.management_job_id is not None}
 
@@ -207,6 +229,7 @@ def plan_state(db, project, before=None):
     rows = list(db.scalars(query.order_by(PlanRevision.number.desc()).limit(21)))
     latest = plan_versions.decision(db, active, "advance") if active else None
     return {"active": plan_versions.view(db, project, active, progress),
+            "stage_work": task_batches.stage_work(db, active),
             "history": [plan_versions.view(db, project, row, progress) for row in rows[:20]],
             "before": rows[19].number if len(rows) > 20 else None,
             "progress_version": progress.version if progress else 0,
@@ -220,6 +243,142 @@ def get_plans(project_id: uuid.UUID, before: int | None = Query(None, ge=1),
               principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
     project, owner = chat.access(db, project_id, session_actor(principal))
     return {**plan_state(db, project, before), "owner": owner}
+
+
+def project_batch(db, project, batch_id):
+    batch = db.get(ManagementTaskBatch, batch_id, populate_existing=True)
+    if batch is None or batch.project_id != project.id:
+        chat.deny("not_found", 404)
+    return batch
+
+
+def batch_reply(db, batch, guard, *, status=200):
+    result = task_batches.view(batch)
+    idempotency.store(db, guard, status=status, body=result)
+    db.commit()
+    return result
+
+
+@router.get("/task-batches/latest")
+def read_latest_batch(project_id: uuid.UUID, principal: Principal = Depends(get_principal),
+                      db: Session = Depends(get_db)):
+    project, owner = chat.access(db, project_id, session_actor(principal))
+    batch = task_batches.latest(db, project.id)
+    if batch is None:
+        return None
+    result = task_batches.view(batch)
+    result["owner"] = owner
+    if batch.state == "preparing" and principal.participant_id == batch.lead_id:
+        result["input"] = batch.input
+        result["response_schema"] = task_batches.response_example(batch)
+    return result
+
+
+@router.post("/task-batches", status_code=202)
+def prepare_batch(project_id: uuid.UUID, body: PrepareBatch, request: Request,
+                  key: str = Header(alias="Idempotency-Key", max_length=255, pattern=r"\S"),
+                  principal: Principal = Depends(require_csrf), db: Session = Depends(get_db),
+                  settings: Settings = Depends(get_settings)):
+    actor = session_actor(principal)
+    project, _ = chat.access(db, project_id, actor, lock=True, owner=True)
+    guard, replay = idempotency.begin(db, principal=principal, request=request, key=key,
+                                      body=body, ttl_hours=settings.idempotency_ttl_hours)
+    if replay:
+        db.commit()
+        return replay["body"]
+    allowed = evaluate(db, action="management.prepare", participant=principal.participant, project_id=project_id)
+    if allowed.decision != "allow":
+        chat.deny(allowed.reason_code)
+    thread = chat.open_channel(db, project, actor)
+    if chat.current_run(db, thread):
+        chat.deny("turn_active")
+    batch, lead = task_batches.prepare(db, project, body.revision_id, body.progress_version,
+                                      principal.participant, body.reason, settings)
+    message = chat.append(db, thread, actor, f"[Prepare task batch {batch.id}]\n{body.reason}")
+    if lead.kind != "human":
+        run = chat.schedule(db, project, thread, message, settings)
+        run.management_batch_id = batch.id
+        if run.status == "blocked":
+            batch.state, batch.error_code = "blocked", run.error_code
+    record_audit(db, action="management.prepare_batch", result="allow", actor_participant_id=actor,
+                 project_id=project_id, target_type="management_task_batch", target_id=str(batch.id))
+    return batch_reply(db, batch, guard, status=202)
+
+
+@router.post("/task-batches/{batch_id}/response")
+def respond_batch(project_id: uuid.UUID, batch_id: uuid.UUID, body: ConsultationResponse, request: Request,
+                  key: str = Header(alias="Idempotency-Key", max_length=255, pattern=r"\S"),
+                  principal: Principal = Depends(require_csrf), db: Session = Depends(get_db),
+                  settings: Settings = Depends(get_settings)):
+    actor = session_actor(principal)
+    project, _ = chat.access(db, project_id, actor, lock=True)
+    batch = project_batch(db, project, batch_id)
+    if actor != project.lead_id or actor != batch.lead_id or principal.participant.kind != "human":
+        chat.deny("not_found", 404)
+    guard, replay = idempotency.begin(db, principal=principal, request=request, key=key,
+                                      body=body, ttl_hours=settings.idempotency_ttl_hours)
+    if replay:
+        db.commit()
+        return replay["body"]
+    task_batches.publish(db, project, batch, body.response, settings)
+    return batch_reply(db, batch, guard)
+
+
+@router.post("/task-batches/{batch_id}/decision")
+def decide_batch(project_id: uuid.UUID, batch_id: uuid.UUID, body: BatchDecision, request: Request,
+                 key: str = Header(alias="Idempotency-Key", max_length=255, pattern=r"\S"),
+                 principal: Principal = Depends(require_csrf), db: Session = Depends(get_db),
+                 settings: Settings = Depends(get_settings)):
+    project, owner = chat.access(db, project_id, session_actor(principal), lock=True)
+    batch = project_batch(db, project, batch_id)
+    guard, replay = idempotency.begin(db, principal=principal, request=request, key=key,
+                                      body=body, ttl_hours=settings.idempotency_ttl_hours)
+    if replay:
+        db.commit()
+        return replay["body"]
+    if body.decision == "approve":
+        task_batches.apply(db, project, batch, principal.participant, owner, body.digest, body.reason)
+    else:
+        if not owner:
+            chat.deny("management_owner_required", 403)
+        if batch.state != "proposed" or batch.digest != body.digest:
+            chat.deny("stale_task_batch")
+        batch.state = "rejected"
+        batch.result = {"actor_id": str(principal.participant_id), "reason": body.reason,
+                        "subject_hash": body.digest}
+    return batch_reply(db, batch, guard)
+
+
+@router.post("/task-batches/{batch_id}/resolve")
+def resolve_batch(project_id: uuid.UUID, batch_id: uuid.UUID, body: BatchResolution, request: Request,
+                  key: str = Header(alias="Idempotency-Key", max_length=255, pattern=r"\S"),
+                  principal: Principal = Depends(require_csrf), db: Session = Depends(get_db),
+                  settings: Settings = Depends(get_settings)):
+    project, _ = chat.access(db, project_id, session_actor(principal), lock=True, owner=True)
+    batch = project_batch(db, project, batch_id)
+    guard, replay = idempotency.begin(db, principal=principal, request=request, key=key,
+                                      body=body, ttl_hours=settings.idempotency_ttl_hours)
+    if replay:
+        db.commit()
+        return replay["body"]
+    task_batches.resolve(db, project, batch, principal.participant, body.digest, body.resolutions, settings)
+    return batch_reply(db, batch, guard)
+
+
+@router.post("/task-batches/{batch_id}/cancel")
+def cancel_batch(project_id: uuid.UUID, batch_id: uuid.UUID, principal: Principal = Depends(require_csrf),
+                 db: Session = Depends(get_db)):
+    project, _ = chat.access(db, project_id, session_actor(principal), lock=True, owner=True)
+    batch = project_batch(db, project, batch_id)
+    if batch.state in ("preparing", "proposed"):
+        batch.state = "cancelled"
+        for run in db.scalars(select(ColleagueRun).where(
+                ColleagueRun.management_batch_id == batch.id, ColleagueRun.status.in_(chat.ACTIVE))):
+            run.status, run.error_code = "blocked", "turn_stopped"
+        record_audit(db, action="management.cancel_batch", result="allow",
+                     actor_participant_id=principal.participant_id, project_id=project.id,
+                     target_type="management_task_batch", target_id=str(batch.id))
+    return batch_reply(db, batch, None)
 
 
 def plan_mutation(db, project, revision_id, body):
@@ -433,6 +592,10 @@ def control(project_id: uuid.UUID, run_id: uuid.UUID, command: Literal["stop", "
         chat.deny("stale_turn_generation")
     if command == "stop" and state["status"] in (*chat.ACTIVE, "waiting_for_lead"):
         run.status, run.error_code = "blocked", "turn_stopped"
+        if run.management_batch_id:
+            batch = db.get(ManagementTaskBatch, run.management_batch_id)
+            if batch and batch.state == "preparing":
+                batch.state, batch.error_code = "cancelled", "turn_stopped"
         if run.management_consultation_id:
             row = db.get(ManagementConsultation, run.management_consultation_id, with_for_update=True)
             if row is not None:

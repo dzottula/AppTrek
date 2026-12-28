@@ -1121,6 +1121,10 @@ def claim_assignment(
         request_id=request_id,
         ip=ip,
     )
+    from app.services.task_dependencies import blocking_predecessors
+
+    if blocking_predecessors(db, task, lock=True):
+        raise _error(409, "task_dependencies_open", "task prerequisites are incomplete")
     # ADR-057: the claim hands the task to an external executor. An AI
     # assignee must be a registered active external colleague; load_assignment
     # already enforces this for every harness operation (DOG-01), the check is

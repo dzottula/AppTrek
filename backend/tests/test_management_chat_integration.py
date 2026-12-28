@@ -550,3 +550,217 @@ def test_plan_policy_uses_project_ceiling_risk_and_configured_matrix(
                         "deny" if mode == "a0" else "ask"
                     )
                     assert gate(db, project, holder, action, risk, owner=True).decision == "allow"
+
+
+def _activate_batch_test_plan(client, csrf, owner, session_factory, settings, gateway):
+    pid, channel, lead_version = _plan_project(client, csrf, owner)
+    draft = _draft_payload()
+    draft["stages"].append({"ref": "stage-2", "order": 2, "goal": "Publish documentation",
+                            "outcomes": ["Usage guide"], "exit_criteria": ["Guide checked"], "detail": "detailed"})
+    draft["edges"] = [{"from": "stage-1", "to": "stage-2"}]
+    state = _complete_plan_proposal(client, channel, csrf, lead_version, session_factory, settings, gateway, draft=draft)
+    candidate = state["history"][0]
+    response = client.post(channel + f"/plans/{candidate['id']}/decisions", headers=headers(csrf), json={
+        "decision": "approve", "digest": candidate["digest"], "progress_version": 0, "reason": "Reviewed",
+    })
+    assert response.status_code == 200, response.text
+    return pid, channel, response.json()
+
+
+def _batch_item(stage, ref, title, *, deps=None):
+    return {"ref": ref, "work_ref": ref, "stage_ref": stage, "op": "create", "task_ref": None,
+            "title": title, "requirements": ["Describe the deliverable and its expected behavior."],
+            "expected_results": [title + " is ready for inspection."],
+            "criteria": [{"key": "inspect", "title": "Deliverable matches the requirements",
+                          "required": True, "evidence_kind": "test"}],
+            "depends_on": deps or [], "risk": "low", "complexity": 1, "formality": "l1"}
+
+
+def _batch_proposal(client, csrf, channel, plan, items, session_factory, settings, gateway):
+    response = client.post(channel + "/task-batches", headers=headers(csrf), json={
+        "revision_id": plan["active"]["id"], "progress_version": plan["progress_version"],
+        "reason": "Detail this approved window",
+    })
+    assert response.status_code == 202, response.text
+    batch_id = response.json()["id"]
+    payload = {"plan_ref": plan["active"]["id"], "items": items, "reason": "All work is already covered" if not items else None}
+    gateway.queue = [{"content": _plan_envelope(batch_id, "unused", "task_batch", payload)
+                                      .replace(f"mgt:{batch_id}:unused", f"batch:{batch_id}")}]
+    _run_worker(session_factory, settings, gateway)
+    response = client.get(channel + "/task-batches/latest")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _apply_batch(client, csrf, channel, batch, **overrides):
+    options = {"digest": batch["digest"], "decision": "approve", "reason": "Review complete", **overrides}
+    return client.post(channel + f"/task-batches/{batch['id']}/decision", headers=headers(csrf), json=options)
+
+
+def test_batch_gateway_creates_requirements_without_assignment_and_gates_dependencies(
+    client, csrf_and_owner, session_factory, settings, gateway, engine,
+):
+    from app.models.participant import Participant
+    from app.models.task import Task
+    from app.policy.engine import evaluate
+
+    csrf, owner = csrf_and_owner
+    pid, channel, plan = _activate_batch_test_plan(client, csrf, owner, session_factory, settings, gateway)
+    first, following = [value["stage_id"] for value in plan["active"]["content"]["stages"]]
+    items = [_batch_item(first, "contract", "Validate request contract"),
+             _batch_item(first, "bench", "Measure storage latency"),
+             _batch_item(following, "guide", "Write operator guide", deps=["contract"])]
+    batch = _batch_proposal(client, csrf, channel, plan, items, session_factory, settings, gateway)
+    assert batch["state"] == "proposed", batch
+    assert batch["proposal"]["conflicts"] == {}
+    with engine.connect() as conn:
+        assert conn.scalar(text("select count(*) from task")) == 0
+    applied = _apply_batch(client, csrf, channel, batch)
+    assert applied.status_code == 200, applied.text
+    result = applied.json()
+    assert result["state"] == "applied" and result["result"]["created"] == 3
+    assert _apply_batch(client, csrf, channel, batch).status_code == 409
+    refs = {item["ref"]: uuid.UUID(item["task_id"]) for item in result["result"]["items"]}
+    with engine.connect() as conn:
+        assert conn.scalar(text("select count(*) from task where state='idea' and assignee_participant_id is null")) == 3
+        assert conn.scalar(text("select count(*) from assignment")) == 0
+        assert conn.scalar(text("select count(*) from run")) == 0
+        assert conn.scalar(text("select count(*) from spec_revision where criteria->0->>'key' = 'inspect'")) == 3
+        assert conn.scalar(text("select count(*) from task_dependency")) == 1
+        assert conn.scalar(text("select count(*) from management_stage_task")) == 3
+    with session_factory() as db:
+        actor = db.get(Participant, uuid.UUID(owner))
+        dependent = db.get(Task, refs["guide"])
+        predecessor = db.get(Task, refs["contract"])
+        independent = db.get(Task, refs["bench"])
+        scope = {"action": "start", "participant": actor, "project_id": uuid.UUID(pid)}
+        assert evaluate(db, **scope, task=independent).decision == "allow"
+        assert evaluate(db, **scope, task=dependent).reason_code == "task_dependencies_open"
+        predecessor.state = "done"
+        db.flush()
+        assert evaluate(db, **scope, task=dependent).decision == "allow"
+        from app.services.auth import utcnow
+        predecessor.archived_at = utcnow()
+        db.flush()
+        assert evaluate(db, **scope, task=dependent).reason_code == "task_dependencies_open"
+
+
+def test_batch_duplicate_requires_new_hash_and_existing_done_task_is_preserved(
+    client, csrf_and_owner, session_factory, settings, gateway, engine,
+):
+    from app.models.task import Task
+
+    csrf, owner = csrf_and_owner
+    pid, channel, plan = _activate_batch_test_plan(client, csrf, owner, session_factory, settings, gateway)
+    stage = plan["current_stage_id"]
+    with session_factory() as db:
+        existing = Task(project_id=uuid.UUID(pid), number=1, title="Validate request contract",
+                        state="done", created_by=uuid.UUID(owner))
+        db.add(existing)
+        db.commit()
+        existing_id = str(existing.id)
+    items = [_batch_item(stage, "contract", "Validate request contract")]
+    batch = _batch_proposal(client, csrf, channel, plan, items, session_factory, settings, gateway)
+    assert batch["proposal"]["conflicts"]["contract"]["task_matches"] == [existing_id]
+    assert _apply_batch(client, csrf, channel, batch).json()["reason_code"] == "batch_conflicts_unresolved"
+    resolved = client.post(channel + f"/task-batches/{batch['id']}/resolve", headers=headers(csrf), json={
+        "digest": batch["digest"], "resolutions": {"contract": existing_id},
+    })
+    assert resolved.status_code == 200, resolved.text
+    assert resolved.json()["digest"] != batch["digest"]
+    assert _apply_batch(client, csrf, channel, batch).status_code == 409
+    applied = _apply_batch(client, csrf, channel, resolved.json())
+    assert applied.status_code == 200 and applied.json()["result"]["created"] == 0, applied.text
+    with engine.connect() as conn:
+        assert conn.scalar(text("select count(*) from task where state='done' and version=1")) == 1
+        assert conn.scalar(text("select count(*) from spec_revision")) == 0
+    revision = _complete_plan_proposal(
+        client, channel, csrf, 2, session_factory, settings, gateway,
+        draft=plan["active"]["content"], base=plan,
+    )
+    candidate = revision["history"][0]
+    changed = client.post(channel + f"/plans/{candidate['id']}/decisions", headers=headers(csrf), json={
+        "decision": "approve", "digest": candidate["digest"],
+        "progress_version": revision["progress_version"], "reason": "Retain the completed work",
+    })
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["stage_work"][0]["task_id"] == existing_id
+    assert changed.json()["stage_work"][0]["state"] == "done"
+    with engine.connect() as conn:
+        assert conn.scalar(text("select count(*) from management_stage_task")) == 2
+        assert conn.scalar(text("select count(*) from task where state='done' and version=1")) == 1
+
+
+def test_batch_atomic_rollback_and_stale_inventory(
+    client, csrf_and_owner, session_factory, settings, gateway, engine, monkeypatch,
+):
+    from app.core.errors import DomainError
+    from app.models.task import Task
+    from app.services import tasks
+
+    csrf, owner = csrf_and_owner
+    pid, channel, plan = _activate_batch_test_plan(client, csrf, owner, session_factory, settings, gateway)
+    items = [_batch_item(plan["current_stage_id"], "one", "Validate HTTP contract"),
+             _batch_item(plan["current_stage_id"], "two", "Measure storage latency")]
+    batch = _batch_proposal(client, csrf, channel, plan, items, session_factory, settings, gateway)
+    original = tasks.create_spec_revision
+    calls = []
+
+    def interrupted(*args, **kwargs):
+        calls.append(kwargs["task_id"])
+        if len(calls) == 2:
+            raise DomainError(status_code=409, reason_code="synthetic_interruption", message="aborted test batch")
+        return original(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tasks, "create_spec_revision", interrupted)
+        response = _apply_batch(client, csrf, channel, batch)
+    assert response.status_code == 409 and len(calls) == 2, response.text
+    with engine.connect() as conn:
+        assert conn.scalar(text("select count(*) from task")) == 0
+        assert conn.scalar(text("select count(*) from spec_revision")) == 0
+    with session_factory() as db:
+        db.add(Task(project_id=uuid.UUID(pid), number=1, title="Validate HTTP contract",
+                    state="idea", created_by=uuid.UUID(owner)))
+        db.commit()
+    response = _apply_batch(client, csrf, channel, batch)
+    assert response.status_code == 409 and response.json()["reason_code"] == "stale_batch_inventory"
+    with engine.connect() as conn:
+        assert conn.scalar(text("select count(*) from task")) == 1
+
+
+def test_empty_batch_and_dependency_cycle(
+    client, csrf_and_owner, session_factory, settings, gateway,
+):
+    csrf, owner = csrf_and_owner
+    _, channel, plan = _activate_batch_test_plan(client, csrf, owner, session_factory, settings, gateway)
+    stage = plan["current_stage_id"]
+    invalid = _batch_proposal(client, csrf, channel, plan,
+                              [_batch_item(stage, "one", "Check API syntax", deps=["two"]),
+                               _batch_item(stage, "two", "Record timing metric", deps=["one"])],
+                              session_factory, settings, gateway)
+    assert invalid["state"] == "blocked" and invalid["error"] == "batch_dependency_cycle", invalid
+    batch = _batch_proposal(client, csrf, channel, plan, [], session_factory, settings, gateway)
+    assert batch["state"] == "proposed", batch
+    applied = _apply_batch(client, csrf, channel, batch)
+    assert applied.status_code == 200 and applied.json()["result"]["created"] == 0, applied.text
+
+
+def test_batch_a2_can_apply_low_risk_work_after_explicit_owner_request(
+    client, csrf_and_owner, session_factory, settings, gateway,
+):
+    csrf, owner = csrf_and_owner
+    pid, channel, plan = _activate_batch_test_plan(client, csrf, owner, session_factory, settings, gateway)
+    management = f"/api/v1/projects/{pid}/management"
+    state = client.get(management + "/state").json()
+    response = client.put(management + "/settings", headers=headers(csrf), json={
+        "advisor_id": state["advisor_id"], "lead_version": state["lead_version"],
+        "advisor_version": state["advisor_version"], "policy_version": state["policy_version"], "mode": "a2",
+    })
+    assert response.status_code == 200, response.text
+    result = _batch_proposal(client, csrf, channel, plan,
+                             [_batch_item(plan["current_stage_id"], "one", "Write rollback instructions")],
+                             session_factory, settings, gateway)
+    assert result["state"] == "applied", result
+    assert result["result"]["actor_id"] == state["lead_id"]
+    assert result["result"]["decision"]["autonomy"] == "a2"
