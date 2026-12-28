@@ -1,0 +1,909 @@
+/* ==========================================================================
+   Стенд UI Kit (dev-only, маршрут /ui-kit). Пространства имён .ds-kit-* и
+   .kit-*; подключается только из frontend/src/ui-kit/UiKitApp.tsx.
+   ========================================================================== */
+
+.ds-uikit {
+  min-height: 100vh;
+}
+
+/* ---------- шапка стенда ---------- */
+
+.ds-kit-header {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  height: 56px;
+  padding: 0 24px;
+  background: var(--side);
+  border-bottom: 1px solid var(--line);
+}
+
+.ds-kit-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
+.ds-kit-brand .brand-logo-horizontal {
+  width: 124px;
+}
+
+.ds-kit-brand-label {
+  font-size: var(--text-md);
+  font-weight: var(--fw-semibold);
+  white-space: nowrap;
+}
+
+.ds-kit-nav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ds-kit-nav::-webkit-scrollbar {
+  display: none;
+}
+
+.ds-kit-nav-link {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.ds-kit-nav-link:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.ds-kit-nav-link[aria-current='page'] {
+  background: var(--sel);
+  color: var(--accent);
+  font-weight: var(--fw-semibold);
+}
+
+.ds-kit-header-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  margin-left: auto;
+  flex: none;
+}
+
+.ds-kit-main {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+/* ---------- витрина компонентов ---------- */
+
+.ds-kit-title {
+  margin: 16px 0 0;
+  font-size: var(--text-2xl);
+  font-weight: var(--fw-bold);
+  line-height: var(--leading-2xl);
+  color: var(--ink);
+}
+
+.ds-kit-lede {
+  margin: var(--sp-4) 0 0;
+  max-width: 720px;
+  font-size: var(--text-base);
+  line-height: var(--leading-base);
+  color: var(--muted);
+}
+
+.ds-kit-anchors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-4);
+  margin-top: var(--sp-6);
+}
+
+.ds-kit-anchors a {
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  text-decoration: none;
+}
+
+.ds-kit-anchors a:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.ds-kit-section {
+  margin-top: var(--sp-13);
+  scroll-margin-top: 72px;
+}
+
+.ds-kit-h2 {
+  margin: 0 0 var(--sp-7);
+  font-size: var(--text-lg);
+  font-weight: var(--fw-semibold);
+  line-height: var(--leading-lg);
+  color: var(--ink);
+}
+
+.ds-kit-sub {
+  margin: var(--sp-9) 0 var(--sp-4);
+  font-size: var(--text-md);
+  font-weight: var(--fw-semibold);
+  color: var(--ink);
+}
+
+.ds-kit-note {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  color: var(--muted);
+}
+
+.ds-kit-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-6);
+}
+
+.ds-kit-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+  max-width: 760px;
+}
+
+/* палитра */
+
+.kit-token-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-7);
+}
+
+.kit-swatch {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  width: 148px;
+}
+
+.kit-swatch-color {
+  width: 56px;
+  height: 40px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+}
+
+.kit-swatch-name {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink);
+}
+
+.kit-swatch-role {
+  font-size: var(--text-2xs);
+  line-height: var(--leading-2xs);
+  color: var(--muted);
+}
+
+/* типографика */
+
+.kit-type-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-6);
+  padding: var(--sp-3) 0;
+  border-bottom: 1px dashed var(--line);
+}
+
+.kit-type-sample {
+  color: var(--ink);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kit-type-meta {
+  margin-left: auto;
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+.kit-num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* шкала отступов */
+
+.kit-space-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  padding: var(--sp-1) 0;
+}
+
+.kit-space-bar {
+  flex: none;
+  height: 12px;
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  background: var(--accent-soft);
+}
+
+.kit-space-meta {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+/* радиусы и тени */
+
+.kit-radius-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  width: 92px;
+  height: 60px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--muted);
+}
+
+.kit-shadow-box {
+  width: 180px;
+  padding: var(--sp-7);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+/* сетка иконок */
+
+.kit-icon-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: var(--sp-4);
+  max-width: 780px;
+}
+
+.kit-icon-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-4) var(--sp-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.kit-icon-name {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted);
+  text-align: center;
+}
+
+/* поля */
+
+.kit-fields-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: var(--sp-7);
+  max-width: 920px;
+}
+
+.kit-nav-demo {
+  max-width: 280px;
+}
+
+.kit-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: var(--sp-7);
+}
+
+.kit-task-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.kit-task-cell-id {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+.kit-task-cell-title {
+  color: var(--ink);
+}
+
+.kit-assignee {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-3);
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.kit-due {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.kit-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--sp-6);
+}
+
+.kit-toolbar-search {
+  width: min(280px, 100%);
+}
+
+.kit-toolbar-filter {
+  width: 210px;
+}
+
+/* ---------- демонстрационная оболочка ---------- */
+
+.kit-demo {
+  display: flex;
+  align-items: stretch;
+}
+
+.kit-demo-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+  width: var(--sidebar-w);
+  flex: none;
+  padding: var(--sp-8) var(--sp-6);
+  background: var(--side);
+  border-right: 1px solid var(--line);
+}
+
+.kit-demo-brand .brand-logo-horizontal {
+  width: 172px;
+}
+
+.kit-demo-nav {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.kit-demo-profile {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  padding-top: var(--sp-6);
+  border-top: 1px solid var(--line);
+}
+
+.kit-demo-profile-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+  color: var(--ink);
+}
+
+.kit-demo-profile .ds-tag {
+  margin-left: auto;
+}
+
+.kit-demo-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.kit-demo-topbar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  height: var(--topbar-h);
+  flex: none;
+  padding: 0 var(--sp-11);
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+
+.kit-demo-topbar-title {
+  flex: none;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-md);
+  font-weight: var(--fw-semibold);
+  color: var(--ink);
+}
+
+.kit-demo-topbar-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  margin-left: auto;
+  flex: none;
+}
+
+.kit-demo-topbar-search {
+  width: min(260px, 32vw);
+}
+
+.kit-demo-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+}
+
+.kit-demo-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+  width: 100%;
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: var(--sp-11);
+}
+
+.kit-demo-pagehead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--sp-6);
+}
+
+.kit-demo-h1 {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: var(--fw-bold);
+  line-height: var(--leading-xl);
+  color: var(--ink);
+}
+
+.kit-demo-subtitle {
+  margin: var(--sp-2) 0 0;
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  color: var(--muted);
+  max-width: 640px;
+}
+
+.kit-demo-pagehead-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4);
+  margin-left: auto;
+  padding-top: var(--sp-2);
+}
+
+.kit-demo-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: var(--sp-7);
+}
+
+.kit-demo-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-7);
+  align-items: start;
+}
+
+/* этапы плана */
+
+.kit-plan {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.kit-plan-item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-6);
+}
+
+.kit-plan-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+.kit-plan-item--done .kit-plan-icon {
+  border-color: transparent;
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.kit-plan-item--current .kit-plan-icon {
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.kit-plan-item--current .kit-plan-title {
+  color: var(--accent);
+}
+
+.kit-plan-title {
+  font-size: var(--text-sm);
+  font-weight: var(--fw-medium);
+  color: var(--ink);
+}
+
+.kit-plan-note {
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  color: var(--muted);
+}
+
+/* строки задач и лента */
+
+.kit-task-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.kit-task-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  padding: var(--sp-4) 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.kit-task-row:last-child {
+  border-bottom: none;
+}
+
+.kit-task-row .kit-task-id {
+  width: 56px;
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+.kit-task-row .kit-task-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+  color: var(--ink);
+}
+
+.kit-task-row .kit-task-assignee {
+  flex: none;
+  max-width: 180px;
+  overflow: hidden;
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+.kit-feed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+}
+
+.kit-feed-item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-4);
+}
+
+.kit-feed-body {
+  min-width: 0;
+}
+
+.kit-feed-text {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  color: var(--ink);
+}
+
+.kit-feed-meta {
+  margin: var(--sp-1) 0 0;
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+.kit-team-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-7);
+}
+
+.kit-team-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 92px;
+  font-size: var(--text-xs);
+  color: var(--muted);
+  text-align: center;
+}
+
+.kit-team-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+/* команда (сетка карточек) */
+
+.kit-team-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: var(--sp-7);
+}
+
+.kit-team-card {
+  height: 100%;
+}
+
+.kit-member-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-6);
+}
+
+.kit-member-info {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.kit-member-name {
+  font-size: var(--text-md);
+  font-weight: var(--fw-semibold);
+  color: var(--ink);
+}
+
+.kit-member-role {
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
+.kit-member-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
+  margin-top: var(--sp-1);
+}
+
+.kit-member-desc {
+  margin: var(--sp-4) 0 0;
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  color: var(--muted);
+}
+
+.kit-member-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  margin-top: var(--sp-6);
+}
+
+/* форма настроек */
+
+.kit-form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+  max-width: 640px;
+}
+
+.ds-demo-actionbar {
+  position: sticky;
+  bottom: var(--sp-4);
+  z-index: 10;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-6);
+  padding: var(--sp-6) var(--sp-8);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-drop);
+}
+
+.ds-demo-actionbar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+}
+
+/* контекстная панель */
+
+.kit-drawer-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4);
+  margin-bottom: var(--sp-6);
+}
+
+.kit-discussion {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+}
+
+.kit-discussion-item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-4);
+}
+
+.kit-discussion-body {
+  min-width: 0;
+}
+
+.kit-discussion-text {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  color: var(--ink);
+}
+
+.kit-discussion-meta {
+  margin: var(--sp-1) 0 0;
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+.kit-history {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+}
+
+.kit-history-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding-bottom: var(--sp-6);
+  border-bottom: 1px solid var(--line);
+}
+
+.kit-history-item:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.kit-history-time {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+.kit-history-text {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  color: var(--ink);
+}
+
+/* ---------- адаптив стенда ---------- */
+
+@media (max-width: 900px) {
+  .kit-demo-sidebar {
+    display: none;
+  }
+
+  .kit-demo-topbar {
+    padding: 0 var(--sp-8);
+  }
+
+  .kit-demo-topbar-search {
+    display: none;
+  }
+
+  .kit-demo-content,
+  .ds-kit-main {
+    padding: var(--sp-8);
+  }
+}
+
+@media (max-width: 1000px) {
+  .kit-demo-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .kit-demo-metrics {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (max-width: 700px) {
+  .ds-kit-header {
+    gap: var(--sp-4);
+    padding: 0 var(--sp-6);
+  }
+
+  .ds-kit-brand-label {
+    display: none;
+  }
+}
+
+@media (max-width: 560px) {
+  .kit-demo-metrics {
+    grid-template-columns: 1fr;
+  }
+
+  .kit-demo-topbar {
+    gap: var(--sp-3);
+  }
+
+  .kit-demo-topbar-title {
+    font-size: var(--text-sm);
+  }
+
+  .kit-demo-actions .ds-btn--secondary {
+    display: none;
+  }
+}
