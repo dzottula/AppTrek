@@ -45,5 +45,19 @@ Runtime dependencies:
 Build and test dependencies (Vite, TypeScript, Vitest, Testing Library, jsdom
 and their transitive packages) are permissively licensed (MIT, ISC, Apache-2.0,
 BSD-2-Clause, BSD-3-Clause, MIT-0); the one CC-BY-4.0 package is the
-`caniuse-lite` browser data used at build time. No third-party fonts, icons,
-images or vendored source code are included in this repository.
+`caniuse-lite` browser data used at build time. No third-party fonts, icons or
+images are included in this repository.
+
+## Development tools (not shipped in the application)
+
+| Component | Version | License | Location |
+| --- | --- | --- | --- |
+| UI/UX Pro Max skill | 2.15.0 (commit `336a501`, data/scripts from `src/ui-ux-pro-max`) | MIT (Copyright (c) 2024 Next Level Builder) | `.opencode/skills/ui-ux-pro-max/` |
+
+The skill bundle is a development-time Agent Skill (instructions, Markdown
+references and local CSV catalogs with Python standard-library scripts); it is
+not imported, bundled or served by the AppTrek application. The upstream
+MIT license text is kept at `.opencode/skills/ui-ux-pro-max/LICENSE`, the
+provenance and local changes are recorded in
+`.opencode/skills/ui-ux-pro-max/INSTALL_NOTES.md`. Six sibling skills that the
+upstream installer would also copy are intentionally not installed.
