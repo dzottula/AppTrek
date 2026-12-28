@@ -554,7 +554,7 @@ export const managementChat = {
     request(`${managementPath(id)}/turns/${turn}/${action}`, {
       method: 'POST', body: { generation },
     }),
-  preparePlan: (id: string, body: { request: string; lead_version: number }, key: string) =>
+  preparePlan: (id: string, body: { request: string; lead_version: number; base_revision_id?: string | null; progress_version?: number }, key: string) =>
     request<import('./types').ManagementConsultation>(`${managementPath(id)}/plan-proposals`, {
       method: 'POST', body, headers: { 'Idempotency-Key': key },
     }),
@@ -568,6 +568,12 @@ export const managementChat = {
     }),
   consultationInput: (id: string) =>
     request<import('./types').ConsultationInput>(`${managementPath(id)}/consultation-input`),
+  plans: (id: string, before?: number) => request<import('./types').PlanState>(
+    `${managementPath(id)}/plans${before === undefined ? '' : `?before=${before}`}`),
+  planCommand: (id: string, revision: string, action: 'decisions' | 'advance', body: object, key: string) =>
+    request<import('./types').PlanState>(`${managementPath(id)}/plans/${revision}/${action}`, {
+      method: 'POST', body, headers: { 'Idempotency-Key': key },
+    }),
 };
 
 export const apiClient: AppTrekApiClient = {

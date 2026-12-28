@@ -51,10 +51,6 @@ class DraftPayload(BaseModel):
         refs = [stage.ref for stage in self.stages]
         if len(set(refs)) != len(refs) or sorted(s.order for s in self.stages) != list(range(1, len(refs) + 1)):
             raise ValueError("stage refs and order must be unique and contiguous")
-        if any(stage.stage_id is not None for stage in self.stages):
-            raise ValueError("stage ids are assigned only when a proposal is approved")
-        if any(stage.detail != ("detailed" if stage.order <= 2 else "outline") for stage in self.stages):
-            raise ValueError("only the first two plan stages may be detailed")
         graph = {ref: set() for ref in refs}
         edge_pairs = [(edge.source, edge.target) for edge in self.edges]
         if len(set(edge_pairs)) != len(edge_pairs):
@@ -63,6 +59,9 @@ class DraftPayload(BaseModel):
             if edge.source not in graph or edge.target not in graph or edge.source == edge.target:
                 raise ValueError("edge references unknown or identical stages")
             graph[edge.target].add(edge.source)
+        order = {stage.ref: stage.order for stage in self.stages}
+        if any(order[edge.source] >= order[edge.target] for edge in self.edges):
+            raise ValueError("dependencies must precede their dependent stages")
         visiting, visited = set(), set()
         def visit(node):
             if node in visiting:
@@ -157,7 +156,10 @@ def parse_response(text: str, *, kind: str, input_ref: str, allowed_sources: set
 
 def prompt(consultation: ManagementConsultation, step: str) -> str:
     if step == "draft":
-        body = "Prepare the first project plan and your consultation goal."
+        body = ("Prepare the project plan and consultation goal. If an active plan was supplied, "
+                "reuse stage_id for retained stages. Omit stage_id for new stages. "
+                "Set detail=detailed for the first two unfinished stages and outline for later stages. "
+                "Describe the reason for the revision and the intended change.")
     elif step == "opinion":
         body = "Review the manager draft independently. Give findings, including an explicit empty list when you have none. Do not decide or rewrite the plan."
     elif step == "decide":
@@ -177,6 +179,8 @@ def model_messages(row: ManagementConsultation, step: str, revision):
     context = {"project": row.context_snapshot.get("project"),
                "tasks": row.context_snapshot.get("tasks", []),
                "request": row.context_snapshot.get("request"),
+               "active_plan": row.context_snapshot.get("base_plan"),
+               "completed_stage_ids": row.context_snapshot.get("completed_stage_ids", []),
                "source_documents": row.context_snapshot.get("sources", [])}
     if step != "draft":
         context["manager_draft"] = row.draft
@@ -321,11 +325,22 @@ def step_kind(step: str) -> str:
     return {"draft": "draft", "opinion": "opinion", "decide": "clarify", "reply": "reply", "final": "final"}[step]
 
 
+def validate_scope(row, result):
+    draft = row.draft["payload"]
+    final = result["payload"]["plan"]
+    stage_identity = lambda plan: {(s["ref"], s["order"], s.get("stage_id")) for s in plan["stages"]}
+    edges = lambda plan: {(e["from"], e["to"]) for e in plan["edges"]}
+    if stage_identity(draft) != stage_identity(final) or edges(draft) != edges(final):
+        deny("management_final_outside_consulted_scope")
+
+
 def validate_for_step(row: ManagementConsultation, step: str, raw: str) -> dict:
     ref = f"mgt:{row.id}:{step}"
     allowed_sources = set(row.source_refs or [])
     if step != "decide":
         result = parse_response(raw, kind=step_kind(step), input_ref=ref, allowed_sources=allowed_sources)
+        if step == "final":
+            validate_scope(row, result)
         if step == "reply":
             questions = {q["ref"] for q in (row.clarification or {}).get("payload", {}).get("questions", [])}
             answers = [a["ref"] for a in result["payload"]["answers"]]
@@ -348,14 +363,7 @@ def validate_for_step(row: ManagementConsultation, step: str, raw: str) -> dict:
         handled = {item.get("finding_ref") for item in result["payload"].get("dispositions", []) if isinstance(item, dict)}
         if findings != handled:
             deny("management_findings_not_covered")
-        draft = (row.draft or {}).get("payload", {})
-        final_plan = result["payload"].get("plan", {})
-        draft_refs = [stage["ref"] for stage in draft.get("stages", [])]
-        final_refs = [stage["ref"] for stage in final_plan.get("stages", [])]
-        draft_edges = {(edge["from"], edge["to"]) for edge in draft.get("edges", [])}
-        final_edges = {(edge["from"], edge["to"]) for edge in final_plan.get("edges", [])}
-        if draft_refs != final_refs or draft_edges != final_edges:
-            deny("management_final_outside_consulted_scope")
+        validate_scope(row, result)
     return result
 
 
@@ -402,12 +410,16 @@ def start(db: Session, *, project: Project, discussion, initiator_id, prompt_tex
     from app.services.gateway import active_revision
     from app.services import management_chat
     from app.services.audit import record_audit
+    from app.services.plan_versions import base
 
     if project.lead_id is None or project.advisor_id is None or project.lead_id == project.advisor_id:
         deny("management_roles_unavailable")
+    progress, parent = base(db, project.id)
+    base_version = parent.number if parent else 0
     total = db.scalar(select(func.count()).select_from(ManagementConsultation).where(
         ManagementConsultation.project_id == project.id,
         ManagementConsultation.initiator_id == initiator_id,
+        ManagementConsultation.base_plan_version == base_version,
     ))
     if total >= settings.management_plan_requests:
         deny("management_plan_request_limit")
@@ -424,6 +436,7 @@ def start(db: Session, *, project: Project, discussion, initiator_id, prompt_tex
         lead_model_revision_id=lead_revision.id if lead_revision else None,
         advisor_model_revision_id=advisor_revision.id if advisor_revision else None,
         state="drafting", expected_actor_id=project.lead_id,
+        base_plan_version=base_version,
     )
     keys = list(dict.fromkeys(re.findall(r"(?:^|\s)doc:([A-Za-z0-9._/-]{1,255})", prompt_text)))
     if len(keys) > 20:
@@ -452,6 +465,9 @@ def start(db: Session, *, project: Project, discussion, initiator_id, prompt_tex
                         "revision": revision.revision_number, "sha256": revision.sha256,
                         "content": revision.content})
     row.context_snapshot = {
+        "base_plan": parent.content if parent else None,
+        "base_progress_version": progress.version if progress else 0,
+        "completed_stage_ids": list(progress.completed) if progress else [],
         "project": {"id": str(project.id), "name": project.name,
                     "description": project.description or "",
                     "goal_hash": hashlib.sha256(goal.encode("utf-8")).hexdigest()},
@@ -471,6 +487,7 @@ def start(db: Session, *, project: Project, discussion, initiator_id, prompt_tex
 def advance(db: Session, row: ManagementConsultation, project: Project, previous_actor_id, response: dict, settings):
     """Store one checked protocol reply and schedule only its next expected participant."""
     from app.services import management_chat
+    from app.services.plan_versions import propose
 
     stop_versions(db, row, project)
     step = next((name for name, state in (
@@ -498,6 +515,7 @@ def advance(db: Session, row: ManagementConsultation, project: Project, previous
             next_step = "reply"
         else:
             save_final(row, response)
+            propose(db, project, row)
             return None
     elif step == "reply":
         row.reply = response
@@ -505,6 +523,7 @@ def advance(db: Session, row: ManagementConsultation, project: Project, previous
         next_step = "final"
     else:
         save_final(row, response)
+        propose(db, project, row)
         return None
     run = _queue_step(db, row, next_step, trigger, settings)
     return run

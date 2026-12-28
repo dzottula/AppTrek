@@ -173,7 +173,8 @@ export function ManagementChat({ projectId }: { projectId: string }) {
             disabled={pending} onChange={event => setPlanRequest(event.target.value)} />
           <button type="button" className="button primary" disabled={pending || !planRequest.trim() || !data.lead_id}
             onClick={() => void perform(async () => {
-              await managementChat.preparePlan(projectId, { request: planRequest.trim(), lead_version: data.lead_version }, managementChat.key());
+              await managementChat.preparePlan(projectId, { request: planRequest.trim(), lead_version: data.lead_version,
+                base_revision_id: data.base_revision_id, progress_version: data.progress_version }, managementChat.key());
               setPlanRequest('');
             })}>{t('mgplan.prepare')}</button>
         </section>}

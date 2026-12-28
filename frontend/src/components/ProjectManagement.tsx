@@ -5,6 +5,7 @@ import { describeApiError } from '../api/errors';
 import type { ManagementState, Project } from '../api/types';
 import { useApiClient } from '../auth/AuthProvider';
 import { ManagementChat } from './ManagementChat';
+import { ProjectPlan } from './ProjectPlan';
 import { useAuth } from '../auth/AuthProvider';
 import { useI18n } from '../i18n';
 
@@ -89,10 +90,12 @@ function Roles({ project, state, refresh }: Props & { state: ManagementState }) 
     </div>}
     {!refresh && <>
       {(project.role === 'owner' || state.lead_id === me) &&
-        <ManagementChat key={project.id} projectId={project.id} />}
+        <>
+          <ProjectPlan key={project.id} projectId={project.id} />
+          <ManagementChat projectId={project.id} />
+        </>}
       {state.advisor_id === me && state.lead_id !== me && project.role !== 'owner' &&
         <AdvisorConsultation projectId={project.id} />}
-      <p className="muted">{t('management.plan')}</p>
       <Link className="link" to={`/projects/${project.id}/team`}>{t('management.team')}</Link>
     </>}
   </section>;

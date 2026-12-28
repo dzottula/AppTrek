@@ -48,6 +48,8 @@ export type LoginResult =
 export type LoginSuccess = Extract<LoginResult, { totp_required: false }>;
 
 export interface ManagementChannel {
+  base_revision_id?: string | null;
+  progress_version?: number;
   id: string | null;
   lead_version: number;
   owner: boolean;
@@ -64,6 +66,36 @@ export interface ManagementChannel {
       cost_amount: string | null; currency: string; cost_unknown: boolean } | null;
   } | null;
   consultation?: ManagementConsultation | null;
+}
+
+export interface PlanStage {
+  stage_id: string;
+  order: number;
+  goal: string;
+  outcomes: string[];
+  exit_criteria: string[];
+  detail: 'outline' | 'detailed';
+}
+
+export interface PlanVersion {
+  id: string;
+  number: number;
+  status: string;
+  digest: string;
+  content: { strategy: string; reason: string; stages: PlanStage[] };
+  changes: { added: string[]; removed: string[]; changed: string[] };
+  decision: { outcome: string; reason: string; actor_id: string } | null;
+}
+
+export interface PlanState {
+  active: PlanVersion | null;
+  history: PlanVersion[];
+  before: number | null;
+  progress_version: number;
+  current_stage_id: string | null;
+  completed: Record<string, Record<string, string>>;
+  window: Record<string, string>;
+  owner?: boolean;
 }
 
 export interface ManagementConsultation {

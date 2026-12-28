@@ -414,3 +414,139 @@ def test_saved_consultation_answer_advances_without_a_second_gateway_call(
     with engine.connect() as conn:
         assert conn.scalar(text("select count(*) from model_run")) == 3
         assert conn.scalar(text("select count(*) from management_consultation")) == 1
+
+
+def _complete_plan_proposal(client, channel, csrf, lead_version, session_factory, settings, gateway,
+                            draft=None, base=None):
+    draft = draft or _draft_payload()
+    body = {"request": "Prepare the proposed project plan and consult the advisor.",
+            "lead_version": lead_version}
+    if base:
+        body.update(base_revision_id=base["active"]["id"], progress_version=base["progress_version"])
+    response = client.post(channel + "/plan-proposals", headers=headers(csrf), json=body)
+    assert response.status_code == 202, response.text
+    consultation_id = response.json()["id"]
+    final = {"plan": draft, "reason": "Reviewed", "dispositions": [], "rationale": "Ready for review."}
+    gateway.queue = [
+        {"content": _plan_envelope(consultation_id, "draft", "draft", draft)},
+        {"content": _plan_envelope(consultation_id, "opinion", "opinion", {"summary": "Feasible", "findings": []})},
+        {"content": _plan_envelope(consultation_id, "decide", "final", final)},
+    ]
+    _run_worker(session_factory, settings, gateway)
+    response = client.get(channel + "/plans")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_plan_version_decision_race_and_revision_history(
+    client, csrf_and_owner, session_factory, settings, gateway,
+):
+    csrf, owner = csrf_and_owner
+    _, channel, lead_version = _plan_project(client, csrf, owner)
+    initial = _complete_plan_proposal(client, channel, csrf, lead_version, session_factory, settings, gateway)
+    candidate = initial["history"][0]
+    assert initial["active"] is None and candidate["status"] == "proposed"
+    route = channel + f"/plans/{candidate['id']}/decisions"
+    command = {"decision": "approve", "digest": candidate["digest"], "progress_version": 0, "reason": "Reviewed"}
+    bad = client.post(route, headers=headers(csrf), json={**command, "digest": "0" * 64})
+    assert bad.status_code == 409
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda _: client.post(route, headers=headers(csrf), json=command), range(2)))
+    assert sorted(result.status_code for result in results) == [200, 409]
+    active = client.get(channel + "/plans").json()
+    assert active["active"]["id"] == candidate["id"]
+    stage = active["active"]["content"]["stages"][0]
+    draft = _draft_payload()
+    draft["stages"][0]["stage_id"] = stage["stage_id"]
+    draft["strategy"] = "Build the same increment with a shorter feedback loop."
+    revised = _complete_plan_proposal(client, channel, csrf, lead_version, session_factory, settings, gateway,
+                                      draft=draft, base=active)
+    revision = revised["history"][0]
+    assert revised["active"]["id"] == candidate["id"]
+    assert revision["content"]["stages"][0]["stage_id"] == stage["stage_id"]
+    refused = client.post(channel + f"/plans/{revision['id']}/decisions", headers=headers(csrf), json={
+        "decision": "request_changes", "digest": revision["digest"],
+        "progress_version": revised["progress_version"], "reason": "Recheck the measurement.",
+    })
+    assert refused.status_code == 200, refused.text
+    assert refused.json()["history"][0]["status"] == "request_changes"
+    assert refused.json()["active"]["id"] == candidate["id"]
+
+
+def test_plan_stage_progress_requires_current_project_evidence(
+    client, csrf_and_owner, session_factory, settings, gateway,
+):
+    from app.models.task import Task
+    from app.models.work import Evidence
+
+    csrf, owner = csrf_and_owner
+    pid, channel, lead_version = _plan_project(client, csrf, owner)
+    initial = _complete_plan_proposal(client, channel, csrf, lead_version, session_factory, settings, gateway)
+    candidate = initial["history"][0]
+    approved = client.post(channel + f"/plans/{candidate['id']}/decisions", headers=headers(csrf), json={
+        "decision": "approve", "digest": candidate["digest"], "progress_version": 0, "reason": "Reviewed",
+    })
+    assert approved.status_code == 200, approved.text
+    progress = approved.json()
+    route = channel + f"/plans/{candidate['id']}/advance"
+    payload = {"stage_id": progress["current_stage_id"], "digest": candidate["digest"],
+               "reason": "Verify stage completion", "progress_version": progress["progress_version"], "evidence": {}}
+    response = client.post(route, headers=headers(csrf), json=payload)
+    assert response.status_code == 409 and response.json()["reason_code"] == "plan_stage_evidence_required"
+    criterion = candidate["content"]["stages"][0]["exit_criteria"][0]
+    payload["evidence"] = {criterion: str(uuid.uuid4())}
+    response = client.post(route, headers=headers(csrf), json=payload)
+    assert response.status_code == 409 and response.json()["reason_code"] == "plan_stage_evidence_invalid"
+    with session_factory() as db:
+        work = Task(project_id=uuid.UUID(pid), number=1, title="Run core checks",
+                    state="done", created_by=uuid.UUID(owner))
+        db.add(work)
+        db.flush()
+        evidence = Evidence(task_id=work.id, criterion=criterion, status="passed",
+                            source_kind="manual", kind="report", uri_or_text="Integration report",
+                            created_by=uuid.UUID(owner))
+        db.add(evidence)
+        db.commit()
+        payload["evidence"] = {criterion: str(evidence.id)}
+    key = headers(csrf)
+    response = client.post(route, headers=key, json=payload)
+    assert response.status_code == 200, response.text
+    completed = response.json()
+    assert completed["current_stage_id"] is None
+    assert completed["progress_version"] == progress["progress_version"] + 1
+    assert completed["completed"][progress["current_stage_id"]] == payload["evidence"]
+    assert completed["active"]["digest"] == candidate["digest"]
+    assert client.post(route, headers=key, json=payload).json() == completed
+    assert client.post(route, headers=headers(csrf), json=payload).status_code == 409
+
+
+def test_plan_policy_uses_project_ceiling_risk_and_configured_matrix(
+    client, csrf_and_owner, session_factory,
+):
+    from app.models.participant import Participant
+    from app.models.project import Project
+    from app.models.project_policy import ProjectPolicy
+    from app.services.plan_versions import gate
+
+    csrf, owner = csrf_and_owner
+    pid, _, _ = _plan_project(client, csrf, owner)
+    with session_factory() as db:
+        project = db.get(Project, uuid.UUID(pid))
+        lead = db.get(Participant, project.lead_id)
+        holder = db.get(Participant, uuid.UUID(owner))
+        for version, mode in enumerate(("a0", "a1", "a2", "a3"), start=2):
+            db.add(ProjectPolicy(project_id=project.id, version=version, created_by=holder.id,
+                                 rules={"management_autonomy": "a3", "max_autonomy": mode,
+                                        "medium": {mode: "deny"}}))
+            db.flush()
+            for action, minimum in (("activate", "a3"), ("advance", "a2")):
+                low = "deny" if mode == "a0" else "allow" if mode >= minimum else "ask"
+                assert gate(db, project, lead, action, "low", owner=False).decision == low
+                assert gate(db, project, holder, action, "low", owner=True).decision == "allow"
+                assert gate(db, project, lead, action, "medium", owner=False).decision == "deny"
+                assert gate(db, project, holder, action, "medium", owner=True).decision == "deny"
+                for risk in ("high", "critical"):
+                    assert gate(db, project, lead, action, risk, owner=False).decision == (
+                        "deny" if mode == "a0" else "ask"
+                    )
+                    assert gate(db, project, holder, action, risk, owner=True).decision == "allow"

@@ -15,11 +15,11 @@ from app.models.collab import Message
 from app.models.colleague_runtime import ColleagueRun
 from app.models.participant import Participant
 from app.models.pipeline import Job
-from app.models.management import ManagementConsultation
+from app.models.management import ManagementConsultation, PlanRevision
 from app.models.project import Project
 from app.models.instance_settings import InstanceSettings
 from app.policy.engine import evaluate
-from app.services import management_chat as chat, management_plan
+from app.services import management_chat as chat, management_plan, plan_versions
 from app.services.audit import record_audit
 from app.services.membership import active_membership
 
@@ -43,11 +43,33 @@ class PreparePlan(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30000)]
     lead_version: int
+    base_revision_id: uuid.UUID | None = None
+    progress_version: int = Field(default=0, ge=0)
 
 
 class ConsultationResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
     response: Annotated[str, StringConstraints(min_length=2, max_length=262144)]
+
+
+PlanReason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+
+
+class PlanCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    progress_version: int = Field(ge=0)
+    reason: PlanReason
+
+
+class PlanDecisionCommand(PlanCommand):
+    decision: Literal["approve", "reject", "request_changes"]
+
+
+class PlanAdvanceCommand(PlanCommand):
+    stage_id: uuid.UUID
+    evidence: dict[str, uuid.UUID] = Field(max_length=20)
+    next_detail: PlanReason | None = None
 
 
 def session_actor(principal):
@@ -106,7 +128,10 @@ def read_channel(project_id: uuid.UUID, before: int | None = Query(None, ge=1),
         messages = list(db.scalars(stmt.order_by(Message.number.desc()).limit(51)))
         latest = db.scalar(select(ColleagueRun).where(ColleagueRun.discussion_id == thread.id)
                            .order_by(ColleagueRun.created_at.desc(), ColleagueRun.id.desc()).limit(1))
+    progress, active_plan = plan_versions.base(db, project.id)
     return {"id": str(thread.id) if thread else None,
+            "base_revision_id": str(active_plan.id) if active_plan else None,
+            "progress_version": progress.version if progress else 0,
             "lead_version": project.lead_version, "owner": owner,
             "lead_id": project.lead_id, "is_lead": actor == project.lead_id,
             "active": project.status == "active",
@@ -143,6 +168,10 @@ def prepare_plan(project_id: uuid.UUID, body: PreparePlan, request: Request,
         return replay["body"]
     if body.lead_version != project.lead_version:
         chat.deny("stale_assignment")
+    progress, base_revision = plan_versions.base(db, project.id)
+    if (body.base_revision_id != (base_revision.id if base_revision else None)
+            or body.progress_version != (progress.version if progress else 0)):
+        chat.deny("stale_plan_base")
     current_plan = management_plan.latest(db, project.id)
     if current_plan and current_plan.state not in ("proposed", "blocked", "cancelled"):
         chat.deny("consultation_active")
@@ -168,6 +197,80 @@ def read_plan_proposal(project_id: uuid.UUID, principal: Principal = Depends(get
     actor = session_actor(principal)
     project, _ = chat.access(db, project_id, actor)
     return management_plan.public_state(management_plan.latest(db, project.id))
+
+
+def plan_state(db, project, before=None):
+    progress, active = plan_versions.base(db, project.id)
+    query = select(PlanRevision).where(PlanRevision.project_id == project.id)
+    if before is not None:
+        query = query.where(PlanRevision.number < before)
+    rows = list(db.scalars(query.order_by(PlanRevision.number.desc()).limit(21)))
+    latest = plan_versions.decision(db, active, "advance") if active else None
+    return {"active": plan_versions.view(db, project, active, progress),
+            "history": [plan_versions.view(db, project, row, progress) for row in rows[:20]],
+            "before": rows[19].number if len(rows) > 20 else None,
+            "progress_version": progress.version if progress else 0,
+            "current_stage_id": str(progress.current_stage_id) if progress and progress.current_stage_id else None,
+            "completed": progress.completed if progress else {},
+            "window": latest.facts.get("window", {}) if latest else {}}
+
+
+@router.get("/plans")
+def get_plans(project_id: uuid.UUID, before: int | None = Query(None, ge=1),
+              principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    project, owner = chat.access(db, project_id, session_actor(principal))
+    return {**plan_state(db, project, before), "owner": owner}
+
+
+def plan_mutation(db, project, revision_id, body):
+    row = db.get(PlanRevision, revision_id)
+    if row is None or row.project_id != project.id:
+        chat.deny("not_found", 404)
+    progress, _ = plan_versions.base(db, project.id)
+    if row.digest != body.digest or body.progress_version != (progress.version if progress else 0):
+        chat.deny("stale_plan_subject")
+    return row, progress
+
+
+@router.post("/plans/{revision_id}/decisions")
+def decide_plan(project_id: uuid.UUID, revision_id: uuid.UUID, body: PlanDecisionCommand, request: Request,
+                key: str = Header(alias="Idempotency-Key", max_length=255, pattern=r"\S"),
+                principal: Principal = Depends(require_csrf), db: Session = Depends(get_db),
+                settings: Settings = Depends(get_settings)):
+    project, owner = chat.access(db, project_id, session_actor(principal), lock=True)
+    guard, replay = idempotency.begin(db, principal=principal, request=request, key=key,
+                                      body=body, ttl_hours=settings.idempotency_ttl_hours)
+    if replay:
+        db.commit()
+        return replay["body"]
+    row, _ = plan_mutation(db, project, revision_id, body)
+    plan_versions.decide(db, project, row, principal.participant, owner, body.decision, body.reason)
+    result = plan_state(db, project)
+    idempotency.store(db, guard, status=200, body=result)
+    db.commit()
+    return result
+
+
+@router.post("/plans/{revision_id}/advance")
+def advance_plan(project_id: uuid.UUID, revision_id: uuid.UUID, body: PlanAdvanceCommand, request: Request,
+                 key: str = Header(alias="Idempotency-Key", max_length=255, pattern=r"\S"),
+                 principal: Principal = Depends(require_csrf), db: Session = Depends(get_db),
+                 settings: Settings = Depends(get_settings)):
+    project, owner = chat.access(db, project_id, session_actor(principal), lock=True)
+    guard, replay = idempotency.begin(db, principal=principal, request=request, key=key,
+                                      body=body, ttl_hours=settings.idempotency_ttl_hours)
+    if replay:
+        db.commit()
+        return replay["body"]
+    row, progress = plan_mutation(db, project, revision_id, body)
+    if progress is None or progress.revision_id != row.id:
+        chat.deny("stale_plan_base")
+    plan_versions.advance(db, project, row, progress, principal.participant, owner,
+                          body.stage_id, body.evidence, body.reason, body.next_detail)
+    result = plan_state(db, project)
+    idempotency.store(db, guard, status=200, body=result)
+    db.commit()
+    return result
 
 
 @router.post("/plan-proposals/{consultation_id}/cancel")

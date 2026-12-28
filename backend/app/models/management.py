@@ -52,3 +52,43 @@ class ManagementConsultation(Base):
     error_code: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+
+
+class PlanRevision(Base):
+    __tablename__ = "management_plan_revision"
+    __table_args__ = (Index("uq_management_plan_number", "project_id", "number", unique=True),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("project.id"), nullable=False)
+    consultation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("management_consultation.id"), unique=True)
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("management_plan_revision.id"))
+    number: Mapped[int] = mapped_column(Integer, nullable=False)
+    content: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PlanProgress(Base):
+    __tablename__ = "management_plan_progress"
+
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("project.id"), primary_key=True)
+    revision_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("management_plan_revision.id"))
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    current_stage_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    completed: Mapped[dict] = mapped_column(JSONB, nullable=False)
+
+
+class ManagementDecision(Base):
+    __tablename__ = "management_decision"
+    __table_args__ = (Index("uq_management_decision_subject", "revision_id", "operation", "progress_version", unique=True),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    revision_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("management_plan_revision.id"))
+    actor_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("participant.id"))
+    operation: Mapped[str] = mapped_column(String(24), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(24), nullable=False)
+    progress_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    subject_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    facts: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
