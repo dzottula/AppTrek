@@ -15,12 +15,12 @@ import {
 describe('portraits', () => {
   it('gives the system secretary the permanent Dasha portrait', () => {
     expect(
-      portraitForColleague({ id: 'c-secretary', role: 'system_secretary' }),
+      portraitForColleague({ id: 'c-secretary', is_system_secretary: true }),
     ).toBe(DASHA_PORTRAIT);
     expect(
       portraitForColleague({
         id: 'c-secretary',
-        role: 'system_secretary',
+        is_system_secretary: true,
         participant_id: 'p-secretary',
         portrait_path: '/portraits/other.webp',
       }),
@@ -28,8 +28,8 @@ describe('portraits', () => {
   });
 
   it('assigns library portraits deterministically from the key', () => {
-    const first = portraitForColleague({ id: 'colleague-42', role: 'developer' });
-    const second = portraitForColleague({ id: 'colleague-42', role: 'developer' });
+    const first = portraitForColleague({ id: 'colleague-42' });
+    const second = portraitForColleague({ id: 'colleague-42' });
     expect(second).toBe(first);
     expect(COLLEAGUE_PORTRAITS).toContain(first);
   });
@@ -37,7 +37,6 @@ describe('portraits', () => {
   it('prefers participant_id over id and stays consistent with participants', () => {
     const colleague = portraitForColleague({
       id: 'uuid-a',
-      role: 'reviewer',
       participant_id: 'uuid-b',
     });
     expect(colleague).toBe(portraitForParticipant({ id: 'uuid-b', kind: 'ai' }));
@@ -52,7 +51,7 @@ describe('portraits', () => {
 
   it('gives the AI participant of the system secretary the Dasha portrait', () => {
     const colleagues = [
-      { id: 'c-dasha', role: 'system_secretary' as const, participant_id: 'p1' },
+      { id: 'c-dasha', is_system_secretary: true, participant_id: 'p1' },
     ];
     expect(portraitForParticipant({ id: 'p1', kind: 'ai' }, colleagues)).toBe(
       DASHA_PORTRAIT,
@@ -65,7 +64,6 @@ describe('portraits', () => {
   it('shows the same portrait for an AI colleague and its participant', () => {
     const colleague = {
       id: 'c-7',
-      role: 'developer' as const,
       participant_id: 'p-7',
       portrait_path: '/portraits/custom.webp',
     };
@@ -84,7 +82,7 @@ describe('portraits', () => {
 
   it('falls back to the deterministic library hash for orphan participants', () => {
     const colleagues = [
-      { id: 'c-other', role: 'reviewer' as const, participant_id: 'p-other' },
+      { id: 'c-other', participant_id: 'p-other' },
     ];
     const expected = COLLEAGUE_PORTRAITS[portraitIndexForKey('p-orphan')];
     expect(portraitForParticipant({ id: 'p-orphan', kind: 'ai' })).toBe(expected);
@@ -98,7 +96,7 @@ describe('portraits', () => {
 
   it('keeps humans as monograms even when colleagues are in context', () => {
     const colleagues = [
-      { id: 'c-dasha', role: 'system_secretary' as const, participant_id: 'u1' },
+      { id: 'c-dasha', is_system_secretary: true, participant_id: 'u1' },
     ];
     expect(portraitForParticipant({ id: 'u1', kind: 'human' }, colleagues)).toBeUndefined();
     expect(
@@ -113,25 +111,25 @@ describe('portraits', () => {
     // Смена display_name не влияет: портрет определяется participant_id.
     const before = portraitForParticipant(
       { id: 'p9', kind: 'ai' },
-      [{ id: 'c9', role: 'developer', participant_id: 'p9' }],
+      [{ id: 'c9', participant_id: 'p9' }],
     );
     const after = portraitForParticipant(
       { id: 'p9', kind: 'ai' },
-      [{ id: 'c9', role: 'developer', participant_id: 'p9' }],
+      [{ id: 'c9', participant_id: 'p9' }],
     );
     expect(after).toBe(before);
     // Коллега-однофамилец без совпадающего participant_id не мешает резерву.
     expect(
       portraitForParticipant({ id: 'p9', kind: 'ai' }, [
-        { id: 'c-x', role: 'developer', participant_id: 'p-other' },
+        { id: 'c-x', participant_id: 'p-other' },
       ]),
     ).toBe(COLLEAGUE_PORTRAITS[portraitIndexForKey('p9')]);
   });
 
   it('finds colleagues by participant id and indexes them once', () => {
     const colleagues = [
-      { id: 'c-a', role: 'developer' as const, participant_id: 'pa' },
-      { id: 'c-b', role: 'reviewer' as const, participant_id: null },
+      { id: 'c-a', participant_id: 'pa' },
+      { id: 'c-b', participant_id: null },
     ];
     expect(colleagueByParticipantId(colleagues, 'pa')).toBe(colleagues[0]);
     expect(colleagueByParticipantId(colleagues, 'missing')).toBeUndefined();
@@ -146,32 +144,29 @@ describe('portraits', () => {
     expect(
       portraitForColleague({
         id: 'x',
-        role: 'developer',
         portrait_path: '/portraits/custom.webp',
       }),
     ).toBe('/portraits/custom.webp');
 
-    const fallback = portraitForColleague({ id: 'x', role: 'developer' });
+    const fallback = portraitForColleague({ id: 'x' });
     expect(
-      portraitForColleague({ id: 'x', role: 'developer', portrait_path: '//evil' }),
+      portraitForColleague({ id: 'x', portrait_path: '//evil' }),
     ).toBe(fallback);
     expect(
       portraitForColleague({
         id: 'x',
-        role: 'developer',
         portrait_path: 'https://evil.example/p.webp',
       }),
     ).toBe(fallback);
     expect(
-      portraitForColleague({ id: 'x', role: 'developer', portrait_path: '' }),
+      portraitForColleague({ id: 'x', portrait_path: '' }),
     ).toBe(fallback);
     expect(
-      portraitForColleague({ id: 'x', role: 'developer', portrait_path: null }),
+      portraitForColleague({ id: 'x', portrait_path: null }),
     ).toBe(fallback);
     expect(
       portraitForColleague({
         id: 'x',
-        role: 'developer',
         participant_id: 'uuid-b',
         portrait_path: null,
       }),

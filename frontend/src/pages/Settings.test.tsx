@@ -195,7 +195,7 @@ describe('settings: Dasha', () => {
       listColleagues: vi
         .fn()
         .mockResolvedValue([
-          makeColleague({ name: 'Даша', handle: 'dasha', role: 'system_secretary' }),
+          makeColleague({ name: 'Даша', handle: 'dasha', is_system_secretary: true }),
         ]),
     });
     renderAt('/settings?section=dasha', api);
@@ -705,7 +705,7 @@ describe('settings: diagnostics', () => {
 
 it('opens secretary configuration directly and returns to the same section',async()=>{
   const user=userEvent.setup();
-  const person=makeColleague({name:'Маша',handle:'masha',role:'system_secretary'});
+  const person=makeColleague({name:'Маша',handle:'masha',is_system_secretary:true});
   renderAt('/settings?section=dasha', adminClient({
     listColleagues:vi.fn().mockResolvedValue([person]),
     getColleague:vi.fn().mockResolvedValue(person),

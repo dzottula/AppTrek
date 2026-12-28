@@ -430,13 +430,13 @@ export const en: Record<TranslationKey, string> = {
   'settings.dashaMissing': 'No secretary assigned yet',
   'settings.dashaOpenTeam': 'Open the Team section to create her',
   'settings.dashaOpenConfig': 'Open configuration',
-  'settings.dashaCreateSeparate': 'Select an internal colleague in the team and enable the secretary role.',
+  'settings.dashaCreateSeparate': 'Select an internal colleague in the team and make it the system secretary.',
   'settings.dashaNote': 'The secretary works within project permissions.',
   'settings.dashaNotConnected': 'Event-driven initiative, notifications and project access require a server-side API — not connected.',
   'settings.integrationsNote': 'Choose a project to configure its integrations.',
   'settings.integrationsEmpty': 'No available projects.',
   'settings.integrationsOpen': 'Configure integrations',
-  'settings.rolesNote': 'Instance / Project / Task roles bound the authority: rights do not follow from the profession. Secrets are never shown.',
+  'settings.rolesNote': 'Instance / Project / Task roles bound the authority. Secrets are never shown.',
   'settings.stopNote': 'Stopping blocks new actions. External processes already running may continue.',
   'settings.rulesTermRisk': 'Risk',
   'settings.rulesTermAutonomy': 'Autonomy',
@@ -825,7 +825,7 @@ export const en: Record<TranslationKey, string> = {
   'error.handle_taken': 'This handle is already taken.',
   'error.handle_reserved': 'This handle is reserved by the system.',
   'error.transfer_secretary_first':
-    'Transfer the system secretary role to another internal colleague first.',
+    'Transfer the system secretary authority to another internal colleague first.',
   'error.transfer_lead_first':
     'Transfer the project lead role to another participant first.',
   'error.colleague_archived':
@@ -1049,14 +1049,11 @@ export const en: Record<TranslationKey, string> = {
   'chatplan.waiting': 'Waiting…',
   'colleagues.name': 'Name',
   'colleagues.handle': 'Handle',
-  'colleagues.role': 'Role',
   'colleagues.model': 'Model',
   'colleagues.temperature': 'Temperature',
   'colleagues.maxTokens': 'Max tokens',
   'colleagues.revision': 'Revision',
-  'colleagues.role.system_secretary': 'System secretary',
-  'colleagues.role.developer': 'Developer',
-  'colleagues.role.reviewer': 'Reviewer',
+  'colleagues.systemSecretary': 'System secretary',
   'colleagues.status.active': 'Active',
   'colleagues.status.disabled': 'Disabled',
   'colleagues.status.archived': 'Archived',
@@ -1540,17 +1537,16 @@ export const en: Record<TranslationKey, string> = {
   'pset.openCatalog': 'Go to projects',
 
   'tg.title': 'Team',
-  'tg.subtitle': 'People and AI colleagues of the installation: identities, roles, states.',
+  'tg.subtitle': 'People and AI colleagues of the installation: identities, kinds, states.',
   'tg.tabAll': 'All',
   'tg.tabHumans': 'People',
   'tg.tabAi': 'AI colleagues',
   'tg.tabArchive': 'Archive',
-  'tg.search': 'Search by name, handle and role',
+  'tg.search': 'Search by name and handle',
   'tg.cards': 'Cards',
   'tg.table': 'Table',
   'tg.colName': 'Name',
   'tg.colHandle': 'Handle',
-  'tg.colRole': 'Role',
   'tg.colKind': 'Type',
   'tg.colStatus': 'Status',
   'tg.colProjects': 'Projects',
@@ -1593,7 +1589,7 @@ export const en: Record<TranslationKey, string> = {
   'tg.kindHint':
     'An internal colleague is managed by AppTrek: a model from the catalog, runs through the Model Gateway. An external colleague executes delegated tasks through an external harness in its own environment; the AppTrek model is not connected.',
   'tg.externalNote':
-    'External colleague (ADR-057): a name, handle and role are enough — no model, temperature or persona required. It cannot be connected to an AppTrek model.',
+    'External colleague (ADR-057): a name and handle are enough — no model, temperature or persona required. It cannot be connected to an AppTrek model.',
   'tg.noModelsNote':
     'Creating an internal colleague requires a model; an external colleague can be created without one.',
   'tg.noProjects': 'No projects',
@@ -1611,7 +1607,6 @@ export const en: Record<TranslationKey, string> = {
   'cp.tabExperience': 'Experience',
   'cp.fieldName': 'Name',
   'cp.fieldHandle': 'Handle',
-  'cp.fieldRole': 'Role',
   'cp.fieldStatus': 'Status',
   'cp.fieldCreated': 'Created',
   'cp.persona': 'Instructions',
@@ -1647,7 +1642,7 @@ export const en: Record<TranslationKey, string> = {
     'External colleague (ADR-057): no AppTrek model is connected, execution happens through an external harness in the colleague’s own environment. A persona-only revision is available; running the AppTrek model for it is forbidden.',
   'cp.kindChangeNote': 'Changing type preserves identity and history.',
   'cp.kindChangeTitle': 'Change colleague kind',
-  'cp.secretaryKindLocked': 'Transfer the secretary role to another internal colleague first.',
+  'cp.secretaryKindLocked': 'Transfer the system secretary authority to another internal colleague first.',
   'cp.toExternal': 'Make external',
   'cp.toExternalTitle': 'Make the colleague external?',
   'cp.toExternalText':
@@ -1690,8 +1685,6 @@ export const en: Record<TranslationKey, string> = {
     'The colleague returns from the archive. Previous assignments and accesses are not restored — grant them again if needed.',
   'cp.editTitle': 'Editing',
   'cp.editSaved': 'Changes saved.',
-  'cp.roleLocked':
-    'The system secretary role changes only through a role transfer to another colleague.',
   'cp.newRevisionInactive':
     'A new revision is available only for an active colleague.',
 

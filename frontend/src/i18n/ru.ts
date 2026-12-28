@@ -428,13 +428,13 @@ export const ru = {
   'settings.dashaMissing': 'Секретарь пока не назначен',
   'settings.dashaOpenTeam': 'Открыть раздел «Команда» для создания',
   'settings.dashaOpenConfig': 'Открыть конфигурацию',
-  'settings.dashaCreateSeparate': 'Выберите внутреннего коллегу в команде и включите роль секретаря.',
+  'settings.dashaCreateSeparate': 'Выберите внутреннего коллегу в команде и назначьте его системным секретарём.',
   'settings.dashaNote': 'Секретарь работает в пределах прав проекта.',
   'settings.dashaNotConnected': 'Событийная инициативность, уведомления и проектный доступ требуют серверный API — не подключено.',
   'settings.integrationsNote': 'Выберите проект для настройки подключений.',
   'settings.integrationsEmpty': 'Доступных проектов нет.',
   'settings.integrationsOpen': 'Настроить интеграции',
-  'settings.rolesNote': 'Роли Instance / Project / Task ограничивают полномочия: права не следуют из профессии. Секреты не показываются.',
+  'settings.rolesNote': 'Роли Instance / Project / Task ограничивают полномочия. Секреты не показываются.',
   'settings.stopNote': 'Остановка блокирует новые действия. Уже запущенные внешние процессы могут продолжить работу.',
   'settings.rulesTermRisk': 'Risk',
   'settings.rulesTermAutonomy': 'Autonomy',
@@ -824,7 +824,7 @@ export const ru = {
   'error.handle_taken': 'Такой handle уже занят.',
   'error.handle_reserved': 'Такой handle зарезервирован системой.',
   'error.transfer_secretary_first':
-    'Сначала передайте роль системного секретаря другому внутреннему коллеге.',
+    'Сначала передайте полномочия системного секретаря другому внутреннему коллеге.',
   'error.transfer_lead_first':
     'Сначала передайте руководство проектом другому участнику.',
   'error.colleague_archived':
@@ -1048,14 +1048,11 @@ export const ru = {
   'chatplan.waiting': 'Ожидание ответа…',
   'colleagues.name': 'Имя',
   'colleagues.handle': 'Handle',
-  'colleagues.role': 'Роль',
   'colleagues.model': 'Модель',
   'colleagues.temperature': 'Температура',
   'colleagues.maxTokens': 'Максимум токенов',
   'colleagues.revision': 'Ревизия',
-  'colleagues.role.system_secretary': 'Системный секретарь',
-  'colleagues.role.developer': 'Разработчик',
-  'colleagues.role.reviewer': 'Ревьюер',
+  'colleagues.systemSecretary': 'Системный секретарь',
   'colleagues.status.active': 'Активен',
   'colleagues.status.disabled': 'Отключён',
   'colleagues.status.archived': 'Архивный',
@@ -1540,17 +1537,16 @@ export const ru = {
   'pset.openCatalog': 'Перейти к проектам',
 
   'tg.title': 'Команда',
-  'tg.subtitle': 'Люди и ИИ-коллеги установки: личности, роли, состояния.',
+  'tg.subtitle': 'Люди и ИИ-коллеги установки: личности, типы, состояния.',
   'tg.tabAll': 'Все',
   'tg.tabHumans': 'Люди',
   'tg.tabAi': 'ИИ-коллеги',
   'tg.tabArchive': 'Архив',
-  'tg.search': 'Поиск по имени, handle и роли',
+  'tg.search': 'Поиск по имени и handle',
   'tg.cards': 'Карточки',
   'tg.table': 'Таблица',
   'tg.colName': 'Имя',
   'tg.colHandle': 'Handle',
-  'tg.colRole': 'Роль',
   'tg.colKind': 'Тип',
   'tg.colStatus': 'Статус',
   'tg.colProjects': 'Проекты',
@@ -1594,7 +1590,7 @@ export const ru = {
   'tg.kindHint':
     'Внутренним коллегой управляет AppTrek: модель из каталога, запуски через Model Gateway. Внешний коллега исполняет делегированные задачи через внешний harness в своей среде; модель AppTrek не подключается.',
   'tg.externalNote':
-    'Внешний коллега (ADR-057): достаточно имени, handle и роли — модель, температура и персона не требуются. Подключить его к модели AppTrek нельзя.',
+    'Внешний коллега (ADR-057): достаточно имени и handle — модель, температура и персона не требуются. Подключить его к модели AppTrek нельзя.',
   'tg.noModelsNote':
     'Создание внутреннего коллеги требует модель; внешний коллега может быть создан без неё.',
   'tg.noProjects': 'Нет проектов',
@@ -1612,7 +1608,6 @@ export const ru = {
   'cp.tabExperience': 'Опыт',
   'cp.fieldName': 'Имя',
   'cp.fieldHandle': 'Handle',
-  'cp.fieldRole': 'Роль',
   'cp.fieldStatus': 'Статус',
   'cp.fieldCreated': 'Создан',
   'cp.persona': 'Инструкция',
@@ -1648,7 +1643,7 @@ export const ru = {
     'Внешний коллега (ADR-057): модель не подключается к AppTrek, исполнение — внешний harness в среде коллеги. Доступна ревизия персоны без модели; запуск модели AppTrek для него запрещён.',
   'cp.kindChangeNote': 'Смена типа сохраняет личность и историю коллеги.',
   'cp.kindChangeTitle': 'Смена типа коллеги',
-  'cp.secretaryKindLocked': 'Сначала передайте роль секретаря другому внутреннему коллеге.',
+  'cp.secretaryKindLocked': 'Сначала передайте полномочия системного секретаря другому внутреннему коллеге.',
   'cp.toExternal': 'Сделать внешним',
   'cp.toExternalTitle': 'Сделать коллегу внешним?',
   'cp.toExternalText':
@@ -1691,8 +1686,6 @@ export const ru = {
     'Коллега вернётся из архива. Прежние назначения и доступы не восстанавливаются — при необходимости выдайте их заново.',
   'cp.editTitle': 'Редактирование',
   'cp.editSaved': 'Изменения сохранены.',
-  'cp.roleLocked':
-    'Роль системного секретаря меняется только передачей роли другому коллеге.',
   'cp.newRevisionInactive':
     'Новая ревизия доступна только активному коллеге.',
 

@@ -740,7 +740,7 @@ export function makeColleague(overrides: Partial<Colleague> = {}): Colleague {
     name: 'Alice',
     handle: 'alice',
     portrait_path: null,
-    role: 'developer',
+    is_system_secretary: false,
     status: 'active',
     archived: false,
     kind: 'internal',

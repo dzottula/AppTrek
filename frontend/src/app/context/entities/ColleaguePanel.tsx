@@ -59,12 +59,6 @@ const TAB_KEYS: TranslationKey[] = [
   ...HONEST_TABS,
 ];
 
-const COLLEAGUE_ROLE: Record<Colleague['role'], TranslationKey> = {
-  system_secretary: 'colleagues.role.system_secretary',
-  developer: 'colleagues.role.developer',
-  reviewer: 'colleagues.role.reviewer',
-};
-
 const COLLEAGUE_KIND: Record<ColleagueKind, TranslationKey> = {
   internal: 'cp.kindInternal',
   external: 'cp.kindExternal',
@@ -102,8 +96,6 @@ const LIFECYCLE: Record<
     danger: false,
   },
 };
-
-type EditRole = 'developer' | 'reviewer';
 
 function temperatureOf(value: string | number | null | undefined): string {
   if (value === null || value === undefined) {
@@ -167,7 +159,6 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
 
   const [editName, setEditName] = useState('');
   const [editHandle, setEditHandle] = useState('');
-  const [editRole, setEditRole] = useState<EditRole>('developer');
   const [editExternalModel, setEditExternalModel] = useState('');
   const [editExternalHarness, setEditExternalHarness] = useState('');
   const [editSaving, setEditSaving] = useState(false);
@@ -304,7 +295,6 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
     }
     setEditName(colleague.name);
     setEditHandle(colleague.handle);
-    setEditRole(colleague.role === 'reviewer' ? 'reviewer' : 'developer');
     setEditExternalModel(colleague.external_model ?? '');
     setEditExternalHarness(colleague.external_harness ?? '');
     setEditError(null);
@@ -414,7 +404,6 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
     colleague !== null &&
     (editName.trim() !== colleague.name ||
       editHandle.trim() !== colleague.handle ||
-      (colleague.role !== 'system_secretary' && editRole !== colleague.role) ||
       (colleague.kind === 'external' &&
         ((editExternalModel.trim() || null) !== (colleague.external_model ?? null) ||
           (editExternalHarness.trim() || null) !==
@@ -434,9 +423,6 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
     }
     if (handle !== colleague.handle) {
       body.handle = handle;
-    }
-    if (colleague.role !== 'system_secretary' && editRole !== colleague.role) {
-      body.role = editRole;
     }
     if (colleague.kind === 'external') {
       const externalModel = editExternalModel.trim();
@@ -583,7 +569,9 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
               {colleague.name} <span className="muted">@{colleague.handle}</span>
             </h2>
             <p className="muted">
-              {t(COLLEAGUE_ROLE[colleague.role])} ·{' '}
+              {colleague.is_system_secretary ? (
+                <>{t('colleagues.systemSecretary')} · </>
+              ) : null}
               {t(COLLEAGUE_KIND[colleague.kind])} ·{' '}
               {colleagueStatusLabel(colleague.status, t)}
             </p>
@@ -621,8 +609,6 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
               <dd>{colleague.name}</dd>
               <dt>{t('cp.fieldHandle')}</dt>
               <dd>@{colleague.handle}</dd>
-              <dt>{t('cp.fieldRole')}</dt>
-              <dd>{t(COLLEAGUE_ROLE[colleague.role])}</dd>
               <dt>{t('cp.fieldKind')}</dt>
               <dd>{t(COLLEAGUE_KIND[colleague.kind])}</dd>
               <dt>{t('cp.fieldStatus')}</dt>
@@ -749,33 +735,6 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
                     }}
                   />
                 </FormField>
-                <FormField
-                  label={t('colleagues.role')}
-                  htmlFor="cp-edit-role"
-                  hint={
-                    colleague.role === 'system_secretary' ? t('cp.roleLocked') : undefined
-                  }
-                >
-                  {colleague.role === 'system_secretary' ? (
-                    <select id="cp-edit-role" value="system_secretary" disabled>
-                      <option value="system_secretary">
-                        {t('colleagues.role.system_secretary')}
-                      </option>
-                    </select>
-                  ) : (
-                    <select
-                      id="cp-edit-role"
-                      value={editRole}
-                      onChange={(event) => {
-                        setEditSaved(false);
-                        setEditRole(event.target.value as EditRole);
-                      }}
-                    >
-                      <option value="developer">{t('colleagues.role.developer')}</option>
-                      <option value="reviewer">{t('colleagues.role.reviewer')}</option>
-                    </select>
-                  )}
-                </FormField>
                 {colleague.kind === 'external' ? (
                   <>
                     <p className="muted">{t('colleagues.externalFieldsHint')}</p>
@@ -838,7 +797,7 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
           ) : (
             <>
               <p>{t('cp.newRevisionNote')}</p>
-              {colleague.role==='system_secretary' && <p>{lang==='ru'?'Для точных ответов используйте низкую температуру.':'Use a low temperature for precise answers.'}</p>}
+              {colleague.is_system_secretary && <p>{lang==='ru'?'Для точных ответов используйте низкую температуру.':'Use a low temperature for precise answers.'}</p>}
             </>
           )}
           <section className="card">
@@ -880,7 +839,7 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
               {colleague.kind === 'internal' ? (
                 <Button
                   variant="danger"
-                  disabled={colleague.role === 'system_secretary'}
+                  disabled={colleague.is_system_secretary}
                   onClick={() => {
                     setKindError(null);
                     setToExternalOpen(true);
@@ -941,7 +900,7 @@ export function ColleaguePanel({ colleagueId }: { colleagueId: string }) {
                   </div>
                 </form>
               )}
-              {colleague.role === 'system_secretary' ? (
+              {colleague.is_system_secretary ? (
                 <p className="hint">{t('cp.secretaryKindLocked')}</p>
               ) : null}
               {activeConfigs.length === 0 && colleague.kind === 'external' ? (

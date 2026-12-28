@@ -1127,8 +1127,8 @@ export function ModelDrawer({
                       </Link>
                     </span>
                     <span className="pm-key">
-                      {colleague.role === 'system_secretary'
-                        ? t('colleagues.role.system_secretary')
+                      {colleague.is_system_secretary
+                        ? t('colleagues.systemSecretary')
                         : t('models.roleAi')}
                     </span>
                   </li>

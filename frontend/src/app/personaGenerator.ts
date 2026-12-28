@@ -1,12 +1,9 @@
-import type { ColleagueRole } from '../api/types';
-
 export type PersonaGender = 'male' | 'female';
 
 export interface GeneratedPersona {
   name: string;
   gender: PersonaGender;
   handle: string;
-  role: ColleagueRole;
   legend: string;
   traits: string;
 }
@@ -19,8 +16,6 @@ const FIRST_NAMES: Record<PersonaGender, string[]> = {
   male: ['Марк', 'Оливер', 'Тимур', 'Артём', 'Виктор', 'Лев', 'Глеб', 'Данила'],
   female: ['Эмма', 'Алиса', 'Елена', 'Ника', 'Вера', 'Софья', 'Мира', 'Даря'],
 };
-
-const ROLES: ColleagueRole[] = ['developer', 'reviewer'];
 
 const LEGENDS: Record<PersonaGender, string[]> = {
   male: [
@@ -112,7 +107,6 @@ export function generatePersona(
     name,
     gender: resolvedGender,
     handle: uniqueHandle(name, takenHandles),
-    role: pick(ROLES),
     legend: pick(LEGENDS[resolvedGender]),
     traits: pick(TRAITS[resolvedGender]),
   };

@@ -23,7 +23,7 @@ export function DashaSection() {
     return ()=>window.removeEventListener('secretary-updated',refresh);
   },[colleagues.reload]);
   const dasha = (colleagues.data ?? []).find(
-    (colleague: Colleague) => colleague.role === 'system_secretary',
+    (colleague: Colleague) => colleague.is_system_secretary,
   );
 
   return (
@@ -49,7 +49,7 @@ export function DashaSection() {
             </div>
           </div>
           <div className="row-actions">
-            <Badge tone="accent">{t('colleagues.role.system_secretary')}</Badge>
+            <Badge tone="accent">{t('colleagues.systemSecretary')}</Badge>
             <Link
               className="link"
               to={`/colleagues/${dasha.id}?tab=config`}
@@ -110,7 +110,7 @@ function InitialSecretary({reload}: {reload: () => void}) {
         return;
       }
       await client.createColleague({
-        name:name.trim(),handle,kind:'internal',role:'system_secretary',temperature:0.2,
+        name:name.trim(),handle,kind:'internal',is_system_secretary:true,temperature:0.2,
         max_tokens:null,model_config_id:model,
         persona_text:ru?'Помогай команде с документами и задачами. Отвечай точно, ссылайся на источники. Если данных недостаточно, задай вопрос.':
           'Help the team with documents and tasks. Be precise, cite sources and ask when information is missing.',

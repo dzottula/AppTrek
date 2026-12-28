@@ -244,7 +244,7 @@ describe('project team portraits', () => {
             id: 'col-dasha',
             name: 'Даша',
             handle: 'dasha',
-            role: 'system_secretary',
+            is_system_secretary: true,
             participant_id: 'p-dasha',
           }),
         ]),

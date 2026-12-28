@@ -505,7 +505,7 @@ describe('colleague panel', () => {
 
   it('explains that the secretary role must be transferred before disabling', async () => {
     const user = userEvent.setup();
-    const secretary = makeColleague({ role: 'system_secretary', handle: 'masha' });
+    const secretary = makeColleague({ is_system_secretary: true, handle: 'masha' });
     const disableColleague = vi.fn().mockRejectedValue(
       new ApiError(409, 'transfer_secretary_first', 'secretary'),
     );
@@ -711,7 +711,7 @@ describe('colleague panel', () => {
         getColleague: vi
           .fn()
           .mockResolvedValue(
-            makeColleague({ role: 'system_secretary', handle: 'masha' }),
+            makeColleague({ is_system_secretary: true, handle: 'masha' }),
           ),
       }),
     );
@@ -761,9 +761,9 @@ describe('colleague editing', () => {
     expect(client.updateColleague).not.toHaveBeenCalled();
   });
 
-  it('edits name, handle and role through PATCH with only the changed fields', async () => {
+  it('edits name and handle through PATCH with only the changed fields', async () => {
     const user = userEvent.setup();
-    const updated = makeColleague({ name: 'Вера', handle: 'vera-2', role: 'reviewer' });
+    const updated = makeColleague({ name: 'Вера', handle: 'vera-2' });
     const updateColleague = vi.fn().mockResolvedValue(updated);
     renderColleague(
       panelClient({
@@ -774,6 +774,8 @@ describe('colleague editing', () => {
 
     const drawer = await loadedDrawer();
     const edit = within(drawer).getByTestId('cp-edit');
+    // Поля глобальной роли в форме редактирования больше нет.
+    expect(within(edit).queryByLabelText('Роль')).not.toBeInTheDocument();
     // Без изменений сохранять нечего.
     expect(within(edit).getByRole('button', { name: ru['common.save'] })).toBeDisabled();
 
@@ -782,14 +784,12 @@ describe('colleague editing', () => {
     const handle = within(edit).getByLabelText(ru['colleagues.handle']);
     await user.clear(handle);
     await user.type(handle, 'vera-2');
-    await user.selectOptions(within(edit).getByLabelText(ru['colleagues.role']), 'reviewer');
     await user.click(within(edit).getByRole('button', { name: ru['common.save'] }));
 
     await waitFor(() =>
       expect(updateColleague).toHaveBeenCalledWith('col1', {
         name: 'Вера',
         handle: 'vera-2',
-        role: 'reviewer',
       }),
     );
     expect(await within(drawer).findByText(ru['cp.editSaved'])).toBeInTheDocument();
@@ -902,20 +902,18 @@ describe('colleague editing', () => {
     );
   });
 
-  it('keeps the system secretary role locked in the edit form', async () => {
+  it('shows the system secretary status without any role field', async () => {
     renderColleague(
       panelClient({
         getColleague: vi
           .fn()
-          .mockResolvedValue(makeColleague({ role: 'system_secretary', handle: 'masha' })),
+          .mockResolvedValue(makeColleague({ is_system_secretary: true, handle: 'masha' })),
       }),
     );
 
     const drawer = await screen.findByTestId('entity-drawer');
     await within(drawer).findByRole('heading', { name: /Alice @masha/ });
-    const role = within(drawer).getByLabelText(ru['colleagues.role']) as HTMLSelectElement;
-    expect(role).toBeDisabled();
-    expect(role.value).toBe('system_secretary');
-    expect(within(drawer).getByText(ru['cp.roleLocked'])).toBeInTheDocument();
+    expect(drawer).toHaveTextContent(ru['colleagues.systemSecretary']);
+    expect(within(drawer).queryByLabelText('Роль')).not.toBeInTheDocument();
   });
 });
