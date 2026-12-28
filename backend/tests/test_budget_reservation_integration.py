@@ -141,7 +141,6 @@ def _seed_gateway(
         colleague = Colleague(
             name="Alice",
             handle="alice",
-            role="developer",
             status="active",
             created_by=owner.id,
         )

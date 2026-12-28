@@ -60,7 +60,7 @@ def bind(db, project_id, owner_id, setup):
     config = ModelConfig(id=uuid.uuid4(), provider_id=provider.id, model_id=setup.model_id,
                          display_name=setup.model_id, capabilities={})
     colleague = Colleague(id=uuid.uuid4(), participant_id=actor.id, handle=actor.handle,
-                          name=actor.display_name, created_by=owner_id, role="developer")
+                          name=actor.display_name, created_by=owner_id)
     db.add_all([config, colleague])
     db.flush()
     db.add(ColleagueRevision(colleague_id=colleague.id, revision_number=1,

@@ -13,7 +13,6 @@ import type {
   Colleague,
   ColleagueCreateRequest,
   ColleagueKind,
-  ColleagueRole,
   ModelConfig,
   ModelProvider,
   Participant,
@@ -87,17 +86,6 @@ function portraitOf(
     : portraitForParticipant(row.participant, colleagues);
 }
 
-// Обычная роль коллеги: профессия, не правовая роль. Системный секретарь
-// (Даша) создаётся отдельным разрешённым сценарием и в обычной форме
-// не предлагается (CR-05).
-const ROLES: ColleagueRole[] = ['developer', 'reviewer'];
-
-const COLLEAGUE_ROLE: Record<ColleagueRole, TranslationKey> = {
-  system_secretary: 'colleagues.role.system_secretary',
-  developer: 'colleagues.role.developer',
-  reviewer: 'colleagues.role.reviewer',
-};
-
 const PROJECT_ROLE_LABEL: Record<string, TranslationKey> = {
   owner: 'team.roleOwner',
   admin: 'team.roleAdmin',
@@ -126,7 +114,6 @@ interface PersonaFormState {
   name: string;
   handle: string;
   gender: PersonaGender;
-  role: ColleagueRole;
   legend: string;
   traits: string;
   modelConfigId: string;
@@ -144,7 +131,6 @@ function formFromPersona(
     name: persona.name,
     handle: persona.handle,
     gender: persona.gender,
-    role: persona.role,
     legend: persona.legend,
     traits: persona.traits,
     modelConfigId,
@@ -390,11 +376,11 @@ export function Team() {
       }
       const haystack =
         row.kind === 'colleague'
-          ? `${row.colleague.name} ${row.colleague.handle} ${t(COLLEAGUE_ROLE[row.colleague.role])}`
+          ? `${row.colleague.name} ${row.colleague.handle}`
           : `${row.participant.display_name} ${row.participant.handle}`;
       return haystack.toLowerCase().includes(needle);
     });
-  }, [rows, tab, query, t]);
+  }, [rows, tab, query]);
 
   const nameOf = useCallback(
     (row: TeamRow) =>
@@ -406,16 +392,6 @@ export function Team() {
     (row: TeamRow) =>
       row.kind === 'colleague' ? `@${row.colleague.handle}` : `@${row.participant.handle}`,
     [],
-  );
-
-  const roleOf = useCallback(
-    (row: TeamRow) =>
-      row.kind === 'colleague'
-        ? t(COLLEAGUE_ROLE[row.colleague.role])
-        : row.participant.kind === 'human'
-          ? t('pt.kindHuman')
-          : t('pt.kindAi'),
-    [t],
   );
 
   // Три состояния коллеги: активен, отключён (обратимая пауза), архивный.
@@ -524,7 +500,6 @@ export function Team() {
         ? {
             name: form.name.trim(),
             handle: form.handle.trim(),
-            role: form.role,
             kind: 'internal',
             persona_text: personaText(form.legend, form.traits, t),
             model_config_id: form.modelConfigId,
@@ -534,7 +509,6 @@ export function Team() {
         : {
             name: form.name.trim(),
             handle: form.handle.trim(),
-            role: form.role,
             kind: 'external',
             persona_text: null,
             model_config_id: null,
@@ -624,12 +598,6 @@ export function Team() {
       header: t('tg.colHandle'),
       render: (row: TeamRow) => handleOf(row),
       sortValue: (row: TeamRow) => handleOf(row),
-    },
-    {
-      key: 'role',
-      header: t('tg.colRole'),
-      render: (row: TeamRow) => roleOf(row),
-      sortValue: (row: TeamRow) => roleOf(row),
     },
     {
       key: 'kind',
@@ -841,7 +809,11 @@ export function Team() {
                       </p>
                     ) : null}
                     <div className="chips">
-                      <Badge tone="accent">{t(COLLEAGUE_ROLE[row.colleague.role])}</Badge>
+                      {row.colleague.is_system_secretary ? (
+                        <Badge tone="accent">
+                          {t('colleagues.systemSecretary')}
+                        </Badge>
+                      ) : null}
                       <span
                         className="chip"
                         data-testid={`colleague-kind-${row.colleague.kind}`}
@@ -1016,21 +988,6 @@ export function Team() {
                 ) : null}
               </>
             ) : null}
-            <FormField label={t('colleagues.role')} htmlFor="tg-role">
-              <select
-                id="tg-role"
-                value={form.role}
-                onChange={(event) =>
-                  setForm({ ...form, role: event.target.value as ColleagueRole })
-                }
-              >
-                {ROLES.map((role) => (
-                  <option key={role} value={role}>
-                    {t(COLLEAGUE_ROLE[role])}
-                  </option>
-                ))}
-              </select>
-            </FormField>
             {form.kind === 'external' ? (
               <>
                 <p className="muted">{t('colleagues.externalFieldsHint')}</p>

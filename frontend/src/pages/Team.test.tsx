@@ -116,7 +116,7 @@ describe('global team page', () => {
             id: 'col-dasha',
             name: 'Даша',
             handle: 'dasha',
-            role: 'system_secretary',
+            is_system_secretary: true,
             participant_id: 'p-dasha',
           }),
           makeColleague({
@@ -195,7 +195,8 @@ describe('global team page', () => {
     const cards = screen.getByTestId('team-cards');
     expect(cards).toHaveTextContent('Alice');
     expect(cards).toHaveTextContent('@alice');
-    expect(cards).toHaveTextContent(ru['colleagues.role.developer']);
+    // Глобальная рабочая роль коллеги больше не показывается.
+    expect(cards).not.toHaveTextContent('Разработчик');
     // Тип коллеги показывается маленьким чипом, статус — тремя состояниями.
     expect(
       within(cards).getAllByText(ru['tg.kindBadgeInternal']).length,
@@ -340,7 +341,7 @@ describe('global team page', () => {
     const table = screen.getByRole('table', { name: ru['tg.title'] });
     expect(table).toHaveTextContent('Alice');
     expect(table).toHaveTextContent('@alice');
-    expect(table).toHaveTextContent(ru['colleagues.role.developer']);
+    expect(table).not.toHaveTextContent('Разработчик');
     // Колонка «Тип» различает внутреннего и внешнего ИИ-коллегу.
     expect(table).toHaveTextContent(ru['tg.kindAiInternal']);
     expect(table).toHaveTextContent(ru['tg.colProjects']);

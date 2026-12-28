@@ -188,7 +188,7 @@ def _reject_second_system_secretary(db: Session) -> None:
     """
 
     existing = db.execute(
-        select(Colleague.id).where(Colleague.role == "system_secretary")
+        select(Colleague.id).where(Colleague.is_system_secretary.is_(True))
         .limit(1)
     ).scalar_one_or_none()
     if existing is not None:
@@ -1131,7 +1131,7 @@ def create_colleague(
     # DOG-01: clear server-side diagnosis before the generic integrity error.
     if colleague_lifecycle.handle_taken(db, body.handle):
         raise colleague_lifecycle.handle_conflict_error(db, body.handle)
-    if body.role == "system_secretary":
+    if body.is_system_secretary:
         try:
             _reject_second_system_secretary(db)
         except DomainError as exc:
@@ -1144,12 +1144,12 @@ def create_colleague(
                 target_type="colleague",
                 details={
                     "reason_code": exc.reason_code,
-                    "role": body.role,
+                    "is_system_secretary": True,
                 },
             )
             db.commit()
             raise
-    if body.role == "system_secretary" and body.kind == "external":
+    if body.is_system_secretary and body.kind == "external":
         raise _invalid_colleague_config(
             "the system secretary colleague must be internal"
         )
@@ -1181,7 +1181,7 @@ def create_colleague(
         name=body.name,
         handle=body.handle,
         portrait_path=body.portrait_path,
-        role=body.role,
+        is_system_secretary=body.is_system_secretary,
         status="active",
         kind=body.kind,
         created_by=principal.participant_id,
@@ -1298,9 +1298,9 @@ def patch_colleague(
 ) -> dict:
     """Regular colleague edit (ADR-057 + DOG-01).
 
-    Kind change follows ADR-057. Name, handle, role (developer ↔ reviewer),
-    avatar and external informational fields are edited here; identity,
-    revisions and links persist. Unset fields stay untouched.
+    Kind change follows ADR-057. Name, handle, avatar and external
+    informational fields are edited here; identity, revisions and links
+    persist. Unset fields stay untouched.
     """
 
     enforce_scope(principal, "colleagues:write")
@@ -1316,13 +1316,12 @@ def patch_colleague(
     db.refresh(colleague, with_for_update=True)
     fields = body.model_fields_set
     rename = body.handle is not None and body.handle != colleague.handle
-    role_change = body.role is not None and body.role != colleague.role
     name_change = body.name is not None and body.name != colleague.name
     portrait_set = "portrait_path" in fields
     ext_model_set = "external_model" in fields
     ext_harness_set = "external_harness" in fields
     other_change = bool(
-        role_change or name_change or rename or portrait_set
+        name_change or rename or portrait_set
         or ext_model_set or ext_harness_set
     )
     if not kind_change and not other_change:
@@ -1330,11 +1329,6 @@ def patch_colleague(
         revision = gateway.active_revision(db, colleague.id)
         return {"colleague": colleague_dict(colleague, revision)}
 
-    if role_change and (
-        colleague.role == "system_secretary" or body.role == "system_secretary"
-    ):
-        # The system secretary seat moves only through PUT /roles/secretary.
-        lead.deny("transfer_secretary_first", 409)
     if (ext_model_set or ext_harness_set) and (body.kind or colleague.kind) != "external":
         raise _invalid_colleague_config(
             "external model/harness info is only for an external colleague"
@@ -1343,7 +1337,7 @@ def patch_colleague(
     previous_kind = colleague.kind
     if kind_change:
         lead.protect(db, colleague.participant_id, lock=False)
-        if colleague.role == "system_secretary" and body.kind == "external":
+        if colleague.is_system_secretary and body.kind == "external":
             raise _invalid_colleague_config(
                 "the system secretary colleague must be internal"
             )
@@ -1434,8 +1428,6 @@ def patch_colleague(
         colleague.name = body.name
         if actor is not None:
             actor.display_name = body.name[:200]
-    if role_change:
-        colleague.role = body.role
     if portrait_set:
         colleague.portrait_path = body.portrait_path
     if ext_model_set:
@@ -1460,7 +1452,6 @@ def patch_colleague(
             for name, flag in (
                 ("name", name_change),
                 ("handle", rename),
-                ("role", role_change),
                 ("portrait_path", portrait_set),
                 ("external_model", ext_model_set),
                 ("external_harness", ext_harness_set),
@@ -1636,7 +1627,7 @@ def disable_colleague(
     lead.protect(db, colleague.participant_id)
     db.refresh(colleague, with_for_update=True)
     lead.protect(db, colleague.participant_id, lock=False)
-    if colleague.role == "system_secretary":
+    if colleague.is_system_secretary:
         lead.deny("transfer_secretary_first", 409)
     changed = colleague_lifecycle.disable(db, colleague, now=utcnow())
     if changed:
@@ -1701,7 +1692,7 @@ def archive_colleague(
     lead.protect(db, colleague.participant_id)
     db.refresh(colleague, with_for_update=True)
     lead.protect(db, colleague.participant_id, lock=False)
-    if colleague.role == "system_secretary":
+    if colleague.is_system_secretary:
         lead.deny("transfer_secretary_first", 409)
     changed = colleague_lifecycle.archive(
         db,
@@ -2677,7 +2668,7 @@ def transfer_secretary(body: RoleChange, request: Request,
         lead.deny()
     db.execute(text("select pg_advisory_xact_lock(hashtext('mention-registry'))"))
     db.execute(text("select pg_advisory_xact_lock(hashtext('secretary-seat'))"))
-    current = db.scalar(select(Colleague).where(Colleague.role == "system_secretary").with_for_update())
+    current = db.scalar(select(Colleague).where(Colleague.is_system_secretary.is_(True)).with_for_update())
     if ((current.id if current else None) != body.previous
             or (current.seat_version if current else 0) != body.version):
         _audit(db, request, action="secretary.transfer", result="deny", actor=principal.participant_id,
@@ -2696,11 +2687,9 @@ def transfer_secretary(body: RoleChange, request: Request,
     if participant.archived_at or participant.stopped:
         lead.deny("invalid_candidate", 409)
     if current:
-        current.role = current.prior_role or "developer"
-        current.prior_role = None
+        current.is_system_secretary = False
         db.flush()
-    new.prior_role = new.role
-    new.role = "system_secretary"
+    new.is_system_secretary = True
     new.seat_version = body.version + 1
     _audit(db, request, action="secretary.transfer", result="allow", actor=principal.participant_id,
            target_type="colleague", target_id=str(new.id),

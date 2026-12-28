@@ -94,8 +94,13 @@ normal CSRF protection for changes. IDs refer to UUIDs, never mentions.
 - PUT /colleagues/{colleague_id}/identity takes previous (current handle),
   name and handle. Old handles remain reserved. POST
   /colleagues/{colleague_id}/participant links a colleague to a participant.
+- A colleague has no global working role: POST /colleagues accepts no role
+  field and PATCH /colleagues/{colleague_id} does not edit one. The single
+  system secretary seat is represented by the boolean flag
+  is_system_secretary (internal colleagues only, at most one) and moves only
+  through PUT /roles/secretary. Working roles are assigned inside projects.
 - A document proposal decision requires the matching document_digest for
-  approval. Losing the secretary role or changing the base invalidates
+  approval. Losing the secretary seat or changing the base invalidates
   application of the proposal. A later transfer back does not revive it.
 
 ## Automatic response length

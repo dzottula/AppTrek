@@ -244,7 +244,6 @@ def _create_colleague(
         json={
             "name": "Alice",
             "handle": handle,
-            "role": "developer",
             "persona_text": "You are Alice.",
             "model_config_id": model_config_id,
         },
@@ -1038,7 +1037,6 @@ def test_disabled_provider_model_cannot_be_assigned_to_colleague(client: TestCli
         json={
             "name": "Bob",
             "handle": "bob",
-            "role": "developer",
             "persona_text": "You are Bob.",
             "model_config_id": config["id"],
         },
@@ -1381,7 +1379,6 @@ def _colleague_with_limit(
             json={
                 "name": "Bob",
                 "handle": handle,
-                "role": "developer",
                 "persona_text": "You are Bob.",
                 "model_config_id": config_id,
             },

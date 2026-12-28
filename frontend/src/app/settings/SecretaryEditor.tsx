@@ -12,7 +12,7 @@ export function mention(name: string) {
 
 /**
  * Служебные действия с карточкой: связь с участником для легаси-коллег и
- * передача роли системного секретаря. Имя, handle и роль редактируются
+ * передача полномочий системного секретаря. Имя и handle редактируются
  * штатной формой карточки (PATCH).
  */
 export function SecretaryEditor({row, reload}:{row:Colleague; reload:()=>Promise<void>}) {
@@ -22,8 +22,8 @@ export function SecretaryEditor({row, reload}:{row:Colleague; reload:()=>Promise
   const [next,setNext] = useState('');
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
-  const current = all?.find(c => c.role === 'system_secretary');
-  const assigned = row.role === 'system_secretary';
+  const current = all?.find(c => c.is_system_secretary);
+  const assigned = row.is_system_secretary;
   if (row.participant_id && row.kind !== 'internal') {
     return null;
   }

@@ -417,7 +417,7 @@ def colleague_dict(colleague, revision=None) -> dict:
         "name": colleague.name,
         "handle": colleague.handle,
         "portrait_path": colleague.portrait_path,
-        "role": colleague.role,
+        "is_system_secretary": colleague.is_system_secretary,
         "seat_version": colleague.seat_version,
         "status": colleague.status,
         "archived": colleague.status == "archived",

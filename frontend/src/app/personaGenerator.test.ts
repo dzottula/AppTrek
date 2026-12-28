@@ -18,11 +18,10 @@ describe('generatePersona (CR-05)', () => {
     }
   });
 
-  it('never picks the system secretary role randomly', () => {
+  it('does not assign a working role to a generated persona', () => {
     for (let i = 0; i < 60; i += 1) {
       const persona = generatePersona();
-      expect(persona.role).not.toBe('system_secretary');
-      expect(['developer', 'reviewer']).toContain(persona.role);
+      expect(persona).not.toHaveProperty('role');
     }
   });
 

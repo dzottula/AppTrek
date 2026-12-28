@@ -8,9 +8,10 @@ from sqlalchemy import create_engine, inspect, text
 def report(conn):
     def has(table, key):
         return key in {col["name"] for col in inspect(conn).get_columns(table)}
+    secretary = "is_system_secretary" if has("colleague", "is_system_secretary") else "role='system_secretary'"
     queries = {
-        "secretaries": "select count(*) from colleague where role='system_secretary'",
-        "inactive_secretaries": "select count(*) from colleague where role='system_secretary' and status<>'active'",
+        "secretaries": f"select count(*) from colleague where {secretary}",
+        "inactive_secretaries": f"select count(*) from colleague where {secretary} and status<>'active'",
         "unlinked_colleagues": "select count(*) from colleague where participant_id is null",
         "unlinked_ai": """select count(*) from participant p left join colleague c on c.participant_id=p.id
                           where p.kind='ai' and c.id is null""",

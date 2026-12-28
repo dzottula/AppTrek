@@ -148,20 +148,41 @@ def _insert_colleague(
     handle: str,
     name: str | None = None,
     participant_id: uuid.UUID | None = None,
-    role: str = "developer",
 ) -> uuid.UUID:
     with engine.begin() as connection:
+        # Tests on older revisions (0018..0041) still carry the dropped
+        # working role column; on head it no longer exists.
+        has_role = connection.execute(
+            text(
+                "SELECT count(*) FROM information_schema.columns "
+                "WHERE table_name = 'colleague' AND column_name = 'role'"
+            )
+        ).scalar()
+        if has_role:
+            return connection.execute(
+                text(
+                    "INSERT INTO colleague (id, name, handle, role, "
+                    "participant_id, created_by) "
+                    "VALUES (gen_random_uuid(), :name, :handle, 'developer', "
+                    ":participant_id, :created_by) RETURNING id"
+                ),
+                {
+                    "name": name or handle,
+                    "handle": handle,
+                    "participant_id": participant_id,
+                    "created_by": owner_id,
+                },
+            ).scalar_one()
         return connection.execute(
             text(
-                "INSERT INTO colleague (id, name, handle, role, "
+                "INSERT INTO colleague (id, name, handle, "
                 "participant_id, created_by) "
-                "VALUES (gen_random_uuid(), :name, :handle, :role, "
+                "VALUES (gen_random_uuid(), :name, :handle, "
                 ":participant_id, :created_by) RETURNING id"
             ),
             {
                 "name": name or handle,
                 "handle": handle,
-                "role": role,
                 "participant_id": participant_id,
                 "created_by": owner_id,
             },
@@ -197,13 +218,11 @@ def test_fallback_handles_are_deterministic_valid_and_distinct():
         id=uuid.uuid4(),
         name="Alpha",
         handle=LONG_HANDLE_A,
-        role="developer",
     )
     second = Colleague(
         id=uuid.uuid4(),
         name="Beta",
         handle=LONG_HANDLE_B,
-        role="developer",
     )
     for colleague in (first, second):
         candidates = list(colleague_runtime._handle_candidates(colleague))
@@ -558,9 +577,9 @@ def test_unique_index_blocks_two_colleagues_on_one_participant(engine):
         with pytest.raises(DBAPIError):
             connection.execute(
                 text(
-                    "INSERT INTO colleague (id, name, handle, role, "
+                    "INSERT INTO colleague (id, name, handle, "
                     "participant_id, created_by) VALUES (gen_random_uuid(), "
-                    "'Brian', 'brian', 'developer', :participant, :created_by)"
+                    "'Brian', 'brian', :participant, :created_by)"
                 ),
                 {"participant": ai, "created_by": owner},
             )

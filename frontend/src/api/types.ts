@@ -581,7 +581,6 @@ export interface AppEvent {
 
 export type ModelProviderKind = 'openai_compatible' | 'openai_responses' | 'anthropic_messages' | 'chatgpt_plan';
 export type ColleagueStatus = 'active' | 'disabled' | 'archived';
-export type ColleagueRole = 'system_secretary' | 'developer' | 'reviewer';
 export type ModelRunStatus = 'ok' | 'error' | 'timeout' | 'blocked';
 export type RunPurpose = 'chat' | 'proposal' | 'summary' | 'review';
 
@@ -751,7 +750,8 @@ export interface Colleague {
   name: string;
   handle: string;
   portrait_path: string | null;
-  role: ColleagueRole;
+  /** Системный статус единственного секретаря (Даши), не рабочая роль. */
+  is_system_secretary: boolean;
   status: ColleagueStatus;
   archived: boolean;
   kind: ColleagueKind;
@@ -782,7 +782,8 @@ export interface ProjectColleagueCatalogEntry {
 export interface ColleagueCreateRequest {
   name: string;
   handle: string;
-  role: ColleagueRole;
+  /** Только для системного секретаря; обычные коллеги создаются без роли. */
+  is_system_secretary?: boolean;
   kind?: ColleagueKind;
   persona_text: string | null;
   model_config_id: string | null;
@@ -802,7 +803,6 @@ export interface ColleaguePatchRequest {
   persona_text?: string | null;
   name?: string;
   handle?: string;
-  role?: 'developer' | 'reviewer';
   portrait_path?: string | null;
   external_model?: string | null;
   external_harness?: string | null;
