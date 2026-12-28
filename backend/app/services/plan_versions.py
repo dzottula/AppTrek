@@ -6,6 +6,7 @@ import uuid
 from sqlalchemy import exists, func, select
 from sqlalchemy.orm import aliased
 
+from app.core.errors import DomainError
 from app.models.management import ManagementConsultation, ManagementDecision, PlanProgress, PlanRevision
 from app.models.participant import Participant
 from app.models.task import Task
@@ -14,6 +15,7 @@ from app.policy import engine
 from app.services.audit import record_audit
 from app.services.management import notify_change
 from app.services.management_chat import deny
+from app.services.stops import check_stop
 
 
 def digest(value):
@@ -73,6 +75,15 @@ def decision(db, revision, operation):
     ).order_by(ManagementDecision.progress_version.desc()).limit(1))
 
 
+def latest_feedback(db, project_id):
+    latest = db.scalar(select(PlanRevision).where(PlanRevision.project_id == project_id)
+                       .order_by(PlanRevision.number.desc()).limit(1))
+    previous = decision(db, latest, "activate") if latest else None
+    if previous and previous.outcome == "request_changes":
+        return {"revision_id": str(latest.id), "decision_id": str(previous.id), "reason": previous.reason}
+    return None
+
+
 def risk(revision, parent):
     if parent is None:
         return "low"
@@ -85,6 +96,12 @@ def gate(db, project, actor, operation, risk_level, *, owner):
     return engine.evaluate(db, action=f"management.{operation}", participant=actor,
                            project_id=project.id, management_risk=risk_level,
                            human_approval=owner, owner_action=owner)
+
+
+def require_running(db, project, actor):
+    reason = check_stop(db, project_id=project.id, participant_id=actor.id, lock=True)
+    if reason:
+        deny(reason)
 
 
 def facts(db, project, policy, risk_level):
@@ -119,7 +136,7 @@ def check_window(remaining):
         deny("plan_window_too_detailed")
 
 
-def retained_progress(parent, revision, progress):
+def retained_progress(parent, revision, progress, *, db=None, project=None):
     if parent is None or progress is None:
         return {}
     previous = {s["stage_id"]: s for s in parent.content["stages"]}
@@ -130,7 +147,13 @@ def retained_progress(parent, revision, progress):
         same = all(old.get(key) == stage[key] for key in ("goal", "outcomes", "exit_criteria"))
         if (same and sid in progress.completed and predecessor_ids(revision.content, stage) <= retained.keys()
                 and predecessor_ids(revision.content, stage) == predecessor_ids(parent.content, old)):
-            retained[sid] = progress.completed[sid]
+            proof = progress.completed[sid]
+            if db is not None:
+                try:
+                    verified_evidence(db, project, stage, {key: uuid.UUID(value) for key, value in proof.items()})
+                except DomainError:
+                    continue
+            retained[sid] = proof
     return retained
 
 
@@ -147,6 +170,7 @@ def decide(db, project, revision, actor, owner, outcome, reason):
         deny("stale_plan_base")
     if project.status != "active":
         deny("inactive_project")
+    require_running(db, project, actor)
     if outcome == "approve":
         stop_versions(db, consultation, project)
     elif not owner:
@@ -158,7 +182,7 @@ def decide(db, project, revision, actor, owner, outcome, reason):
         deny(policy.reason_code)
     details = facts(db, project, policy, risk_level)
     if is_approval:
-        completed = retained_progress(parent, revision, progress)
+        completed = retained_progress(parent, revision, progress, db=db, project=project)
         remaining = [s for s in ordered(revision.content) if s["stage_id"] not in completed]
         check_window(remaining)
         if remaining and not predecessor_ids(revision.content, remaining[0]) <= completed.keys():
@@ -192,6 +216,7 @@ def verified_evidence(db, project, stage, proof):
 def advance(db, project, revision, progress, actor, owner, stage_id, proof, reason, next_detail):
     if project.status != "active":
         deny("inactive_project")
+    require_running(db, project, actor)
     if progress.current_stage_id != stage_id:
         deny("stale_plan_progress")
     remaining = [s for s in ordered(revision.content) if s["stage_id"] not in progress.completed]

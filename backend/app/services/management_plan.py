@@ -30,6 +30,13 @@ class Stage(BaseModel):
     exit_criteria: list[StrictStr] = Field(min_length=1, max_length=20)
     detail: Literal["outline", "detailed"]
 
+    @model_validator(mode="after")
+    def usable_criteria(self):
+        if (len(set(self.exit_criteria)) != len(self.exit_criteria)
+                or any(not item.strip() or len(item) > 200 for item in self.exit_criteria)):
+            raise ValueError("completion criteria must be distinct and fit evidence references")
+        return self
+
 
 class Edge(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, populate_by_name=True)
@@ -41,7 +48,7 @@ class DraftPayload(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     strategy: StrictStr = Field(min_length=1, max_length=4000)
     reason: StrictStr = Field(min_length=1, max_length=4000)
-    stages: list[Stage] = Field(min_length=1, max_length=50)
+    stages: list[Stage] = Field(min_length=1)
     edges: list[Edge] = Field(max_length=2500)
     consultation_goal: StrictStr = Field(min_length=1, max_length=4000)
     rationale: StrictStr = Field(min_length=1, max_length=4000)
@@ -51,31 +58,15 @@ class DraftPayload(BaseModel):
         refs = [stage.ref for stage in self.stages]
         if len(set(refs)) != len(refs) or sorted(s.order for s in self.stages) != list(range(1, len(refs) + 1)):
             raise ValueError("stage refs and order must be unique and contiguous")
-        graph = {ref: set() for ref in refs}
+        order = {stage.ref: stage.order for stage in self.stages}
         edge_pairs = [(edge.source, edge.target) for edge in self.edges]
         if len(set(edge_pairs)) != len(edge_pairs):
             raise ValueError("duplicate stage edge")
         for edge in self.edges:
-            if edge.source not in graph or edge.target not in graph or edge.source == edge.target:
+            if edge.source not in order or edge.target not in order or edge.source == edge.target:
                 raise ValueError("edge references unknown or identical stages")
-            graph[edge.target].add(edge.source)
-        order = {stage.ref: stage.order for stage in self.stages}
-        if any(order[edge.source] >= order[edge.target] for edge in self.edges):
-            raise ValueError("dependencies must precede their dependent stages")
-        visiting, visited = set(), set()
-        def visit(node):
-            if node in visiting:
-                return False
-            if node in visited:
-                return True
-            visiting.add(node)
-            if not all(visit(parent) for parent in graph[node]):
-                return False
-            visiting.remove(node)
-            visited.add(node)
-            return True
-        if not all(visit(ref) for ref in refs):
-            raise ValueError("stage graph contains a cycle")
+            if order[edge.source] >= order[edge.target]:
+                raise ValueError("dependencies must precede their dependent stages")
         return self
 
 
@@ -180,6 +171,7 @@ def model_messages(row: ManagementConsultation, step: str, revision):
                "tasks": row.context_snapshot.get("tasks", []),
                "request": row.context_snapshot.get("request"),
                "active_plan": row.context_snapshot.get("base_plan"),
+               "revision_feedback": row.context_snapshot.get("revision_feedback"),
                "completed_stage_ids": row.context_snapshot.get("completed_stage_ids", []),
                "source_documents": row.context_snapshot.get("sources", [])}
     if step != "draft":
@@ -410,7 +402,7 @@ def start(db: Session, *, project: Project, discussion, initiator_id, prompt_tex
     from app.services.gateway import active_revision
     from app.services import management_chat
     from app.services.audit import record_audit
-    from app.services.plan_versions import base
+    from app.services.plan_versions import base, latest_feedback
 
     if project.lead_id is None or project.advisor_id is None or project.lead_id == project.advisor_id:
         deny("management_roles_unavailable")
@@ -466,6 +458,7 @@ def start(db: Session, *, project: Project, discussion, initiator_id, prompt_tex
                         "content": revision.content})
     row.context_snapshot = {
         "base_plan": parent.content if parent else None,
+        "revision_feedback": latest_feedback(db, project.id),
         "base_progress_version": progress.version if progress else 0,
         "completed_stage_ids": list(progress.completed) if progress else [],
         "project": {"id": str(project.id), "name": project.name,
@@ -495,6 +488,10 @@ def advance(db: Session, row: ManagementConsultation, project: Project, previous
         ("reply", "awaiting_reply"), ("final", "awaiting_final")) if row.state == state), None)
     if step is None or row.expected_actor_id != previous_actor_id:
         deny("management_consultation_wrong_turn")
+    if response["kind"] in ("draft", "final"):
+        plan = response["payload"] if response["kind"] == "draft" else response["payload"]["plan"]
+        if len(plan["stages"]) > settings.management_plan_stages:
+            deny("management_plan_stage_limit")
     rendered = json.dumps(response, ensure_ascii=False, indent=2)
     if row.source_refs:
         rendered += "\n\n" + " ".join(row.source_refs)

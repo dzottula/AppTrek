@@ -251,7 +251,9 @@ def handle_job(db: Session, job, *, settings):
                 from app.services import management_plan
                 row = db.get(ManagementConsultation, run.management_consultation_id, with_for_update=True)
                 response = management_plan.validate_for_step(row, run.management_step, recorded.management_answer)
-                management_plan.advance(db, row, project, row.expected_actor_id, response, settings)
+                # Keep the Gateway journal, but discard a partially applied protocol step.
+                with db.begin_nested():
+                    management_plan.advance(db, row, project, row.expected_actor_id, response, settings)
             else:
                 result = append(db, db.get(Discussion, run.discussion_id),
                                 project.lead_id, recorded.management_answer)
