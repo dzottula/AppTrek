@@ -156,7 +156,6 @@ def parse_response(text: str, *, kind: str, input_ref: str, allowed_sources: set
 
 
 def prompt(consultation: ManagementConsultation, step: str) -> str:
-    response_kind = {"draft": "draft", "opinion": "opinion", "decide": "clarify or final", "reply": "reply", "final": "final"}[step]
     if step == "draft":
         body = "Prepare the first project plan and your consultation goal."
     elif step == "opinion":
@@ -167,14 +166,11 @@ def prompt(consultation: ManagementConsultation, step: str) -> str:
         body = "Answer each manager question exactly once by its ref. No new review round."
     else:
         body = "Produce the final plan and explain accept/partial/reject for every advisor finding, citing reasons. Do not add goals or stages not reviewed in this consultation."
-    schema = {
-        "schema_version": 1,
-        "kind": response_kind,
-        "input_ref": f"mgt:{consultation.id}:{step}",
-        "payload": "JSON object matching the requested kind; no extra fields",
-        "source_refs": consultation.source_refs,
-    }
-    return body + "\nReturn exactly one JSON object, no markdown or surrounding text.\n" + json.dumps(schema, ensure_ascii=False)
+    schema = response_schema(consultation)
+    return (body + "\nReturn exactly one JSON object using the field names in the example. "
+            "Replace placeholders, choose one concrete kind, and use only the applicable payload. "
+            "List only source_refs you used. No extra fields or surrounding text.\n"
+            + json.dumps(schema, ensure_ascii=False))
 
 
 def model_messages(row: ManagementConsultation, step: str, revision):
@@ -372,6 +368,7 @@ def _queue_step(db: Session, row: ManagementConsultation, step: str, trigger, se
     target_id = row.advisor_id if step in ("opinion", "reply") else row.lead_id
     target = db.get(Participant, target_id)
     row.expected_actor_id = target_id
+    row.error_code = None
     row.state = {"draft": "drafting", "opinion": "awaiting_opinion", "decide": "awaiting_initiator", "reply": "awaiting_reply", "final": "awaiting_final"}[step]
     colleague = db.scalar(select(Colleague).where(Colleague.participant_id == target_id))
     if target is None or target.archived_at is not None or target.stopped:

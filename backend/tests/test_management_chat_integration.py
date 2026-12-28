@@ -285,7 +285,7 @@ def test_plan_proposal_runs_real_gateway_consultation_protocol(
              "dispositions": ([{"finding_ref": "finding-1", "verdict": "accept",
                                 "rationale": "Added the required integration evidence."}] if clarify else []),
              "rationale": "The final proposal covers the consulted scope."}
-    responses.append(_plan_envelope(consultation_id, "final", "final", final))
+    responses.append(_plan_envelope(consultation_id, "final" if clarify else "decide", "final", final))
     gateway.queue = [{"content": item} for item in responses]
     _run_worker(session_factory, settings, gateway)
     state = client.get(channel + "/plan-proposals/latest").json()
@@ -321,6 +321,7 @@ def test_human_advisor_receives_limited_input_and_replies_as_self(
     csrf, owner = csrf_and_owner
     project = _create_project(client, csrf)
     advisor_id = _create_participant(client, csrf)
+    assert _add_member(client, csrf, project_id=project["id"], participant_id=advisor_id).status_code == 201
     provider = _create_provider(client, csrf)
     config = _create_config(client, csrf, provider["id"])
     manager = _create_colleague(client, csrf, config["id"], handle="manager")
@@ -360,6 +361,7 @@ def test_human_advisor_receives_limited_input_and_replies_as_self(
              "dispositions": [], "rationale": "The consulted plan is ready as a proposal."}
     gateway.queue = [{"content": _plan_envelope(consultation_id, "decide", "final", final)}]
     _run_worker(session_factory, settings, gateway)
+    _login(client, email="owner@example.com", password="correct horse battery staple")
     result = client.get(channel + "/plan-proposals/latest").json()
     assert result["state"] == "proposed"
     assert len(gateway.calls) == 2

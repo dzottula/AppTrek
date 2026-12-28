@@ -252,7 +252,6 @@ def handle_job(db: Session, job, *, settings):
                 row = db.get(ManagementConsultation, run.management_consultation_id, with_for_update=True)
                 response = management_plan.validate_for_step(row, run.management_step, recorded.management_answer)
                 management_plan.advance(db, row, project, row.expected_actor_id, response, settings)
-                row.error_code = None
             else:
                 result = append(db, db.get(Discussion, run.discussion_id),
                                 project.lead_id, recorded.management_answer)
