@@ -1,8 +1,13 @@
 """Shared dependency gate for task start and external claim."""
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.models.management import TaskDependency
 from app.models.task import Task
+
+
+def lock_task_inventory(db, project_id):
+    """Serialize task numbering and additions to the batch comparison inventory."""
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"tasknum:{project_id}"})
 
 
 def blocking_predecessors(db, task, *, lock=False):

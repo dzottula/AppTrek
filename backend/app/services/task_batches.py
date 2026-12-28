@@ -6,7 +6,7 @@ from difflib import SequenceMatcher
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 
 from app.core.errors import DomainError
 from app.models.colleague_runtime import ColleagueRun, TaskProposal
@@ -23,6 +23,7 @@ from app.services.management import notify_change
 from app.services.management_chat import deny
 from app.services.membership import active_membership
 from app.services.stops import check_stop
+from app.services.task_dependencies import lock_task_inventory
 
 Short = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Long = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
@@ -95,11 +96,17 @@ def inventory(db, project_id, revision_id, *, lock=False):
         deny("batch_inventory_too_large")
     works = {row.task_id: row for row in db.scalars(select(ManagementWork).where(
         ManagementWork.project_id == project_id))}
+    latest_specs = {spec.task_id: spec for spec in db.scalars(
+        select(SpecRevision).where(SpecRevision.task_id.in_([task.id for task in cards]))
+        .distinct(SpecRevision.task_id).order_by(SpecRevision.task_id, SpecRevision.number.desc())
+    )}
     links = list(db.scalars(select(StageTask).where(StageTask.revision_id == revision_id)
                             .order_by(StageTask.stage_id, StageTask.work_id)))
     return {
         "tasks": [{"id": str(t.id), "number": t.number, "title": t.title, "description": t.description or "",
                    "state": t.state, "risk": t.risk, "version": t.version, "archived": t.archived_at is not None,
+                   "spec_id": str(latest_specs[t.id].id) if t.id in latest_specs else None,
+                   "spec_body": latest_specs[t.id].body if t.id in latest_specs else "",
                    "work_ref": str(works[t.id].id) if t.id in works else None,
                    "fingerprint": works[t.id].fingerprint if t.id in works else None}
                   for t in cards],
@@ -140,6 +147,8 @@ def prepare(db, project, revision_id, progress_version, owner, note, settings):
                                 progress_version=progress.version, lead_id=lead.id, owner_id=owner.id,
                                 lead_version=project.lead_version, policy_version=policy.version if policy else 0,
                                 state="preparing", input={"window": window, "request": note, "strategy": revision.content["strategy"],
+                                                         "stage_order": {stage["stage_id"]: stage["order"]
+                                                                         for stage in revision.content["stages"]},
                                                          "inventory": inventory(db, project.id, revision.id)})
     db.add(batch)
     db.flush()
@@ -205,6 +214,12 @@ def resembles(left, right):
     )))
 
 
+def matches_result(result, description):
+    wanted = normalized(result)
+    return bool(wanted and (resembles(result, description) or
+                            (len(wanted) >= 20 and f" {wanted} " in f" {normalized(description)} ")))
+
+
 def parse(batch, raw, settings):
     def unique(pairs):
         result = dict(pairs)
@@ -228,6 +243,12 @@ def parse(batch, raw, settings):
     tasks_by_id = {row["id"]: row for row in index["tasks"]}
     stage_ids = {row["stage_id"] for row in batch.input["window"]}
     known_links = {(row["stage_ref"], row["work_ref"]) for row in index["links"]}
+    order = batch.input["stage_order"]
+    item_orders = {item["ref"]: order.get(item["stage_ref"]) for item in items}
+    work_orders = {}
+    for link in index["links"]:
+        linked_order = order[link["stage_ref"]]
+        work_orders[link["work_ref"]] = min(linked_order, work_orders.get(link["work_ref"], linked_order))
     refs = {item["ref"] for item in items}
     if (len(refs) != len(items) or refs & tasks_by_id.keys()
             or len(set(envelope.source_refs)) != len(envelope.source_refs)
@@ -252,6 +273,12 @@ def parse(batch, raw, settings):
         if (len(set(deps)) != len(deps) or ref in deps or not set(deps) <= refs | tasks_by_id.keys()
                 or (op != "create" and deps)):
             deny("invalid_batch_dependencies")
+        for predecessor in deps:
+            earlier = item_orders.get(predecessor)
+            if predecessor in tasks_by_id:
+                earlier = work_orders.get(tasks_by_id[predecessor]["work_ref"])
+            if earlier is not None and earlier > order[stage]:
+                deny("batch_dependency_later_stage")
         if op == "conflict":
             if not item["reason"]:
                 deny("batch_conflict_reason_required")
@@ -264,8 +291,10 @@ def parse(batch, raw, settings):
             work_hash = fingerprint(item)
             matches = [t["id"] for t in index["tasks"] if
                        t["fingerprint"] == work_hash or resembles(t["title"], item["title"])
-                       or any(resembles(t["description"], result) for result in item["expected_results"])]
-            matches += [t["id"] for t in index["open_proposals"] if resembles(t["title"], item["title"])]
+                       or any(matches_result(result, t["description"]) or matches_result(result, t["spec_body"])
+                              for result in item["expected_results"])]
+            matches += [t["id"] for t in index["open_proposals"] if resembles(t["title"], item["title"])
+                        or any(matches_result(result, t["description"]) for result in item["expected_results"])]
             matches += [other["ref"] for other in items if other is not item and other["op"] == "create"
                         and (resembles(other["title"], item["title"]) or fingerprint(other) == work_hash)]
             if matches:
@@ -389,7 +418,7 @@ def apply(db, project, batch, actor, owner, subject_hash, reason):
     policy = plan_versions.gate(db, project, actor, "apply_batch", risk, owner=owner)
     if policy.decision != "allow":
         deny(policy.reason_code)
-    db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"tasknum:{project.id}"})
+    lock_task_inventory(db, project.id)
     if inventory(db, project.id, batch.revision_id, lock=True) != batch.input["inventory"]:
         deny("stale_batch_inventory")
     _, autonomy = engine.management_autonomy(engine.latest_policy(db, project.id))

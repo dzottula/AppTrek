@@ -740,6 +740,13 @@ def test_empty_batch_and_dependency_cycle(
                                _batch_item(stage, "two", "Record timing metric", deps=["one"])],
                               session_factory, settings, gateway)
     assert invalid["state"] == "blocked" and invalid["error"] == "batch_dependency_cycle", invalid
+    next_stage = plan["active"]["content"]["stages"][1]["stage_id"]
+    reversed_stages = _batch_proposal(client, csrf, channel, plan,
+                                      [_batch_item(stage, "one", "Check API syntax", deps=["two"]),
+                                       _batch_item(next_stage, "two", "Record timing metric")],
+                                      session_factory, settings, gateway)
+    assert reversed_stages["state"] == "blocked"
+    assert reversed_stages["error"] == "batch_dependency_later_stage"
     batch = _batch_proposal(client, csrf, channel, plan, [], session_factory, settings, gateway)
     assert batch["state"] == "proposed", batch
     applied = _apply_batch(client, csrf, channel, batch)

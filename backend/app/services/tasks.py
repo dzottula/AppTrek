@@ -552,10 +552,9 @@ def create_task(
     if project.status == "archived":
         raise _invalid_transition("project is archived")
 
-    db.execute(
-        text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
-        {"key": f"tasknum:{project_id}"},
-    )
+    from app.services.task_dependencies import lock_task_inventory
+
+    lock_task_inventory(db, project_id)
     max_number = (
         db.execute(
             select(func.max(Task.number)).where(Task.project_id == project_id)
