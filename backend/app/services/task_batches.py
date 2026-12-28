@@ -220,6 +220,12 @@ def matches_result(result, description):
                             (len(wanted) >= 20 and f" {wanted} " in f" {normalized(description)} ")))
 
 
+def task_description(item):
+    requirements = "\n".join(f"- {line}" for line in item["requirements"])
+    results = "\n".join(f"- {line}" for line in item["expected_results"])
+    return f"Requirements\n{requirements}\n\nExpected results\n{results}"
+
+
 def parse(batch, raw, settings):
     def unique(pairs):
         result = dict(pairs)
@@ -284,6 +290,8 @@ def parse(batch, raw, settings):
                 deny("batch_conflict_reason_required")
             conflicts[ref] = {"reason": item["reason"], "matches": [card["id"]] if card else []}
         elif op == "create":
+            if len(task_description(item)) > 20000:
+                deny("batch_task_description_too_large")
             if (card or item["work_ref"] in new_work
                     or any(t["work_ref"] == item["work_ref"] for t in index["tasks"])):
                 deny("invalid_new_work")
@@ -428,12 +436,11 @@ def apply(db, project, batch, actor, owner, subject_hash, reason):
     for item in dependency_order(batch.proposal["items"]):
         op = item["op"]
         if op == "create":
-            description = "Requirements\n" + "\n".join(f"- {line}" for line in item["requirements"])
-            description += "\n\nExpected results\n" + "\n".join(f"- {line}" for line in item["expected_results"])
+            description = task_description(item)
             criteria = "\n".join(line["title"] for line in item["criteria"])
             task = tasks.create_task(db, actor=actor, project_id=project.id, title=item["title"],
                                      description=description, risk=item["risk"], autonomy=autonomy, formality=item["formality"],
-                                     now=now, team={}, acceptance_criteria=criteria[:2000], complexity=item["complexity"],
+                                     now=now, team={}, acceptance_criteria=criteria, complexity=item["complexity"],
                                      commit_denial=False)
             if task.assignee_participant_id or any((task.team or {}).values()):
                 deny("batch_unexpected_assignment")
