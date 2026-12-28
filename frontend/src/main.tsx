@@ -6,6 +6,7 @@ import { I18nProvider } from './i18n';
 import { ThemeProvider } from './theme/ThemeProvider';
 import './styles/tokens.css';
 import './styles/app.css';
+import './styles/design-system.css';
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {
