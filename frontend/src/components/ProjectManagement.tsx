@@ -22,7 +22,6 @@ function Roles({ project, state, refresh }: Props & { state: ManagementState }) 
   const { t } = useI18n();
   const client = useApiClient();
   const me = useAuth().session?.participant.id;
-  const [advisor, setAdvisor] = useState(state.advisor_id ?? '');
   const [mode, setMode] = useState(state.mode);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
@@ -36,7 +35,7 @@ function Roles({ project, state, refresh }: Props & { state: ManagementState }) 
     ? candidates.find(c => c.id === id)?.name ?? id.slice(0, 8)
     : t('management.none');
   const editable = refresh && state.can_configure && project.role === 'owner' && !project.archived;
-  const changed = advisor !== (state.advisor_id ?? '') || mode !== state.mode;
+  const changed = mode !== state.mode;
   const unavailable = state.blockers.some(code => !code.endsWith('_missing'));
 
   async function save() {
@@ -45,7 +44,7 @@ function Roles({ project, state, refresh }: Props & { state: ManagementState }) 
     setError('');
     try {
       await client.saveManagement(project.id, {
-        advisor_id: advisor || null, mode, lead_version: state.lead_version,
+        advisor_id: state.advisor_id, mode, lead_version: state.lead_version,
         advisor_version: state.advisor_version, policy_version: state.policy_version,
       });
       if (live.current) await refresh();
@@ -58,18 +57,8 @@ function Roles({ project, state, refresh }: Props & { state: ManagementState }) 
   }
 
   return <section className={refresh ? 'card stack' : 'stack'} aria-label={t('management.title')}>
-    {refresh && <h2>{t('management.title')}</h2>}
-    <div>{t('management.lead')} · <strong>{label(state.lead_id)}</strong></div>
+    {!refresh && <div>{t('management.lead')} · <strong>{label(state.lead_id)}</strong></div>}
     {editable ? <>
-      <label className="stack">
-        {t('management.advisor')}
-        <select disabled={pending} value={advisor} onChange={e => setAdvisor(e.target.value)}>
-          <option value="">{t('management.none')}</option>
-          {candidates.filter(c => c.id !== state.lead_id).map(c =>
-            <option key={c.id} value={c.id} disabled={!c.eligible}>{c.name} @{c.handle}</option>)}
-        </select>
-      </label>
-      <p className="hint">{t('management.hint')}</p>
       <label className="stack">
         {t('management.mode')}
         <select disabled={pending} value={mode} onChange={e => setMode(e.target.value as typeof mode)}>
@@ -78,10 +67,11 @@ function Roles({ project, state, refresh }: Props & { state: ManagementState }) 
         </select>
       </label>
       <p className="hint">{t(`management.${mode}Hint`)}</p>
-    </> : <div>{t('management.advisor')} · <strong>{label(state.advisor_id)}</strong></div>}
+    </> : refresh ? <div>{t('management.mode')} · <strong>{t(`management.${state.mode}`)}</strong></div>
+      : <div>{t('management.advisor')} · <strong>{label(state.advisor_id)}</strong></div>}
     <div>{t('management.limit')} · {state.effective_autonomy.toUpperCase()} · {t(`management.${state.effective_autonomy}`)}</div>
-    {unavailable && <p role="status">{t('management.unavailable')}</p>}
-    {(!state.advisor_id || !state.lead_id) && <p className="hint">{t('management.empty')}</p>}
+    {!refresh && unavailable && <p role="status">{t('management.unavailable')}</p>}
+    {!refresh && (!state.advisor_id || !state.lead_id) && <p className="hint">{t('management.empty')}</p>}
     {editable && <div>
       <button type="button" className="button primary" disabled={!changed || pending}
         onClick={() => void save()}>{t('management.save')}</button>

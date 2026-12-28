@@ -1,146 +1,230 @@
-import {useEffect, useState} from 'react';
-import {useApiClient} from '../auth/AuthProvider';
-import type {FunctionName, ProjectMember} from '../api/types';
-import {describeApiError} from '../api/errors';
-import {useI18n} from '../i18n';
-import {functions, roles} from './Staffing';
+import { useState, type ReactNode } from 'react';
+import { useApiClient } from '../auth/AuthProvider';
+import type { FunctionName, MatrixMember, Project, ProjectMember, ProjectTeamUpdate } from '../api/types';
+import { describeApiError } from '../api/errors';
+import { useI18n, type TranslationKey } from '../i18n';
+import { Avatar, Button, ConfirmDialog, Dialog } from '../shared/ui';
+import { functions, roles } from './Staffing';
+import './staffing.css';
 
-type Row = {role: FunctionName | ''; person: string};
-const access: Record<string,'team.roleAdmin'|'team.roleMember'|'team.roleViewer'> = {admin:'team.roleAdmin', member:'team.roleMember', viewer:'team.roleViewer'};
+type Role = FunctionName | 'lead' | 'advisor';
+type Row = { role: Role | ''; person: string };
+type Power = Exclude<MatrixMember['role'], 'owner'>;
+type StageMember = (participantId: string, role: Power) => void;
 
-/** Кандидат общей команды: подпись уже содержит имя, @handle и тип коллеги. */
-export interface MatrixCandidate {id: string; label: string; disabled?: boolean}
+const roleLabels = {
+  ...functions, manager: 'staff.taskManager', lead: 'staff.manager', advisor: 'management.advisor',
+} as const;
+const access = {
+  admin: 'team.roleAdmin', member: 'team.roleMember', viewer: 'team.roleViewer',
+} as const satisfies Record<Power, TranslationKey>;
 
-function initial(members: ProjectMember[]): Row[] {
-  return roles.flatMap(role => {
-    const people = members.filter(m => m.functions?.includes(role));
-    return people.length ? people.map(m => ({role, person:m.participant_id})) : [{role, person:''}];
-  });
+export interface MatrixCandidate { id: string; label: string; disabled?: boolean }
+
+interface Props {
+  project: Project;
+  members: ProjectMember[];
+  candidates: MatrixCandidate[];
+  archived: ReadonlySet<string>;
+  unavailable: (participantId: string) => string | null;
+  name: (id: string) => string;
+  portrait: (id: string) => string | undefined;
+  editable: boolean;
+  refresh: () => Promise<void>;
+  addContent: (stage: StageMember) => ReactNode;
 }
 
-export function ProjectMatrix({members, projectId, name, editable, refresh, candidates, unavailable}: {
-  candidates: MatrixCandidate[];
-  // Причина, по которой участника нельзя назначать на функцию (отключён, в архиве).
-  unavailable?: (participantId: string) => string | null;
-  members: ProjectMember[]; projectId: string; name:(id:string)=>string; editable:boolean; refresh:()=>Promise<void>;
-}) {
-  const {t} = useI18n();
-  const client = useApiClient();
-  const [draft,setDraft] = useState<Row[]>();
-  const [busy,setBusy] = useState(false);
-  const [error,setError] = useState('');
-  const [addition,setAddition] = useState<{id:string; role:Row['role']; access:string}>();
-  const [pending,setPending] = useState<{member: ProjectMember; role:string}>();
-  const canAdd = !!addition && candidates.some(p => p.id === addition.id && !p.disabled);
-  useEffect(() => {
-    if (addition && !canAdd) setAddition(undefined);
-  }, [addition, canAdd]);
+function snapshot(members: ProjectMember[]): Record<string, MatrixMember> {
+  return Object.fromEntries(members.map(member => [member.participant_id, {
+    role: member.role as MatrixMember['role'], functions: member.functions ?? [],
+  }]));
+}
 
-  const rows = draft ?? initial(members);
-  // Adding a new member is a separate transaction. Keep unsaved role changes intact.
-  const unchanged = members.every(m => roles.every(role =>
-    !!m.functions?.includes(role) === rows.some(r => r.person === m.participant_id && r.role === role)
-  ));
+function initialRows(project: Project, members: ProjectMember[], archived: ReadonlySet<string>): Row[] {
+  return [
+    { role: 'lead', person: project.management?.lead_id ?? project.lead_id ?? '' },
+    { role: 'advisor', person: project.management?.advisor_id ?? '' },
+    ...roles.flatMap(role => {
+      const people = members.filter(m => !archived.has(m.participant_id) && m.functions?.includes(role));
+      if (people.length) return people.map(m => ({ role, person: m.participant_id }));
+      return role === 'manager' ? [] : [{ role, person: '' }];
+    }),
+  ];
+}
+
+type Draft = {
+  rows: Row[];
+  powers: Record<string, MatrixMember['role']>;
+  added: string[];
+  base: ProjectTeamUpdate;
+};
+
+export function ProjectMatrix({
+  project, members, candidates, archived, unavailable, name, portrait, editable, refresh, addContent,
+}: Props) {
+  const { t } = useI18n();
+  const client = useApiClient();
+  const state = project.management;
+  const [draft, setDraft] = useState<Draft>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [replacement, setReplacement] = useState<{ index: number; old: string; next: string }>();
+
+  const current = snapshot(members);
+  const initial: Draft = {
+    rows: initialRows(project, members, archived),
+    added: [],
+    powers: Object.fromEntries(members.map(m => [m.participant_id, m.role as MatrixMember['role']])),
+    base: {
+      expected: current, members: current, lead_id: state?.lead_id ?? project.lead_id ?? null,
+      advisor_id: state?.advisor_id ?? null, lead_version: state?.lead_version ?? project.lead_version ?? 0,
+      advisor_version: state?.advisor_version ?? 0, policy_version: state?.policy_version ?? 0,
+    },
+  };
+  const working = draft ?? initial;
+  const { rows, powers, base } = working;
+  const canEdit = editable && !busy;
+  const canAssignManagement = canEdit && project.role === 'owner' && !!state?.can_configure;
   const owner = members.find(m => m.role === 'owner');
-  const unassigned = members.filter(m => m !== owner && !rows.some(r => r.person === m.participant_id));
-  function update(i:number, value:Partial<Row>) {
-    setDraft(rows.map((r,j) => i === j ? {...r,...value} : r));
+  const assigned = new Set(rows.map(row => row.person));
+  const options = [...new Set([...Object.keys(powers), ...candidates.map(p => p.id)])]
+    .filter(id => !archived.has(id));
+  const unassigned = Object.keys(powers).filter(id =>
+    id !== owner?.participant_id && !assigned.has(id) && !archived.has(id));
+
+  function changePerson(index: number, person: string) {
+    const updated = rows.map((row, i) => i === index ? { ...row, person } : row);
+    const previous = rows[index].person;
+    const nextPowers = { ...powers };
+    if (previous && !base.expected[previous] && !working.added.includes(previous)
+        && !updated.some(row => row.person === previous)) {
+      delete nextPowers[previous];
+    }
+    if (person && !nextPowers[person]) nextPowers[person] = 'member';
+    setDraft({
+      ...working,
+      rows: updated,
+      powers: nextPowers,
+    });
   }
+
+  function stageMember(id: string, role: Power) {
+    setDraft({ ...working, added: [...new Set([...working.added, id])], powers: { ...powers, [id]: role } });
+    setAdding(false);
+  }
+
   async function save() {
-    if (!editable || (addition && !canAdd)) return;
+    if (!draft || !canEdit) return;
+    const pending = draft.rows.filter(row => row.person && !row.role);
+    if (pending.length) {
+      setError(t('staff.roleRequired'));
+      return;
+    }
+    const updated = Object.fromEntries(Object.entries(powers).map(([id, role]) => [id, {
+      role,
+      functions: archived.has(id) ? base.expected[id]?.functions ?? [] : roles.filter(functionName =>
+        rows.some(row => row.role === functionName && row.person === id)),
+    }]));
     setBusy(true);
     setError('');
     try {
-      if (addition) {
-        await client.addProjectMember(projectId,addition.id,addition.access,{
-          require_new:true, initial_function:addition.role || undefined,
-        });
-      } else if (pending) {
-        const {member,role} = pending;
-        await client.addProjectMember(projectId,member.participant_id,role,{
-          expected_role:member.role, expected_functions:member.functions ?? [],
-        });
-      } else {
-        const updated = members.map(m => ({...m, functions:roles.filter(role =>
-          rows.some(r => r.person === m.participant_id && r.role === role))}));
-        await client.setFunctions(projectId,members,updated);
-      }
-      setDraft(undefined);
-      setAddition(undefined);
-      setPending(undefined);
+      await client.saveProjectTeam(project.id, {
+        ...base, members: updated,
+        lead_id: rows.find(row => row.role === 'lead')?.person || null,
+        advisor_id: rows.find(row => row.role === 'advisor')?.person || null,
+      });
       await refresh();
-    } catch (err) { setError(describeApiError(err,t).message); }
-    finally { setBusy(false); }
+      setDraft(undefined);
+    } catch (err) {
+      setError(describeApiError(err, t).message);
+    } finally {
+      setBusy(false);
+    }
   }
-  function power(id:string,i:number) {
-    const m = members.find(item => item.participant_id === id);
-    if (!m) return '—';
-    if (m.role === 'owner') return t('team.roleOwner') + ' 🔒';
-    return <><select aria-label={t('staff.permissions') + ' ' + name(id) + ', ' + t('staff.row') + ' ' + (i+1)}
-      disabled={!editable || !!draft || busy || !!pending || !!addition} value={pending?.member.participant_id === id ? pending.role : m.role}
-      onChange={e => setPending({member:m, role:e.target.value})}>
-      {Object.entries(access).map(([v,label]) => <option key={v} value={v}>{t(label)}</option>)}
-    </select>{m.role === 'viewer' && <small>{t('staff.observer')}</small>}</>;
+
+  function permissions(id: string, index: number) {
+    const role = powers[id];
+    if (!role) return '—';
+    if (role === 'owner') return t('team.roleOwner');
+    return <select aria-label={t('staff.permissions') + ' ' + name(id) + ' ' + (index + 1)}
+      disabled={!canEdit || !!unavailable(id)} value={role}
+      onChange={event => setDraft({ ...working, powers: { ...powers, [id]: event.target.value as Power } })}>
+      {Object.entries(access).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
+    </select>;
   }
+
+  function person(id: string) {
+    return <span className="matrix-person"><Avatar size={30} name={name(id)} portrait={portrait(id)} />{name(id)}</span>;
+  }
+
   return <section className="card">
-    <div className="row-head"><h2>{t('staff.matrix')}</h2>
-      {editable && <a className="button" href="#add-member">{t('staff.new')}</a>}</div>
-    <p className="muted">{t('staff.description')}</p>
-    <div className="staffing-wrap"><table className="staffing" aria-label={t('staff.matrix')}>
-      <thead><tr><th>{t('staff.role')}</th><th>{t('staff.person')}</th><th>{t('staff.permissions')}</th></tr></thead>
-      <tbody>
-        {owner && <tr><td>{t('team.roleOwner')}</td><td>{name(owner.participant_id)}</td><td>{t('team.roleOwner')} 🔒</td></tr>}
-        {rows.map((row,i) => <tr key={i}>
-          <td><select disabled={!editable || busy || !!pending || !!addition} value={row.role} aria-label={t('staff.role') + ', ' + t('staff.row') + ' '+(i+1)}
-            onChange={e => update(i,{role:e.target.value as Row['role']})}>
-            <option value="">—</option>
-            {roles.map(role => <option key={role} value={role} disabled={!!row.person && rows.some((r,j) => i !== j && r.person === row.person && r.role === role)}>{t(functions[role])}</option>)}
-          </select></td>
-          <td><select disabled={!editable || busy || !!pending || !!addition} value={row.person} aria-label={t('staff.person') + ', ' + t('staff.row') + ' '+(i+1)}
-            onChange={e => {
-              const person = e.target.value;
-              const candidate = candidates.find(p => p.id === person);
-              if (candidate) {
-                if (!candidate.disabled) setAddition({id:person,role:row.role,access:'member'});
-              } else update(i,{person});
-            }}>
-            <option value="">—</option>
-            {members.map(m => {
-              // Недоступный коллег остаётся в списке, но выбрать его нельзя.
-              const reason = unavailable?.(m.participant_id) ?? null;
-              return <option key={m.participant_id} value={m.participant_id}
-                disabled={!!reason || (!!row.role && rows.some((r,j) => j !== i && r.role === row.role && r.person === m.participant_id))}>
-                {name(m.participant_id)}{reason ? ' · ' + reason : ''}
-              </option>;
-            })}
-            {editable && unchanged && !row.person && !!candidates.length && <optgroup label={t('staff.catalog')}>
-              {candidates.map(p => <option key={p.id} value={p.id} disabled={p.disabled}>{p.label}</option>)}
-            </optgroup>}
-          </select></td>
-          <td>{power(row.person,i)}</td>
-        </tr>)}
-        {unassigned.map((m,i) => <tr key={m.participant_id}><td>—</td><td>{name(m.participant_id)}</td><td>{power(m.participant_id,i+rows.length)}</td></tr>)}
-      </tbody>
-    </table></div>
-    {error && <p role="alert">{error}</p>}
-    {addition && <div className="row wrap">
-      <strong>{t('staff.add')} {name(addition.id)} {t('staff.toProject')}{addition.role ? ' · ' + t(functions[addition.role]) : ''}?</strong>
-      <label className="field">{t('staff.initial')}
-        <select value={addition.access} disabled={busy} onChange={e => setAddition({...addition,access:e.target.value})}>
-          {Object.entries(access).map(([v,label]) => <option key={v} value={v}>{t(label)}</option>)}
-        </select>
-      </label>
-      {addition.access === 'admin' && <p>{t('staff.adminWarning')}</p>}
-    </div>}
-    {pending && <p>{t('staff.change')} {name(pending.member.participant_id)} {t('staff.to')} «{t(access[pending.role])}» {t('staff.everywhere')}
-      {pending.role === 'admin' && ' ' + t('staff.adminWarning')}</p>}
-    <div className="row wrap">
-      {editable && !pending && !addition && <button className="button" disabled={busy} onClick={() => setDraft([...rows,{role:'',person:''}])}>{t('staff.addRow')}</button>}
-      {editable && (draft || pending || addition) && <>
-        <button className="button primary" disabled={busy || (!!addition && !canAdd)} onClick={() => void save()}>{addition ? t('staff.addMember') : pending ? t('staff.confirm') : t('staff.save')}</button>
-        <button className="button" disabled={busy} onClick={() => {setPending(undefined);setAddition(undefined);setDraft(undefined);setError('');}}>{t('common.cancel')}</button>
-      </>}
-      <small>{t('staff.count')} · {members.length}</small>
+    <h2>{t('staff.matrix')}</h2>
+    <div className="staffing-wrap">
+      <table className="staffing team-matrix" aria-label={t('staff.matrix')}>
+        <thead><tr><th>{t('staff.role')}</th><th>{t('staff.person')}</th><th>{t('staff.permissions')}</th></tr></thead>
+        <tbody>
+          {owner && <tr><td>{t('team.roleOwner')}</td><td>{person(owner.participant_id)}</td><td>{t('team.roleOwner')}</td></tr>}
+          {rows.map((row, index) => {
+            const management = row.role === 'lead' || row.role === 'advisor';
+            const label = row.role ? t(roleLabels[row.role]) : t('staff.role');
+            const editableRow = management ? canAssignManagement : canEdit;
+            return <tr key={index}>
+              <td>{management || !canEdit ? label : <select value={row.role}
+                aria-label={t('staff.role') + ' ' + (index + 1)}
+                onChange={event => setDraft({ ...working, rows: rows.map((entry, i) => i === index
+                  ? { ...entry, role: event.target.value as Row['role'] } : entry) })}>
+                <option value="">—</option>
+                {roles.map(role => <option key={role} value={role}
+                  disabled={!!row.person && rows.some((r, i) => i !== index && r.person === row.person && r.role === role)}>
+                  {t(roleLabels[role])}
+                </option>)}
+              </select>}</td>
+              <td>{editableRow ? <div className="matrix-person">
+                {row.person && <Avatar size={30} name={name(row.person)} portrait={portrait(row.person)} />}
+                <select aria-label={t('staff.person') + ' — ' + label + ' ' + (index + 1)}
+                  disabled={!row.role} value={row.person} onChange={event => {
+                    const next = event.target.value;
+                    if (row.person && next && row.person !== next) {
+                      setReplacement({ index, old: row.person, next });
+                    } else changePerson(index, next);
+                  }}>
+                  <option value="">—</option>
+                  {row.person && !options.includes(row.person) && <option value={row.person} disabled>{name(row.person)}</option>}
+                  {options.map(id => <option key={id} value={id}
+                    disabled={!!unavailable(id) || !!candidates.find(p => p.id === id)?.disabled
+                      || rows.some((r, i) => i !== index && r.person === id && (r.role === row.role
+                        || (management && (r.role === 'lead' || r.role === 'advisor'))))}>
+                    {candidates.find(p => p.id === id)?.label ?? name(id)}
+                  </option>)}
+                </select>
+              </div> : row.person ? person(row.person) : '—'}</td>
+              <td>{permissions(row.person, index)}</td>
+            </tr>;
+          })}
+          {unassigned.map((id, i) => <tr key={id}><td>—</td><td>{person(id)}</td><td>{permissions(id, i + rows.length)}</td></tr>)}
+        </tbody>
+      </table>
     </div>
+    {error && <p role="alert">{error}</p>}
+    {editable && <div className="matrix-actions">
+      <Button disabled={busy} onClick={() => setDraft({ ...working, rows: [...rows, { role: '', person: '' }] })}>
+        {t('staff.addRole')}
+      </Button>
+      <Button disabled={busy} onClick={() => setAdding(true)}>{t('staff.addColleague')}</Button>
+      <Button className="matrix-save" variant="primary" pending={busy} disabled={!draft} onClick={() => void save()}>
+        {t('common.save')}
+      </Button>
+    </div>}
+    <Dialog open={adding} onClose={() => setAdding(false)} title={t('staff.addColleague')}>
+      {adding ? addContent(stageMember) : null}
+    </Dialog>
+    <ConfirmDialog open={!!replacement} title={t('staff.replaceTitle')}
+      description={replacement ? t('staff.replaceText').replace('{old}', name(replacement.old)).replace('{new}', name(replacement.next)) : ''}
+      confirmLabel={t('staff.replaceConfirm')} cancelLabel={t('common.cancel')}
+      onClose={() => setReplacement(undefined)} onConfirm={() => {
+        if (replacement) changePerson(replacement.index, replacement.next);
+        setReplacement(undefined);
+      }} />
   </section>;
 }

@@ -3,6 +3,8 @@ import type { TranslationKey } from '../i18n/ru';
 
 const REASON_KEYS: Record<string, TranslationKey> = {
   stale_version: 'error.stale_version',
+  stale_project_team: 'staff.conflict',
+  stale_management_settings: 'staff.conflict',
   stale_revision: 'error.stale_revision',
   invalid_transition: 'error.invalid_transition',
   invalid_state: 'error.invalid_state',

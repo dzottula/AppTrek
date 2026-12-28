@@ -67,13 +67,13 @@ describe('project management', () => {
       { id: 'p4', name: 'Peer', handle: 'peer', kind: 'human', eligible: true },
     ],
     management: {
-      lead_id: 'p2', lead_version: 3, advisor_id: null, advisor_version: 0,
+      lead_id: 'p2', lead_version: 3, advisor_id: 'p3', advisor_version: 1,
       policy_version: 7, mode: 'a1', effective_autonomy: 'a1',
       blockers: ['advisor_missing'], can_configure: true,
     },
   });
 
-  it('saves versioned roles, excludes the lead and reloads the effective ceiling', async () => {
+  it('saves versioned autonomy without changing assignments and reloads the effective ceiling', async () => {
     const user = userEvent.setup();
     const getProject = vi.fn().mockResolvedValue(project);
     const saveManagement = vi.fn().mockImplementation(async () => {
@@ -84,14 +84,11 @@ describe('project management', () => {
     });
     renderAt('/projects/p1/settings', settingsClient({ getProject, saveManagement }));
     await user.click(await screen.findByRole('button', { name: ru['pset.group.rules'] }));
-    const advisor = screen.getByRole('combobox', { name: ru['management.advisor'] });
-    expect(within(advisor).queryByText(/@lead/)).toBeNull();
-    expect(within(advisor).getByText(/@peer/)).toBeEnabled();
-    await user.selectOptions(advisor, 'p3');
+    expect(screen.queryByRole('combobox', { name: ru['management.advisor'] })).toBeNull();
     await user.selectOptions(screen.getByRole('combobox', { name: ru['management.mode'] }), 'a3');
     await user.click(screen.getByRole('button', { name: ru['management.save'] }));
     expect(saveManagement).toHaveBeenCalledWith('p1', {
-      advisor_id: 'p3', mode: 'a3', lead_version: 3, advisor_version: 0, policy_version: 7,
+      advisor_id: 'p3', mode: 'a3', lead_version: 3, advisor_version: 1, policy_version: 7,
     });
     expect(await screen.findByText(/A0 ·/)).toBeVisible();
     expect(screen.getByRole('button', { name: ru['management.save'] })).toBeDisabled();
@@ -103,13 +100,13 @@ describe('project management', () => {
     const saveManagement = vi.fn().mockRejectedValue(new ApiError(409, 'stale_management_settings', ''));
     renderAt('/projects/p1/settings', settingsClient({ getProject, saveManagement }));
     await user.click(await screen.findByRole('button', { name: ru['pset.group.rules'] }));
-    await user.selectOptions(screen.getByRole('combobox', { name: ru['management.advisor'] }), 'p4');
+    await user.selectOptions(screen.getByRole('combobox', { name: ru['management.mode'] }), 'a2');
     await user.click(screen.getByRole('button', { name: ru['management.save'] }));
     expect(await screen.findByText(ru['management.conflict'])).toBeVisible();
     getProject.mockResolvedValue({ ...project, role: 'admin',
       management: { ...project.management, can_configure: false } });
     await user.click(screen.getByRole('button', { name: ru['management.reload'] }));
-    expect(await screen.findByText(ru['management.title'])).toBeVisible();
+    expect(await screen.findByRole('region', { name: ru['management.title'] })).toBeVisible();
     expect(screen.queryByRole('combobox', { name: ru['management.advisor'] })).toBeNull();
     expect(saveManagement).toHaveBeenCalledTimes(1);
   });

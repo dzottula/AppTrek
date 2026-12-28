@@ -1,7 +1,7 @@
 """Versioned project leadership and shared low-risk commands."""
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.core.errors import DomainError
 from app.models.ai_profile import AIProfile
@@ -13,6 +13,7 @@ from app.models.project import Project
 from app.models.task import Task
 from app.services import tasks
 from app.services.audit import record_audit
+from app.services.auth import utcnow
 from app.services.stops import check_stop
 
 def deny(code="lead_not_authorized", status=403):
@@ -50,6 +51,17 @@ def lock_project(db, project_id):
     if not project or project.status != "active":
         deny("inactive_project", 409)
     return project
+
+
+def set_assignment(db, project, participant_id):
+    """Apply a validated lead assignment and revoke credentials bound to the old one."""
+    project.lead_id = participant_id
+    project.lead_version += 1
+    db.execute(update(ApiToken).where(
+        ApiToken.project_id == project.id,
+        ApiToken.lead_participant_id.is_not(None),
+        ApiToken.revoked_at.is_(None),
+    ).values(revoked_at=utcnow()))
 
 
 def eligible(db, project_id, participant_id, expected=None):

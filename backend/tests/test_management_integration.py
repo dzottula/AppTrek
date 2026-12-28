@@ -154,3 +154,49 @@ def test_concurrent_settings(client):
 
     with ThreadPoolExecutor(2) as pool:
         assert sorted(pool.map(send, ["a2", "a3"])) == [200, 409]
+
+
+def test_team_matrix_applies_roles_memberships_and_permissions_atomically(client, engine):
+    csrf, owner = _bootstrap(client)
+    project = _create_project(client, csrf)
+    path = "/api/v1/projects/" + project["id"]
+    manager = _create_participant(client, csrf)
+    advisor = _create_participant(client, csrf, handle="advisor", email="advisor@example.test")
+    unavailable = _create_participant(client, csrf, handle="stopped", email="stopped@example.test")
+
+    def get_team():
+        members = client.get(path + "/members").json()["members"]
+        return {row["participant_id"]: {"role": row["role"], "functions": row["functions"]} for row in members}
+
+    before = get_team()
+    state = client.get(path + "/management/state").json()
+    body = {
+        "expected": before,
+        "members": {**before, manager: {"role": "member", "functions": ["architect", "coder"]},
+                    advisor: {"role": "admin", "functions": ["reviewer"]}},
+        "lead_id": manager, "advisor_id": advisor,
+        **{key: state[key] for key in ("lead_version", "advisor_version", "policy_version")},
+    }
+    with engine.begin() as conn:
+        conn.execute(text("update participant set stopped=true where id=:id"), {"id": unavailable})
+    bad = {**body, "advisor_id": unavailable,
+           "members": {**body["members"], unavailable: {"role": "member", "functions": []}}}
+    assert client.put(path + "/team", headers=headers(csrf), json=bad).status_code == 409
+    assert get_team() == before
+    assert client.get(path + "/management/state").json() == state
+
+    saved = client.put(path + "/team", headers=headers(csrf), json=body)
+    assert saved.status_code == 200, saved.text
+    assert get_team() == body["members"]
+    current = client.get(path + "/management/state").json()
+    assert (current["lead_id"], current["advisor_id"]) == (manager, advisor)
+    assert client.get(path + "/management/channel").json()["lead_id"] == manager
+    assert current["lead_version"] == state["lead_version"] + 1
+    assert current["advisor_version"] == state["advisor_version"] + 1
+    assert client.put(path + "/team", headers=headers(csrf), json=body).status_code == 409
+
+    swapped = {**body, "expected": get_team(), "lead_id": advisor, "advisor_id": manager,
+               **{key: current[key] for key in ("lead_version", "advisor_version", "policy_version")}}
+    assert client.put(path + "/team", headers=headers(csrf), json=swapped).status_code == 200
+    assert get_team()[manager]["functions"] == ["architect", "coder"]
+    assert get_team()[owner]["role"] == "owner"

@@ -1,5 +1,5 @@
 import {useState} from 'react';
-import {assignLead, leadCommand} from '../api/client';
+import {leadCommand} from '../api/client';
 import type {Colleague, Project, Task, Participant, ProjectMember} from '../api/types';
 import {describeApiError} from '../api/errors';
 import {useApiClient, useAuth} from '../auth/AuthProvider';
@@ -7,14 +7,13 @@ import {useI18n} from '../i18n';
 
 export interface ProjectLeadRow {member:ProjectMember; participant:Participant|null; colleague?:Pick<Colleague,'name'|'status'>|null}
 
-export function ProjectLead({project, rows, refresh}:{
+export function ProjectLeadActions({project, rows, refresh}:{
   project:Project; rows:ProjectLeadRow[]; refresh:()=>Promise<void>
 }) {
   const {lang,t}=useI18n();
   const ru=lang==='ru';
   const client=useApiClient();
   const me=useAuth().session?.participant.id;
-  const [next,setNext]=useState('');
   const [note,setNote]=useState('');
   const [pending,setPending]=useState(false);
   const [title,setTitle]=useState('');
@@ -32,11 +31,6 @@ export function ProjectLead({project, rows, refresh}:{
     r.member.participant_id!==project.lead_id)
     .map(({member,participant})=><option key={member.participant_id} value={member.participant_id}>
       {label(member.participant_id)}{participant?.kind==='human'?' @'+participant.handle:''}</option>);
-  // Кандидаты в руководители берутся из lead_candidates: сервер помечает
-  // отключённых и архивных коллег eligible=false.
-  const candidates = project.lead_candidates?.filter(c=>c.eligible && c.id!==project.lead_id && c.id!==project.management?.advisor_id).map(c=>
-    <option key={c.id} value={c.id}>{c.name} @{c.handle} · {c.kind==='human'?(ru?'Человек':'Human'):
-      c.kind==='internal'?(ru?'Внутренний ИИ':'Internal AI'):(ru?'Внешний ИИ':'External AI')}</option>) ?? options;
   async function submit(job:()=>Promise<void>){
     setPending(true); setNote('');
     try {await job();}
@@ -46,23 +40,8 @@ export function ProjectLead({project, rows, refresh}:{
     }
     finally {setPending(false);}
   }
-  return <section className="card stack">
-    <h2>{ru?'Руководитель проекта':'Project lead'}</h2>
-    <strong>{project.lead_id?label(project.lead_id):(ru?'Владельцу нужно выбрать руководителя':'Owner selection required')}</strong>
-    <p className="hint">{ru?'Может создавать, планировать и запускать задачи низкого риска. Роль не даёт прав на приёмку и слияние.':'Can create, plan and start low-risk tasks. This role does not grant acceptance or merge permissions.'}</p>
-    {!project.archived && project.role==='owner' && <details>
-      <summary>{ru?'Передать руководство':'Transfer leadership'}</summary>
-      <div className="stack">
-        <p>{ru?'Выберите участника с правом работы в проекте. Наблюдателю сначала измените уровень доступа. Токены прежнего руководителя будут отозваны.':'Choose an active member. Promote viewers first. Previous lead tokens will be revoked.'}</p>
-        <select value={next} aria-label={ru?'Новый руководитель':'New lead'} onChange={e=>setNext(e.target.value)}>
-          <option value="">—</option>{candidates}</select>
-        {next && <button className="button primary" disabled={pending} onClick={()=>void submit(async()=>{
-          await assignLead(project.id,{previous:project.lead_id??null,version:project.lead_version??0,candidate:next});
-          setNext('');await refresh();
-        })}>{ru?'Подтвердить передачу':'Confirm transfer'} · {label(next)}</button>}
-      </div>
-    </details>}
-    {!project.archived && project.lead_id && project.lead_id===me &&
+  if (project.archived || !project.lead_id || project.lead_id !== me) return null;
+  return <div className="stack">
       <details onToggle={e=>{if(e.currentTarget.open)void submit(async()=>setTasks(await client.listTasks(project.id)));}}>
         <summary>{ru?'Управление задачами низкого риска':'Low-risk task actions'}</summary>
         <div className="stack">
@@ -81,7 +60,7 @@ export function ProjectLead({project, rows, refresh}:{
               setTasks(await client.listTasks(project.id));
             })}>{ru?'Подтвердить действие':'Confirm action'}</button>
         </div>
-      </details>}
+      </details>
     {note && <p role="status">{note}</p>}
-  </section>;
+  </div>;
 }

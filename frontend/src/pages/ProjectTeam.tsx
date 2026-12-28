@@ -1,4 +1,5 @@
 import { ProjectMatrix } from '../components/ProjectMatrix';
+import { ProjectLeadActions } from './ProjectLead';
 import {
   useCallback,
   useEffect,
@@ -18,9 +19,7 @@ import type {
 } from '../api/types';
 import { useApiClient } from '../auth/AuthProvider';
 import { COLLEAGUE_STATUS_KEY, colleagueStatusLabel } from '../app/colleagueStatus';
-import { ProjectLead } from './ProjectLead';
 import { useI18n } from '../i18n';
-import { ProjectManagement } from '../components/ProjectManagement';
 import type { TranslationKey } from '../i18n/ru';
 import { useEventReload } from '../app/useEventReload';
 import { useScopeGuard } from '../app/useScopeGuard';
@@ -135,8 +134,9 @@ export function ProjectTeam() {
   const [query, setQuery] = useState('');
 
   const [newParticipantId, setNewParticipantId] = useState('');
-  const [newRole, setNewRole] = useState<string>('member');
-  const [adding, setAdding] = useState(false);
+  const [newRole, setNewRole] = useState<(typeof ASSIGNABLE_ROLES)[number]>('member');
+  const [addMode, setAddMode] = useState<'existing' | 'invite'>('existing');
+  const [showArchived, setShowArchived] = useState(false);
   const [manageError, setManageError] = useState<string | null>(null);
 
   const [removeTarget, setRemoveTarget] = useState<TeamRow | null>(null);
@@ -385,9 +385,14 @@ export function ProjectTeam() {
     [t],
   );
 
+  const archivedIds = useMemo(() => new Set(rows.filter(row =>
+    row.member.archived || row.participant?.archived || row.colleague?.status === 'archived'
+  ).map(row => row.member.participant_id)), [rows]);
+
   const visibleRows = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return rows.filter((row) => {
+      if (!showArchived && archivedIds.has(row.member.participant_id)) return false;
       if (kindFilter !== 'all' && row.participant) {
         const isAi = row.participant.kind !== 'human';
         if ((kindFilter === 'ai') !== isAi) {
@@ -402,10 +407,10 @@ export function ProjectTeam() {
       }
       return true;
     });
-  }, [rows, kindFilter, query, nameOf, handleOf]);
+  }, [rows, kindFilter, query, nameOf, handleOf, showArchived, archivedIds]);
 
   // Кандидаты — неархивные участники, не входящие в проект. Коллега
-  // подписывается именем, @handle и типом; отключённый и архивный коллега
+  // подписывается именем, @handle и типом; отключённый коллега
   // остаётся в списке недоступным для выбора, с причиной в подписи.
   const candidates = useMemo<Candidate[]>(() => {
     if (participants === null || members === null) {
@@ -433,7 +438,7 @@ export function ProjectTeam() {
           disabled: blocked !== null,
           label: candidateLabel(participant, colleague, blocked, t),
         };
-      });
+      }).filter(candidate => candidate.colleague?.status !== 'archived');
   }, [participants, members, colleagues, colleagueOf, t]);
 
   const selectedCandidate = candidates.find(
@@ -470,36 +475,6 @@ export function ProjectTeam() {
   const reloadAfterAction = useCallback(async () => {
     await Promise.all([loadProject(), loadMembers(), loadParticipants()]);
   }, [loadProject, loadMembers, loadParticipants]);
-
-  async function onAddMember(event: FormEvent) {
-    event.preventDefault();
-    // Недоступного коллега (отключён, в архиве) добавить нельзя.
-    if (!id || !newParticipantId || !selectedCandidate || selectedCandidate.disabled) {
-      return;
-    }
-    if (!scopeMatches(scope)) {
-      return;
-    }
-    setAdding(true);
-    setManageError(null);
-    try {
-      await client.addProjectMember(id, newParticipantId, newRole);
-      if (!scopeMatches(scope)) {
-        return;
-      }
-      setNewParticipantId('');
-      await reloadAfterAction();
-    } catch (err) {
-      if (!scopeMatches(scope)) {
-        return;
-      }
-      setManageError(describeApiError(err, t).message);
-    } finally {
-      if (scopeMatches(scope)) {
-        setAdding(false);
-      }
-    }
-  }
 
   async function onRemoveMember() {
     if (!id || !removeTarget) {
@@ -604,13 +579,106 @@ export function ProjectTeam() {
           </p>
         </div>
       </div>
-      {members && <ProjectLead key={project.id} project={project} rows={rows} refresh={loadProject}/>}
-      {members && <ProjectManagement project={project} refresh={loadProject} />}
-      {members && id && <ProjectMatrix key={id + JSON.stringify(members)} projectId={id}
+      {members && <ProjectMatrix key={project.id} project={project}
         candidates={candidates.map(({participant, label, disabled}) => ({id: participant.id, label, disabled}))}
         members={members} name={personName}
-        unavailable={unavailableReason}
-        editable={canManage && !project.archived} refresh={reloadAfterAction}/>}
+        archived={archivedIds} unavailable={unavailableReason}
+        portrait={participantId => {
+          const participant = participants?.find(entry => entry.id === participantId);
+          const colleague = colleagueOf(participant ?? null);
+          return colleague ? portraitForColleague(colleague)
+            : participant ? portraitForParticipant(participant, colleagues ?? []) : undefined;
+        }}
+        editable={canManage && !project.archived} refresh={reloadAfterAction}
+        addContent={stage => (
+          <div className="stack">
+            <Tabs tabs={[
+              {id: 'existing', label: t('team.participant')},
+              {id: 'invite', label: t('team.invite')},
+            ]} active={addMode} ariaLabel={t('staff.addColleague')}
+              onChange={mode => setAddMode(mode as typeof addMode)} />
+            {addMode === 'existing' ? <>
+              {(catalogError || colleaguesError) && <ErrorState description={(catalogError ?? colleaguesError)!}
+                onRetry={() => void loadParticipants()} retryLabel={t('common.retry')} />}
+              {participants !== null && candidates.length === 0 && <p className="hint">{t('staff.noCandidates')}</p>}
+              <form className="form" onSubmit={event => {
+                event.preventDefault();
+                if (selectedCandidate && !selectedCandidate.disabled) {
+                  stage(newParticipantId, newRole);
+                  setNewParticipantId('');
+                }
+              }}>
+                <FormField label={t('team.participant')} htmlFor="team-add-participant">
+                  <select id="team-add-participant" value={newParticipantId}
+                    onChange={event => setNewParticipantId(event.target.value)}>
+                    <option value="">{t('team.selectParticipant')}</option>
+                    {candidates.map(candidate => <option key={candidate.participant.id}
+                      value={candidate.participant.id} disabled={candidate.disabled}>{candidate.label}</option>)}
+                  </select>
+                </FormField>
+                <FormField label={t('staff.permissions')} htmlFor="team-add-role">
+                  <select id="team-add-role" value={newRole}
+                    onChange={event => setNewRole(event.target.value as typeof newRole)}>
+                    {ASSIGNABLE_ROLES.map(role => <option key={role} value={role}>
+                      {t(PROJECT_ROLE_LABEL[role])}
+                    </option>)}
+                  </select>
+                </FormField>
+                <Button type="submit" variant="primary" disabled={!selectedCandidate || selectedCandidate.disabled}>
+                  {t('team.add')}
+                </Button>
+              </form>
+            </> : <>
+            <form className="form" onSubmit={onInvite}>
+              <FormField label={t('team.inviteEmail')} htmlFor="team-invite-email">
+                <input
+                  id="team-invite-email"
+                  type="email"
+                  value={inviteEmail}
+                  onChange={(event) => setInviteEmail(event.target.value)}
+                  required
+                />
+              </FormField>
+              <FormField label={t('team.inviteRole')} htmlFor="team-invite-role">
+                <select
+                  id="team-invite-role"
+                  value={inviteRole}
+                  onChange={(event) => setInviteRole(event.target.value)}
+                >
+                  {INVITABLE_ROLES.map((role) => (
+                    <option key={role} value={role}>
+                      {t(PROJECT_ROLE_LABEL[role])}
+                    </option>
+                  ))}
+                </select>
+              </FormField>
+              <Button type="submit" variant="primary" pending={inviting}>
+                {inviting ? t('team.inviting') : t('team.sendInvite')}
+              </Button>
+            </form>
+            {inviteError ? <ErrorState description={inviteError} /> : null}
+            {invitation ? (
+              <div className="notice" role="status">
+                <div>{t('team.inviteLink')}</div>
+                <code className="spec-body">{invitationLink()}</code>
+                <div className="muted">{t('team.inviteLinkHint')}</div>
+                <Button onClick={() => void copyText(invitationLink())}>
+                  {copied ? t('team.copied') : t('team.copy')}
+                </Button>
+                <div>{t('team.inviteToken')}</div>
+                <code className="spec-body" data-testid="invite-token">
+                  {invitation.token}
+                </code>
+                <div className="muted">{t('team.inviteTokenHint')}</div>
+                <Button onClick={() => void copyText(invitation.token)}>
+                  {copied ? t('team.copied') : t('team.copyToken')}
+                </Button>
+              </div>
+            ) : null}
+            </>}
+          </div>
+        )} />}
+      <ProjectLeadActions key={project.id} project={project} rows={rows} refresh={loadProject} />
       <div className="row-head">
         <h2>{t('staff.members')}</h2>
         <div className="tabs">
@@ -641,6 +709,10 @@ export function ProjectTeam() {
           ariaLabel={t('pt.search')}
           clearLabel={t('common.close')}
         />
+        {archivedIds.size > 0 && <label className="row">
+          <input type="checkbox" checked={showArchived} onChange={event => setShowArchived(event.target.checked)} />
+          {t('staff.showArchived')}
+        </label>}
         {participants !== null ? (
           <Tabs
             tabs={[
@@ -794,133 +866,7 @@ export function ProjectTeam() {
         pending={removing}
       />
 
-      {canManage ? (
-        <>
-          <section className="card" id="add-member">
-            <h2>{t('team.addMember')}</h2>
-            {participants === null ? (
-              <>
-                <p className="muted">{t('team.noParticipants')}</p>
-                {catalogError !== null || colleaguesError !== null ? (
-                  <ErrorState
-                    description={(catalogError ?? colleaguesError)!}
-                    onRetry={() => void loadParticipants()}
-                    retryLabel={t('common.retry')}
-                  />
-                ) : null}
-              </>
-            ) : (
-              <>
-                {/* DOG-01.5 Q1a: ошибка загрузки коллег (или проектного
-                    каталога) показывается рядом с формой — доступные люди
-                    остаются доступными для выбора. */}
-                {catalogError !== null || colleaguesError !== null ? (
-                  <ErrorState
-                    description={(catalogError ?? colleaguesError)!}
-                    onRetry={() => void loadParticipants()}
-                    retryLabel={t('common.retry')}
-                  />
-                ) : null}
-                {candidates.length === 0 ? (
-                  <p className="muted">{t('team.noParticipants')}</p>
-                ) : (
-                  <form className="form" onSubmit={onAddMember}>
-                    <FormField label={t('team.participant')} htmlFor="team-add-participant">
-                      <select
-                        id="team-add-participant"
-                        value={newParticipantId}
-                        onChange={(event) => setNewParticipantId(event.target.value)}
-                      >
-                        <option value="">{t('team.selectParticipant')}</option>
-                        {candidates.map((candidate) => (
-                          <option
-                            key={candidate.participant.id}
-                            value={candidate.participant.id}
-                            disabled={candidate.disabled}
-                          >
-                            {candidate.label}
-                          </option>
-                        ))}
-                      </select>
-                    </FormField>
-                    <FormField label={t('team.role')} htmlFor="team-add-role">
-                      <select
-                        id="team-add-role"
-                        value={newRole}
-                        onChange={(event) => setNewRole(event.target.value)}
-                      >
-                        {ASSIGNABLE_ROLES.map((role) => (
-                          <option key={role} value={role}>
-                            {t(PROJECT_ROLE_LABEL[role])}
-                          </option>
-                        ))}
-                      </select>
-                    </FormField>
-                    <Button
-                      type="submit"
-                      variant="primary"
-                      pending={adding}
-                      disabled={!selectedCandidate || selectedCandidate.disabled}
-                    >
-                      {adding ? t('team.adding') : t('team.add')}
-                    </Button>
-                  </form>
-                )}
-              </>
-            )}
-          </section>
 
-          <section className="card">
-            <h2>{t('team.invite')}</h2>
-            <form className="form" onSubmit={onInvite}>
-              <FormField label={t('team.inviteEmail')} htmlFor="team-invite-email">
-                <input
-                  id="team-invite-email"
-                  type="email"
-                  value={inviteEmail}
-                  onChange={(event) => setInviteEmail(event.target.value)}
-                  required
-                />
-              </FormField>
-              <FormField label={t('team.inviteRole')} htmlFor="team-invite-role">
-                <select
-                  id="team-invite-role"
-                  value={inviteRole}
-                  onChange={(event) => setInviteRole(event.target.value)}
-                >
-                  {INVITABLE_ROLES.map((role) => (
-                    <option key={role} value={role}>
-                      {t(PROJECT_ROLE_LABEL[role])}
-                    </option>
-                  ))}
-                </select>
-              </FormField>
-              <Button type="submit" variant="primary" pending={inviting}>
-                {inviting ? t('team.inviting') : t('team.sendInvite')}
-              </Button>
-            </form>
-            {inviteError ? <ErrorState description={inviteError} /> : null}
-            {invitation ? (
-              <div className="notice" role="status">
-                <div>{t('team.inviteLink')}</div>
-                <code className="spec-body">{invitationLink()}</code>
-                <div className="muted">{t('team.inviteLinkHint')}</div>
-                <Button onClick={() => void copyText(invitationLink())}>
-                  {copied ? t('team.copied') : t('team.copy')}
-                </Button>
-                <div>{t('team.inviteToken')}</div>
-                <code className="spec-body" data-testid="invite-token">
-                  {invitation.token}
-                </code>
-                <div className="muted">{t('team.inviteTokenHint')}</div>
-                <Button onClick={() => void copyText(invitation.token)}>
-                  {copied ? t('team.copied') : t('team.copyToken')}
-                </Button>
-              </div>
-            ) : null}
-          </section>
-        </>
-      ) : null}
     </div>
   );
 }

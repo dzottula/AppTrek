@@ -22,6 +22,7 @@ from app.api.v1.schemas import (
     RoleChange, LeadCommand,
     MembershipUpsertRequest,
     ProjectFunctionsRequest,
+    ProjectTeamRequest,
     ProjectArchiveRequest,
     ProjectCreateRequest,
     ProjectOwnerTransferRequest,
@@ -33,7 +34,9 @@ from app.models.participant import Participant
 from app.models.project import Project
 from app.services.audit import record_audit
 from app.services import management, project_lead as lead
-from app.models.auth import ApiToken
+from app.models.gateway import Colleague
+from app.models.instance_settings import InstanceSettings
+from app.policy.engine import latest_policy
 from app.services.stops import check_stop
 from app.services.auth import utcnow
 from app.services.membership import (
@@ -187,6 +190,103 @@ def set_functions(
             member.functions = functions
     db.commit()
     return {"members": [membership_dict(m) for m in members]}
+
+
+@router.put("/projects/{project_id}/team")
+def save_project_team(
+    project_id: uuid.UUID,
+    body: ProjectTeamRequest,
+    request: Request,
+    principal: Principal = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> dict:
+    enforce_scope(principal, "projects:members:write")
+    _require_project_admin(db, principal, project_id)
+    if principal.auth_kind != "session":
+        lead.deny()
+    actor = principal.participant_id
+    db.scalar(select(InstanceSettings.id).where(InstanceSettings.id == 1).with_for_update(read=True))
+    project = lead.lock_project(db, project_id)
+    _require_project_admin(db, principal, project_id)
+    lead.check_actor(db, project_id, actor)
+    policy = latest_policy(db, project_id)
+    if (body.lead_version, body.advisor_version, body.policy_version) != (
+        project.lead_version, project.advisor_version, policy.version if policy else 0
+    ):
+        lead.deny("stale_management_settings", 409)
+
+    active = {m.participant_id: m for m in db.scalars(select(Membership).where(
+        Membership.scope_kind == "project", Membership.scope_id == project_id,
+        Membership.archived_at.is_(None),
+    ).order_by(Membership.participant_id).with_for_update().execution_options(populate_existing=True))}
+    current = {pid: {"role": m.role, "functions": m.functions} for pid, m in active.items()}
+    if current != {pid: member.model_dump() for pid, member in body.expected.items()}:
+        lead.deny("stale_project_team", 409)
+    if not active.keys() <= body.members.keys():
+        lead.deny("invalid_project_team", 422)
+    if {pid for pid, member in body.members.items() if member.role == "owner"} != {
+        pid for pid, member in active.items() if member.role == "owner"
+    }:
+        lead.deny("management_owner_required")
+    if body.lead_id is not None and body.lead_id == body.advisor_id:
+        lead.deny("management_role_conflict", 409)
+
+    lead_changed = project.lead_id != body.lead_id
+    advisor_changed = project.advisor_id != body.advisor_id
+    if lead_changed or advisor_changed:
+        management.authorize_change(db, project_id, principal.participant)
+    for pid in (body.lead_id, body.advisor_id):
+        if pid is not None and (pid not in body.members or body.members[pid].role == "viewer"):
+            lead.deny("lead_membership_conflict", 409)
+
+    changes = {pid: member for pid, member in body.members.items()
+               if member.model_dump() != current.get(pid)}
+    for pid, member in sorted(changes.items()):
+        previous = active.get(pid)
+        if previous is None or set(member.functions) - set(previous.functions) or member.role != previous.role:
+            colleague = db.scalar(select(Colleague).where(Colleague.participant_id == pid)
+                                  .with_for_update(read=True).execution_options(populate_existing=True))
+            lead.check_actor(db, project_id, pid)
+            if colleague is not None and colleague.status != "active":
+                lead.deny("invalid_candidate", 409)
+        if member.role != "viewer":
+            active[pid] = upsert_membership(db, participant_id=pid, scope_kind="project",
+                                           scope_id=project_id, role=member.role, now=utcnow())
+
+    if lead_changed and body.lead_id is not None:
+        lead.eligible(db, project_id, body.lead_id)
+    if advisor_changed and body.advisor_id is not None:
+        lead.eligible(db, project_id, body.advisor_id)
+
+    previous_lead, previous_advisor = project.lead_id, project.advisor_id
+    if advisor_changed:
+        project.advisor_id = body.advisor_id
+        project.advisor_version += 1
+    if lead_changed:
+        lead.set_assignment(db, project, body.lead_id)
+    for pid, member in changes.items():
+        if member.role == "viewer":
+            active[pid] = upsert_membership(db, participant_id=pid, scope_kind="project",
+                                           scope_id=project_id, role="viewer", now=utcnow())
+        active[pid].functions = list(dict.fromkeys(member.functions))
+        _audit(db, request, action="project.member.matrix", result="allow", actor=actor,
+               project_id=project_id, target=pid,
+               details={"before": current.get(pid), "after": member.model_dump()})
+    for changed, role, before, after in (
+        (lead_changed, "lead", previous_lead, body.lead_id),
+        (advisor_changed, "advisor", previous_advisor, body.advisor_id),
+    ):
+        if changed:
+            record_audit(db, action=f"management.{role}.assign", result="allow",
+                         actor_participant_id=actor, project_id=project_id,
+                         target_type="project", target_id=str(project_id),
+                         request_id=request_id_var.get(), ip=client_ip(request),
+                         details={"previous": str(before) if before else None,
+                                  "candidate": str(after) if after else None})
+    if changes or lead_changed or advisor_changed:
+        management.notify_change(db, project)
+    db.commit()
+    return {"members": [membership_dict(m) for m in active.values()]}
 
 
 @router.post("/projects/{project_id}/members", status_code=201)
@@ -490,7 +590,6 @@ def archive_project(
 @router.put("/projects/{project_id}/lead")
 def transfer_lead(project_id: uuid.UUID, body: RoleChange, request: Request,
                   principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
-    from sqlalchemy import update
     _require_project_admin(db, principal, project_id)
     if principal.auth_kind != "session":
         lead.deny()
@@ -506,11 +605,8 @@ def transfer_lead(project_id: uuid.UUID, body: RoleChange, request: Request,
         lead.deny("invalid_candidate", 409)
     if body.candidate == project.advisor_id:
         lead.deny("management_role_conflict", 409)
-    project.lead_id = lead.eligible(db, project_id, body.candidate).id
-    project.lead_version += 1
+    lead.set_assignment(db, project, lead.eligible(db, project_id, body.candidate).id)
     management.notify_change(db, project)
-    db.execute(update(ApiToken).where(ApiToken.project_id == project_id,
-               ApiToken.lead_participant_id.is_not(None), ApiToken.revoked_at.is_(None)).values(revoked_at=utcnow()))
     record_audit(db, action="lead.transfer", result="allow", actor_participant_id=principal.participant_id,
                  project_id=project_id, target_type="participant", target_id=str(project.lead_id),
                  details={"previous": str(body.previous) if body.previous else None,
