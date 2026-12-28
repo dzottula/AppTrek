@@ -75,6 +75,23 @@ class ProjectFunctionsRequest(BaseModel):
     functions: dict[uuid.UUID, list[FunctionName]]
 
 
+class ProjectTeamMember(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    role: Literal["owner", "admin", "member", "viewer"]
+    functions: list[FunctionName]
+
+
+class ProjectTeamRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected: dict[uuid.UUID, ProjectTeamMember]
+    members: dict[uuid.UUID, ProjectTeamMember]
+    lead_id: uuid.UUID | None
+    advisor_id: uuid.UUID | None
+    lead_version: int
+    advisor_version: int
+    policy_version: int
+
+
 class MembershipUpsertRequest(BaseModel):
     initial_function: FunctionName | None = None
     require_new: bool = False
