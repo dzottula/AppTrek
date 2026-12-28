@@ -967,6 +967,8 @@ html[data-theme='light'] .ds {
   gap: var(--sp-4);
   max-width: calc(100vw - 32px);
   pointer-events: none;
+  /* регион рендерится с классом .ds (область токенов) и не рисует фон */
+  background: transparent;
 }
 
 .ds-toast {

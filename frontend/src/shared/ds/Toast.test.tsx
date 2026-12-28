@@ -35,6 +35,10 @@ describe('Toast', () => {
     expect(
       screen.getByRole('button', { name: 'Закрыть уведомление' }),
     ).toBeInTheDocument();
+    // регион тостов несёт класс .ds — область токенов дизайн-системы
+    expect(screen.getByRole('status').closest('.ds-toast-region')).toHaveClass(
+      'ds',
+    );
   });
 
   it('auto-hides success after 3000 ms and supports manual close', () => {

@@ -43,6 +43,8 @@ describe('Dialog', () => {
     );
     expect(dialog.getAttribute('aria-describedby')).toBeTruthy();
     expect(document.querySelector('.ds-overlay')).not.toBeNull();
+    // корень портала несёт класс .ds — область токенов дизайн-системы
+    expect(dialog.closest('.ds')).not.toBeNull();
   });
 
   it('renders nothing while closed', () => {

@@ -33,6 +33,8 @@ describe('Drawer', () => {
     expect(drawer).toHaveAttribute('aria-modal', 'true');
     expect(drawer).toHaveClass('ds-drawer');
     expect(document.querySelector('.ds-overlay--drawer')).not.toBeNull();
+    // корень портала несёт класс .ds — область токенов дизайн-системы
+    expect(drawer.closest('.ds')).not.toBeNull();
   });
 
   it('renders nothing while closed', () => {

@@ -464,7 +464,8 @@
   align-items: center;
   gap: var(--sp-4);
   margin-left: auto;
-  flex: none;
+  min-width: 0;
+  flex: 0 1 auto;
 }
 
 .kit-demo-topbar-search {
@@ -475,6 +476,7 @@
   display: flex;
   align-items: center;
   gap: var(--sp-4);
+  min-width: 0;
 }
 
 .kit-demo-content {
@@ -530,6 +532,11 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--sp-7);
   align-items: start;
+}
+
+/* карточка не раздувает grid-трек по min-content (переполнение на узких экранах) */
+.kit-demo-grid > * {
+  min-width: 0;
 }
 
 /* этапы плана */
@@ -628,9 +635,12 @@
 }
 
 .kit-task-row .kit-task-assignee {
-  flex: none;
+  min-width: 0;
+  flex: 0 1 auto;
   max-width: 180px;
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--text-xs);
   color: var(--muted);
 }
@@ -645,6 +655,7 @@
   display: flex;
   align-items: flex-start;
   gap: var(--sp-4);
+  min-width: 0;
 }
 
 .kit-feed-body {
@@ -656,6 +667,7 @@
   font-size: var(--text-sm);
   line-height: var(--leading-sm);
   color: var(--ink);
+  overflow-wrap: anywhere;
 }
 
 .kit-feed-meta {
@@ -850,6 +862,12 @@
 
 /* ---------- адаптив стенда ---------- */
 
+@media (max-width: 1100px) {
+  .kit-demo-topbar-search {
+    display: none;
+  }
+}
+
 @media (max-width: 900px) {
   .kit-demo-sidebar {
     display: none;
@@ -857,10 +875,6 @@
 
   .kit-demo-topbar {
     padding: 0 var(--sp-8);
-  }
-
-  .kit-demo-topbar-search {
-    display: none;
   }
 
   .kit-demo-content,
@@ -905,5 +919,9 @@
 
   .kit-demo-actions .ds-btn--secondary {
     display: none;
+  }
+
+  .kit-task-row {
+    flex-wrap: wrap;
   }
 }

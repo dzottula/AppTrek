@@ -37,7 +37,7 @@ export function Dialog({
 
   return createPortal(
     <div
-      className="ds-overlay"
+      className="ds ds-overlay"
       onMouseDown={(event) => {
         if (closeOnOverlay && event.target === event.currentTarget) {
           onClose();

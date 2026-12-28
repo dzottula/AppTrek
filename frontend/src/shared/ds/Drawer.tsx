@@ -30,7 +30,7 @@ export function Drawer({
 
   return createPortal(
     <div
-      className="ds-overlay ds-overlay--drawer"
+      className="ds ds-overlay ds-overlay--drawer"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
           onClose();
