@@ -389,6 +389,7 @@ def build_step_manifest(
     now: datetime,
     token_limit: int,
     answer_reserve: int | None = None,
+    source_items: list[dict] | None = None,
 ) -> tuple[ContextManifest, bool]:
     """Record the manifest for one model call and report context overflow.
 
@@ -458,7 +459,8 @@ def build_step_manifest(
                     )
                 ).hexdigest(),
                 "chars": system_chars + history_chars + tool_chars,
-            }
+            },
+            *(source_items or []),
         ],
         dropped_items=[],
         breakdown=breakdown,

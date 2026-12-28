@@ -202,10 +202,10 @@ def handle_job(db: Session, job, *, settings):
                 from app.services import management_plan
                 row = db.get(ManagementConsultation, run.management_consultation_id)
                 messages, manifest_items = management_plan.model_messages(row, run.management_step, revision)
-                manifest, overflow = context.build_step_manifest(
+                _, overflow = context.build_step_manifest(
                     db, run=run, step=1, messages=messages, tools=None, revision=revision,
-                    settings=settings, now=utcnow(), token_limit=limit, answer_reserve=reserve)
-                manifest.items = manifest_items
+                    settings=settings, now=utcnow(), token_limit=limit, answer_reserve=reserve,
+                    source_items=manifest_items)
             else:
                 manifest, messages = context.build_context(
                     db, run=run, colleague=colleague, revision=revision, discussion=thread,
