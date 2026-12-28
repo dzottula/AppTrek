@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { managementChat } from '../api/client';
 import type { TaskBatch } from '../api/types';
 import { useI18n } from '../i18n';
+import { useManagementUpdates } from '../realtime/EventStreamProvider';
 
 type Props = {
   projectId: string;
@@ -20,26 +21,32 @@ export function ProjectTaskBatch({ projectId, revisionId, progressVersion, owner
   const [error, setError] = useState(false);
   const [pending, setPending] = useState(false);
   const busy = useRef(false);
+  const reads = useRef(0);
+  const pollRef = useRef<() => void>(() => {});
+  useManagementUpdates(projectId, () => pollRef.current());
 
   useEffect(() => {
     let live = true;
     async function refresh() {
       if (busy.current) return;
+      const read = ++reads.current;
       try {
         const next = await managementChat.latestBatch(projectId);
-        if (live && !busy.current) setBatch(next);
+        if (live && read === reads.current && !busy.current) setBatch(next);
       } catch {
-        if (live && !busy.current) setBatch(null);
+        if (live && read === reads.current && !busy.current) setBatch(null);
       }
     }
+    pollRef.current = () => void refresh();
     void refresh();
     const timer = window.setInterval(() => void refresh(), 4000);
-    return () => { live = false; window.clearInterval(timer); };
+    return () => { live = false; pollRef.current = () => {}; window.clearInterval(timer); };
   }, [projectId]);
 
   async function send(operation: () => Promise<TaskBatch>) {
     if (busy.current) return;
     busy.current = true;
+    ++reads.current;
     setError(false);
     setPending(true);
     try {

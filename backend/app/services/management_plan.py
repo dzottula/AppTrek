@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 import uuid
+from datetime import timedelta
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError, model_validator
@@ -18,6 +19,7 @@ from app.models.project import Project
 from app.models.task import Task
 from app.services import context as context_service, documents as documents_service
 from app.services import management_chat
+from app.services.auth import utcnow
 
 
 class Stage(BaseModel):
@@ -217,6 +219,44 @@ def latest(db: Session, project_id: uuid.UUID):
     return db.scalar(select(ManagementConsultation).where(
         ManagementConsultation.project_id == project_id
     ).order_by(ManagementConsultation.created_at.desc(), ManagementConsultation.id.desc()).limit(1))
+
+
+ADVISOR_WAIT_STATES = ("awaiting_opinion", "awaiting_reply")
+
+
+def human_advisor_overdue(db, row, settings):
+    if row.state not in ADVISOR_WAIT_STATES:
+        return False
+    advisor = db.get(Participant, row.advisor_id)
+    return bool(advisor and advisor.kind == "human"
+                and row.updated_at + timedelta(minutes=settings.management_advisor_wait_minutes) <= utcnow())
+
+
+def expire_advisor_waits(db, settings, now):
+    """Escalate only human waits. A saved model result stays recoverable."""
+    cutoff = now - timedelta(minutes=settings.management_advisor_wait_minutes)
+    overdue = (select(ManagementConsultation.project_id)
+               .join(Participant, Participant.id == ManagementConsultation.advisor_id)
+               .where(Participant.kind == "human", ManagementConsultation.state.in_(ADVISOR_WAIT_STATES),
+                      ManagementConsultation.updated_at <= cutoff))
+    projects = list(db.scalars(select(Project.id).where(Project.id.in_(overdue)).order_by(Project.id)
+                               .limit(25).with_for_update(skip_locked=True)))
+    if not projects:
+        return
+    for row in db.scalars(select(ManagementConsultation).where(
+        ManagementConsultation.project_id.in_(projects),
+        ManagementConsultation.project_id.in_(overdue),
+        ManagementConsultation.state.in_(ADVISOR_WAIT_STATES),
+        ManagementConsultation.updated_at <= cutoff,
+    )):
+        from app.services.audit import record_audit
+
+        row.state, row.error_code, row.expected_actor_id = "blocked", "advisor_timeout", None
+        management_chat.notify(db, row.project_id)
+        record_audit(db, action="management.consultation.timeout", result="deny",
+                     project_id=row.project_id, target_type="management_consultation",
+                     target_id=str(row.id), reason="advisor_timeout")
+    db.commit()
 
 
 def public_state(row: ManagementConsultation | None):

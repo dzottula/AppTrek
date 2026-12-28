@@ -13,6 +13,7 @@ from app.api.v1.serializers import message_dict, model_run_dict
 from app.config import Settings
 from app.models.collab import Message
 from app.models.colleague_runtime import ColleagueRun
+from app.models.gateway import Colleague, ModelRun
 from app.models.participant import Participant
 from app.models.pipeline import Job
 from app.models.management import ManagementConsultation, ManagementTaskBatch, PlanRevision
@@ -106,6 +107,32 @@ def project_messages(db, messages):
             for message in messages]
 
 
+def managed_usage(result):
+    if result is None:
+        return None
+    usage = model_run_dict(result)
+    return {k: usage[k] for k in (
+        "id", "status", "prompt_tokens", "completion_tokens", "cost_amount",
+        "currency", "latency_ms", "cost_unknown", "error_code")}
+
+
+def consultation_state(db, consultation):
+    state = management_plan.public_state(consultation)
+    if state is None:
+        return None
+    runs = db.execute(select(ColleagueRun, Colleague.participant_id, ModelRun)
+                      .outerjoin(Colleague, Colleague.id == ColleagueRun.colleague_id)
+                      .outerjoin(ModelRun, ModelRun.management_run_id == ColleagueRun.id)
+                      .where(ColleagueRun.management_consultation_id == consultation.id)
+                      .order_by(ColleagueRun.created_at, ColleagueRun.id))
+    state["steps"] = [{"id": str(run.id), "step": run.management_step, "status": run.status,
+                       "actor_id": str(actor) if actor else None,
+                       "created_at": run.created_at.isoformat(),
+                       "usage": managed_usage(result)}
+                      for run, actor, result in runs]
+    return state
+
+
 def turn_state(db, project, run):
     job = db.get(Job, run.management_job_id) if run.management_job_id else None
     status, reason = run.status, run.error_code
@@ -120,16 +147,12 @@ def turn_state(db, project, run):
     consultation = (db.get(ManagementConsultation, run.management_consultation_id)
                     if run.management_consultation_id else None)
     batch = db.get(ManagementTaskBatch, run.management_batch_id) if run.management_batch_id else None
-    usage = model_run_dict(result) if result else None
-    if usage:
-        usage = {k: usage[k] for k in (
-            "id", "status", "prompt_tokens", "completion_tokens", "cost_amount",
-            "currency", "latency_ms", "cost_unknown", "error_code")}
+    usage = managed_usage(result)
     return {"id": str(run.id), "generation": str(run.management_job_id) if run.management_job_id else None,
             "status": status,
             "reason": reason, "usage": usage,
             "can_resume": status == "blocked" and run.lead_version == project.lead_version
-            and reason not in ("stale_assignment", "config_changed", "stale_owner_request")
+            and reason in ("turn_stopped", "worker_interrupted")
             and (consultation is None or consultation.state not in ("proposed", "blocked", "cancelled"))
             and (batch is None or batch.state == "preparing")
             and (run.dispatch_at is None or bool(result and result.management_answer))
@@ -157,7 +180,7 @@ def read_channel(project_id: uuid.UUID, before: int | None = Query(None, ge=1),
             "lead_version": project.lead_version, "owner": owner,
             "lead_id": project.lead_id, "is_lead": actor == project.lead_id,
             "active": project.status == "active",
-            "consultation": management_plan.public_state(management_plan.latest(db, project.id)),
+            "consultation": consultation_state(db, management_plan.latest(db, project.id)),
             "messages": project_messages(db, messages[:50][::-1]),
             "before": messages[49].number if len(messages) > 50 else None,
             "turn": turn_state(db, project, latest) if latest else None}
@@ -218,7 +241,17 @@ def read_plan_proposal(project_id: uuid.UUID, principal: Principal = Depends(get
                        db: Session = Depends(get_db)):
     actor = session_actor(principal)
     project, _ = chat.access(db, project_id, actor)
-    return management_plan.public_state(management_plan.latest(db, project.id))
+    return consultation_state(db, management_plan.latest(db, project.id))
+
+
+@router.get("/consultations/{consultation_id}")
+def read_consultation(project_id: uuid.UUID, consultation_id: uuid.UUID,
+                      principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    project, _ = chat.access(db, project_id, session_actor(principal))
+    row = db.get(ManagementConsultation, consultation_id)
+    if row is None or row.project_id != project.id:
+        chat.deny("not_found", 404)
+    return consultation_state(db, row)
 
 
 def plan_state(db, project, before=None):
@@ -255,6 +288,7 @@ def project_batch(db, project, batch_id):
 def batch_reply(db, batch, guard, *, status=200):
     result = task_batches.view(batch)
     idempotency.store(db, guard, status=status, body=result)
+    chat.notify(db, batch.project_id)
     db.commit()
     return result
 
@@ -454,6 +488,10 @@ def cancel_consultation(project_id: uuid.UUID, consultation_id: uuid.UUID, reque
         return replay["body"]
     if row.state not in ("proposed", "blocked", "cancelled"):
         row.state, row.error_code, row.expected_actor_id = "cancelled", "owner_cancelled", None
+        for run in db.scalars(select(ColleagueRun).where(
+                ColleagueRun.management_consultation_id == row.id, ColleagueRun.status.in_(chat.ACTIVE))):
+            run.status, run.error_code = "blocked", "owner_cancelled"
+        chat.notify(db, project_id)
     result = management_plan.public_state(row)
     idempotency.store(db, guard, status=200, body=result)
     record_audit(db, action="management.consultation.cancel", result="allow", actor_participant_id=actor,
@@ -464,7 +502,8 @@ def cancel_consultation(project_id: uuid.UUID, consultation_id: uuid.UUID, reque
 
 @router.get("/consultation-input")
 def read_consultation_input(project_id: uuid.UUID,
-                            principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+                            principal: Principal = Depends(get_principal), db: Session = Depends(get_db),
+                            settings: Settings = Depends(get_settings)):
     actor = session_actor(principal)
     row = management_plan.latest(db, project_id)
     member = active_membership(db, participant_id=actor, scope_kind="project", scope_id=project_id)
@@ -473,6 +512,8 @@ def read_consultation_input(project_id: uuid.UUID,
         chat.deny("not_found", 404)
     project = db.get(Project, project_id)
     management_plan.stop_versions(db, row, project)
+    if management_plan.human_advisor_overdue(db, row, settings):
+        chat.deny("advisor_timeout")
     current_step = "opinion" if row.state == "awaiting_opinion" else "reply"
     payload = row.draft if current_step == "opinion" else row.clarification
     return {"id": str(row.id), "state": row.state, "step": current_step,
@@ -511,6 +552,8 @@ def respond_to_consultation(project_id: uuid.UUID, consultation_id: uuid.UUID,
     if allowed.decision != "allow":
         chat.deny(allowed.reason_code)
     management_plan.stop_versions(db, row, project)
+    if management_plan.human_advisor_overdue(db, row, settings):
+        chat.deny("advisor_timeout")
     step = {"drafting": "draft", "awaiting_opinion": "opinion", "awaiting_initiator": "decide",
             "awaiting_reply": "reply", "awaiting_final": "final"}.get(row.state)
     if step is None:
@@ -592,14 +635,6 @@ def control(project_id: uuid.UUID, run_id: uuid.UUID, command: Literal["stop", "
         chat.deny("stale_turn_generation")
     if command == "stop" and state["status"] in (*chat.ACTIVE, "waiting_for_lead"):
         run.status, run.error_code = "blocked", "turn_stopped"
-        if run.management_batch_id:
-            batch = db.get(ManagementTaskBatch, run.management_batch_id)
-            if batch and batch.state == "preparing":
-                batch.state, batch.error_code = "cancelled", "turn_stopped"
-        if run.management_consultation_id:
-            row = db.get(ManagementConsultation, run.management_consultation_id, with_for_update=True)
-            if row is not None:
-                row.state, row.error_code, row.expected_actor_id = "cancelled", "turn_stopped", None
     if command == "resume":
         if state["status"] in chat.ACTIVE and run.error_code is None:
             return state
@@ -609,14 +644,8 @@ def control(project_id: uuid.UUID, run_id: uuid.UUID, command: Literal["stop", "
         if not state["can_resume"] or latest != run.id or (current and current.id != run.id):
             chat.deny("turn_cannot_resume")
         chat.check_turn(db, project, run)
-        if run.management_consultation_id:
-            row = db.get(ManagementConsultation, run.management_consultation_id, with_for_update=True)
-            step_state = {"draft": "drafting", "opinion": "awaiting_opinion", "decide": "awaiting_initiator",
-                          "reply": "awaiting_reply", "final": "awaiting_final"}.get(run.management_step)
-            if row is None or step_state is None or row.state in ("proposed", "cancelled"):
-                chat.deny("turn_cannot_resume")
-            row.state, row.error_code = step_state, None
         chat.queue(db, run, settings)
+    chat.notify(db, project_id)
     record_audit(db, action=f"management.turn.{command}", result="allow",
                  actor_participant_id=actor, project_id=project.id,
                  target_type="colleague_run", target_id=str(run.id))

@@ -206,6 +206,9 @@ def run_once(
         "publication_reconcile_jobs": 0,
     }
     with session_factory() as db:
+        from app.services.management_plan import expire_advisor_waits
+
+        expire_advisor_waits(db, settings, moment)
         counters["expired_leases"] = jobs.reconcile_expired_leases(
             db, now=moment
         )

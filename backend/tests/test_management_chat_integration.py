@@ -315,8 +315,9 @@ def test_malformed_plan_response_is_blocked_without_publishing_a_proposal(
     assert state["error"] == "invalid_management_json"
 
 
+@pytest.mark.parametrize("expire", [False, True])
 def test_human_advisor_receives_limited_input_and_replies_as_self(
-    client, csrf_and_owner, session_factory, settings, gateway, engine,
+    client, csrf_and_owner, session_factory, settings, gateway, engine, expire,
 ):
     csrf, owner = csrf_and_owner
     project = _create_project(client, csrf)
@@ -351,6 +352,20 @@ def test_human_advisor_receives_limited_input_and_replies_as_self(
     incoming = client.get(channel + "/consultation-input")
     assert incoming.status_code == 200, incoming.text
     assert incoming.json()["step"] == "opinion"
+    if expire:
+        from datetime import timedelta
+        from app.services.auth import utcnow
+        from app.worker import run_once
+
+        assert client.get(channel + f"/consultations/{consultation_id}").status_code == 404
+        run_once(session_factory, settings=settings, worker_id="timeout-test",
+                 now=utcnow() + timedelta(minutes=settings.management_advisor_wait_minutes + 1))
+        assert client.get(channel + "/consultation-input").status_code == 404
+        _login(client, email="owner@example.com", password="correct horse battery staple")
+        expired = client.get(channel + f"/consultations/{consultation_id}").json()
+        assert expired["state"] == "blocked" and expired["error"] == "advisor_timeout"
+        assert expired["proposal"] is None and len(gateway.calls) == 1
+        return
     opinion = _plan_envelope(consultation_id, "opinion", "opinion", {
         "summary": "The scope is feasible.", "findings": [],
     })
@@ -771,3 +786,179 @@ def test_batch_a2_can_apply_low_risk_work_after_explicit_owner_request(
     assert result["state"] == "applied", result
     assert result["result"]["actor_id"] == state["lead_id"]
     assert result["result"]["decision"]["autonomy"] == "a2"
+
+
+def test_mgt_end_to_end_restarts_after_advisor_journal_and_rejects_old_window_batch(
+    client, csrf_and_owner, session_factory, settings, gateway, engine, monkeypatch,
+):
+    from decimal import Decimal
+    from app.services import jobs
+
+    csrf, owner = csrf_and_owner
+    pid, channel, lead_version = _plan_project(client, csrf, owner)
+    with engine.begin() as conn:
+        conn.execute(text("update model_config set cost_input_per_1k=1, cost_output_per_1k=2"))
+        conn.execute(text("insert into model_budget (id, scope, scope_id, limit_amount) "
+                          "values (gen_random_uuid(), 'project', :pid, 100)"), {"pid": pid})
+    question = {"body": "What work should we prioritise?", "intent": "request_reply", "lead_version": lead_version}
+    gateway.queue = [{"content": "Start with a bounded first increment."}]
+    assert client.post(channel + "/messages", headers=headers(csrf), json=question).status_code == 201
+    _run_worker(session_factory, settings, gateway)
+    chat = client.get(channel).json()
+    assert len(chat["messages"]) == 2 and chat["turn"]["status"] == "completed"
+    same_key = headers(csrf)
+    request = {"request": "Draft the first increment.", "lead_version": lead_version}
+    started = client.post(channel + "/plan-proposals", headers=same_key, json=request)
+    assert started.status_code == 202, started.text
+    assert client.post(channel + "/plan-proposals", headers=same_key, json=request).json() == started.json()
+    consultation_id = started.json()["id"]
+    draft = _draft_payload()
+    final = {"plan": draft, "reason": "Reviewed", "dispositions": [], "rationale": "Ready for review."}
+    gateway.queue = [
+        {"content": _plan_envelope(consultation_id, "draft", "draft", draft)},
+        {"content": _plan_envelope(consultation_id, "opinion", "opinion", {"summary": "Feasible", "findings": []})},
+        {"content": _plan_envelope(consultation_id, "decide", "final", final)},
+    ]
+    complete = gateway_service.complete
+    stopped = {}
+
+    def stop_after_advisor_journal(*args, **kwargs):
+        result = complete(*args, **kwargs)
+        if len(gateway.calls) == 3:
+            latest = client.get(channel).json()["turn"]
+            path = channel + f"/turns/{latest['id']}"
+            command = {"generation": latest["generation"]}
+            pause = client.post(path + "/stop", headers=headers(csrf), json=command)
+            assert pause.status_code == 200 and pause.json()["can_resume"], pause.text
+            stopped.update(path=path, command=command, usage_id=latest["usage"]["id"])
+            raise SystemExit("worker restart after advisor journal")
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gateway_service, "complete", stop_after_advisor_journal)
+        with pytest.raises(SystemExit):
+            _run_worker(session_factory, settings, gateway)
+    paused = client.get(channel + f"/consultations/{consultation_id}").json()
+    assert paused["state"] == "awaiting_opinion" and paused["opinion"] is None
+    assert paused["steps"][-1]["usage"]["id"] == stopped["usage_id"]
+    assert client.get(channel + "/plans").json()["active"] is None
+    assert client.post(stopped["path"] + "/resume", headers=headers(csrf), json=stopped["command"]).status_code == 200
+    # The former job can reappear with an expired lease. Its generation no longer owns the run.
+    with engine.begin() as conn:
+        conn.execute(text("update job set lease_expires_at = now() - interval '1 minute' "
+                          "where kind = 'management_turn' and status = 'running'"))
+    with session_factory() as db:
+        assert jobs.reconcile_expired_leases(db) == 1
+    with engine.begin() as conn:
+        conn.execute(text("update job set run_at = now() where kind = 'management_turn' and status = 'pending'"))
+    _run_worker(session_factory, settings, gateway)
+    proposal = client.get(channel + f"/consultations/{consultation_id}").json()
+    assert proposal["state"] == "proposed", proposal
+    assert [step["step"] for step in proposal["steps"]] == ["draft", "opinion", "decide"]
+    assert proposal["steps"][1]["usage"]["id"] == stopped["usage_id"]
+    assert proposal["steps"][0]["actor_id"] != proposal["steps"][1]["actor_id"]
+    assert len(gateway.calls) == 4
+    with engine.connect() as conn:
+        assert conn.scalar(text("select spent_amount from model_budget")) == Decimal("0.080")
+        assert conn.scalar(text("select count(*) from model_run")) == 4
+    assert client.post(channel + "/messages", headers=headers(csrf), json={
+        "body": "Approve the plan", "intent": "note", "lead_version": lead_version,
+    }).status_code == 201
+    state = client.get(channel + "/plans").json()
+    assert state["active"] is None
+    version = state["history"][0]
+    approved = client.post(channel + f"/plans/{version['id']}/decisions", headers=headers(csrf), json={
+        "decision": "approve", "digest": version["digest"], "progress_version": 0, "reason": "Reviewed",
+    })
+    assert approved.status_code == 200, approved.text
+    plan = approved.json()
+    package = _batch_proposal(client, csrf, channel, plan,
+                              [_batch_item(plan["current_stage_id"], "one", "Validate request contract")],
+                              session_factory, settings, gateway)
+    applied = _apply_batch(client, csrf, channel, package)
+    assert applied.status_code == 200, applied.text
+    work = applied.json()["result"]["items"][0]
+    old = _batch_proposal(client, csrf, channel, plan,
+                          [_batch_item(plan["current_stage_id"], "two", "Measure storage latency")],
+                          session_factory, settings, gateway)
+    assert old["state"] == "proposed", old
+    revised = _complete_plan_proposal(client, channel, csrf, lead_version, session_factory, settings, gateway,
+                                      draft=plan["active"]["content"], base=plan)
+    next_revision = revised["history"][0]
+    changed = client.post(channel + f"/plans/{next_revision['id']}/decisions", headers=headers(csrf), json={
+        "decision": "approve", "digest": next_revision["digest"],
+        "progress_version": revised["progress_version"], "reason": "Keep completed scope",
+    })
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["stage_work"][0]["task_id"] == work["task_id"]
+    assert _apply_batch(client, csrf, channel, old).status_code == 409
+    assert client.get(channel + "/task-batches/latest").json()["state"] == "stale"
+    assert client.get(channel + f"/consultations/{consultation_id}").json()["steps"][1]["usage"]["id"] == stopped["usage_id"]
+    with engine.connect() as conn:
+        assert conn.scalar(text("select count(*) from task where state='idea' and assignee_participant_id is null")) == 1
+        assert conn.scalar(text("select count(*) from assignment")) == 0
+
+
+def test_management_quota_blocks_before_dispatch_and_preserves_audit(
+    client, project_chat, session_factory, settings, gateway, engine,
+):
+    _, channel, csrf, pid, _ = project_chat
+    with engine.begin() as conn:
+        conn.execute(text("update model_config set cost_input_per_1k=1, cost_output_per_1k=2"))
+        conn.execute(text("insert into model_budget (id, scope, scope_id, limit_amount) "
+                          "values (gen_random_uuid(), 'project', :pid, 0.001)"), {"pid": pid})
+    assert send(client, channel, csrf).status_code == 201
+    _run_worker(session_factory, settings, gateway)
+    turn = client.get(channel).json()["turn"]
+    assert turn["status"] == "blocked" and turn["reason"] == "budget_exceeded"
+    assert not turn["can_resume"]
+    assert not gateway.calls
+    with engine.connect() as conn:
+        assert conn.scalar(text("select spent_amount from model_budget")) == 0
+        assert conn.scalar(text("select count(*) from model_run where error_code='budget_exceeded'")) == 1
+
+
+def test_private_stream_filters_bearer_and_former_lead(client, project_chat, session_factory):
+    from sqlalchemy import select
+    from app.api.v1 import events
+    from app.models.auth import AuthSession
+    from app.models.pipeline import OutboxEvent
+    from app.services.management_chat import PRIVATE_EVENT
+
+    path, channel, csrf, pid, original_lead = project_chat
+    successor = _create_participant(client, csrf)
+    assert _add_member(client, csrf, project_id=pid, participant_id=successor).status_code == 201
+    _login(client, email="member@example.com", password="another long password")
+    successor_id = uuid.UUID(successor)
+    with session_factory() as db:
+        session_id = db.scalar(select(AuthSession.id).where(AuthSession.participant_id == successor_id))
+        cursor = db.scalar(select(OutboxEvent.id).order_by(OutboxEvent.id.desc()).limit(1)) or 0
+    before = events._revalidate(session_factory, participant_id=successor_id,
+                                auth_kind="session", credential_id=session_id)
+    assert not before.management_ids
+    csrf = _login(client, email="owner@example.com", password="correct horse battery staple")
+    changes = client.put(path + "/lead", headers=headers(csrf), json={
+        "previous": original_lead, "candidate": successor, "version": 2,
+    })
+    assert changes.status_code == 200, changes.text
+    assert client.post(channel + "/messages", headers=headers(csrf), json={
+        "body": "Management text excluded from notifications", "intent": "note", "lead_version": 3,
+    }).status_code == 201
+    after = events._revalidate(session_factory, participant_id=successor_id,
+                               auth_kind="session", credential_id=session_id)
+    assert after.management_ids == {uuid.UUID(pid)}
+    frames, _ = events._fetch_frames(session_factory, project_ids=after.project_ids,
+                                    include_instance=False, last_id=cursor, management_ids=after.management_ids)
+    assert any(f"event: {PRIVATE_EVENT}" in frame for frame in frames)
+    assert all("Management text excluded" not in frame for frame in frames)
+    frames, _ = events._fetch_frames(session_factory, project_ids=after.project_ids,
+                                    include_instance=False, last_id=cursor)
+    assert all(f"event: {PRIVATE_EVENT}" not in frame for frame in frames)
+    assert client.put(path + "/lead", headers=headers(csrf), json={
+        "previous": successor, "candidate": original_lead, "version": 3,
+    }).status_code == 200
+    revoked = events._revalidate(session_factory, participant_id=successor_id,
+                                 auth_kind="session", credential_id=session_id)
+    assert not revoked.management_ids and uuid.UUID(pid) in revoked.project_ids
+    _login(client, email="member@example.com", password="another long password")
+    assert client.get(channel).status_code == 404

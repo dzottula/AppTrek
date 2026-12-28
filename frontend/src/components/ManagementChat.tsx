@@ -3,6 +3,7 @@ import { ApiError, managementChat } from '../api/client';
 import type { ManagementChannel } from '../api/types';
 import { useAuth } from '../auth/AuthProvider';
 import { useI18n } from '../i18n';
+import { useManagementUpdates } from '../realtime/EventStreamProvider';
 
 const statusKeys = {
   queued: 'mgchat.queued', running: 'mgchat.running', completed: 'mgchat.completed',
@@ -22,19 +23,23 @@ export function ManagementChat({ projectId }: { projectId: string }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(false);
   const generation = useRef(0);
+  const reads = useRef(0);
+  const pollRef = useRef<() => void>(() => {});
   const request = useRef<{ fingerprint: string; key: string }>();
   const busy = useRef(false);
 
   const refresh = useCallback(async (epoch: number) => {
+    const read = ++reads.current;
+    const current = () => generation.current === epoch && reads.current === read;
     try {
       let next = await managementChat.read(projectId);
-      if (generation.current === epoch && next.active && !next.id) {
+      if (current() && next.active && !next.id) {
         await managementChat.open(projectId);
         next = await managementChat.read(projectId);
       }
-      if (generation.current === epoch) setData(next);
+      if (current()) setData(next);
     } catch (err) {
-      if (generation.current !== epoch) return;
+      if (!current()) return;
       if (err instanceof ApiError && [401, 403, 404].includes(err.status)) {
         setData(undefined);
         setOlder([]);
@@ -44,6 +49,7 @@ export function ManagementChat({ projectId }: { projectId: string }) {
       setError(true);
     }
   }, [projectId]);
+  useManagementUpdates(projectId, () => pollRef.current());
 
   useEffect(() => {
     if (!shown) return;
@@ -54,14 +60,16 @@ export function ManagementChat({ projectId }: { projectId: string }) {
       reading = true;
       try { await refresh(epoch); } finally { reading = false; }
     }
+    pollRef.current = () => void poll();
     void poll();
     const timer = window.setInterval(() => void poll(), 2500);
-    return () => { ++generation.current; window.clearInterval(timer); };
+    return () => { ++generation.current; pollRef.current = () => {}; window.clearInterval(timer); };
   }, [shown, refresh]);
 
   async function perform(action: () => Promise<unknown>) {
     if (busy.current) return;
     busy.current = true;
+    ++reads.current;
     setPending(true);
     setError(false);
     const epoch = generation.current;
@@ -138,6 +146,15 @@ export function ManagementChat({ projectId }: { projectId: string }) {
           <strong>{t('mgplan.title')} · {t(`mgplan.state.${consultation.state}`)}</strong>
           {consultation.error && <p role="alert">{consultation.error}</p>}
           {consultation.opinion != null && <p>{t('mgplan.opinionReady')}</p>}
+          {!!consultation.steps?.length && <details>
+            <summary>{t('mgplan.steps')}</summary>
+            <ul>{consultation.steps.map(step => <li key={step.id}>
+              {step.step} · {step.actor_id?.slice(0, 8)} · {new Date(step.created_at).toLocaleString()}
+              {step.usage && <> · {t('mgchat.tokens')} {step.usage.prompt_tokens ?? '—'} / {step.usage.completion_tokens ?? '—'}
+                {' · '}{t('mgchat.cost')} {step.usage.cost_amount == null || step.usage.cost_unknown
+                  ? '—' : `${step.usage.cost_amount} ${step.usage.currency}`}</>}
+            </li>)}</ul>
+          </details>}
           {consultation.proposal != null && <>
             <p>{t('mgplan.proposalReady')} · SHA-256 {consultation.proposal_hash}</p>
             <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>

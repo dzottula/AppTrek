@@ -1,7 +1,7 @@
 """Project conversation and single-turn delivery."""
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.errors import DomainError
@@ -10,20 +10,37 @@ from app.models.colleague_runtime import ColleagueRun
 from app.models.gateway import Colleague, ColleagueRevision, ModelRun
 from app.models.instance_settings import InstanceSettings
 from app.models.management import ManagementConsultation, ManagementTaskBatch
+from app.models.membership import Membership
 from app.models.participant import Participant
 from app.models.project import Project
 from app.services import colleague_runtime as runtime, context, gateway, jobs, plan_chat
 from app.services.audit import record_audit
 from app.services.auth import utcnow
 from app.services.membership import active_membership
+from app.services.outbox import record_event
 from app.services.stops import check_stop
 
 JOB_KIND = "management_turn"
 ACTIVE = ("queued", "running")
+PRIVATE_EVENT = "management.channel_changed"
 
 
 def deny(code, status=409):
     raise DomainError(status_code=status, reason_code=code, message=code)
+
+
+def notify(db, project_id):
+    record_event(db, project_id=project_id, aggregate_type="project",
+                 aggregate_id=project_id, event_type=PRIVATE_EVENT)
+
+
+def visible_project_ids(actor_id):
+    return select(Project.id).join(Membership, Membership.scope_id == Project.id).where(
+        Membership.scope_kind == "project", Membership.participant_id == actor_id,
+        Membership.archived_at.is_(None), Membership.role != "viewer",
+        or_(Project.lead_id == actor_id,
+            and_(Project.owner_participant_id == actor_id, Membership.role == "owner")),
+    )
 
 
 def access(db, project_id, actor_id, *, lock=False, owner=False):
@@ -61,6 +78,7 @@ def append(db, discussion, author, body):
                                       body=body, meta={}, now=utcnow())
     record_audit(db, action="management.message", result="allow", actor_participant_id=author,
                  project_id=discussion.project_id, target_type="discussion", target_id=str(discussion.id))
+    notify(db, discussion.project_id)
     return message
 
 
@@ -307,4 +325,5 @@ def handle_job(db: Session, job, *, settings):
     record_audit(db, action="management.turn.finish", result="allow" if run.status == "completed" else "deny",
                  project_id=run.project_id, target_type="colleague_run", target_id=str(run.id),
                  reason=run.error_code)
+    notify(db, run.project_id)
     done()

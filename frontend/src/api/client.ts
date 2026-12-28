@@ -568,6 +568,8 @@ export const managementChat = {
     }),
   consultationInput: (id: string) =>
     request<import('./types').ConsultationInput>(`${managementPath(id)}/consultation-input`),
+  consultation: (id: string, consultationId: string) =>
+    request<import('./types').ManagementConsultation>(`${managementPath(id)}/consultations/${consultationId}`),
   plans: (id: string, before?: number) => request<import('./types').PlanState>(
     `${managementPath(id)}/plans${before === undefined ? '' : `?before=${before}`}`),
   planCommand: (id: string, revision: string, action: 'decisions' | 'advance', body: object, key: string) =>

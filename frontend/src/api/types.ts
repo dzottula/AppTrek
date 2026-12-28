@@ -82,6 +82,9 @@ export interface PlanVersion {
   number: number;
   status: string;
   digest: string;
+  consultation_id?: string;
+  opinion?: unknown;
+  dispositions?: unknown;
   content: { strategy: string; reason: string; stages: PlanStage[] };
   changes: { added: string[]; removed: string[]; changed: string[] };
   decision: { outcome: string; reason: string; actor_id: string } | null;
@@ -131,6 +134,8 @@ export interface ManagementConsultation {
   proposal_hash: string | null;
   error: string | null;
   response_schema: unknown;
+  steps?: { id: string; step: string; status: string; actor_id: string | null;
+    created_at: string; usage: NonNullable<ManagementChannel["turn"]>["usage"] }[];
 }
 
 export interface ConsultationInput {

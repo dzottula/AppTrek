@@ -1357,6 +1357,7 @@ export const en: Record<TranslationKey, string> = {
   'mgplan.evidence': 'Evidence ID',
   'mgplan.nextDetail': 'Details for the stage entering the planning window',
   'mgplan.opinionReady': 'Advisor opinion saved.',
+  'mgplan.steps': 'Consultation calls and usage',
   'mgplan.proposalReady': 'Proposal saved. It has not been approved or applied.',
   'mgplan.state.drafting': 'Manager is preparing the draft',
   'mgplan.state.awaiting_opinion': 'Waiting for advisor opinion',

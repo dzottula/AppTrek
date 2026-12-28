@@ -21,6 +21,7 @@ from app.models.membership import Membership
 from app.models.task import Task
 from app.models.work import TaskEvent as T
 from app.services.audit import record_audit
+from app.services.management_chat import visible_project_ids
 from app.services.membership import is_instance_admin
 from app.services.collab import READ_ROLES
 
@@ -84,7 +85,9 @@ def _sources(db, principal, tab):
                    request=func.substring(A.request_id, "^[a-fA-F0-9-]{36}$"),
                    reason=func.substring(A.reason, "^[a-z][a-z0-9_]{0,63}$")).where(
             visible, or_(A.project_id.is_(None), A.project_id.in_(projects)),
-            or_(~A.action.like("chatgpt.%"), A.actor_participant_id == actor))
+            or_(~A.action.like("chatgpt.%"), A.actor_participant_id == actor),
+            or_(~A.action.like("management.%"),
+                and_(principal.auth_kind == "session", A.project_id.in_(visible_project_ids(actor)))))
         return
     if tab == "system" and not admin:
         raise HTTPException(403, "instance administrator required")

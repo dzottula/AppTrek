@@ -1357,6 +1357,7 @@ export const ru = {
   'mgplan.evidence': 'ID доказательства',
   'mgplan.nextDetail': 'Детали этапа, который войдёт в ближайшее окно',
   'mgplan.opinionReady': 'Заключение советника сохранено.',
+  'mgplan.steps': 'Вызовы и расходы консультации',
   'mgplan.proposalReady': 'Предложение сохранено. Оно не утверждено и не применено.',
   'mgplan.state.drafting': 'Менеджер готовит черновик',
   'mgplan.state.awaiting_opinion': 'Ожидается заключение советника',

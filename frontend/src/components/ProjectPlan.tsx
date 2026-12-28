@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { managementChat } from '../api/client';
-import type { PlanStage, PlanState, PlanVersion } from '../api/types';
+import type { ManagementConsultation, PlanStage, PlanState, PlanVersion } from '../api/types';
 import { useI18n } from '../i18n';
 import { ProjectTaskBatch } from './ProjectTaskBatch';
+import { useManagementUpdates } from '../realtime/EventStreamProvider';
 
 export function ProjectPlan({ projectId }: { projectId: string }) {
   const { t } = useI18n();
@@ -16,22 +17,28 @@ export function ProjectPlan({ projectId }: { projectId: string }) {
   const [detail, setDetail] = useState('');
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(false);
+  const [journal, setJournal] = useState<ManagementConsultation>();
   const busy = useRef(false);
+  const reads = useRef(0);
+  const pollRef = useRef<() => void>(() => {});
+  useManagementUpdates(projectId, () => pollRef.current());
 
   useEffect(() => {
     let live = true;
     async function refresh() {
       if (busy.current) return;
+      const read = ++reads.current;
       try {
         const result = await managementChat.plans(projectId);
-        if (live && !busy.current) setState(result);
+        if (live && read === reads.current && !busy.current) setState(result);
       } catch {
-        if (live && !busy.current) setState(undefined);
+        if (live && read === reads.current && !busy.current) setState(undefined);
       }
     }
+    pollRef.current = () => void refresh();
     void refresh();
     const timer = window.setInterval(() => void refresh(), 4000);
-    return () => { live = false; window.clearInterval(timer); };
+    return () => { live = false; pollRef.current = () => {}; window.clearInterval(timer); };
   }, [projectId]);
 
   if (!state?.history.length) return null;
@@ -47,6 +54,7 @@ export function ProjectPlan({ projectId }: { projectId: string }) {
   async function send(version: PlanVersion, action: 'decisions' | 'advance', fields: object, progressVersion: number) {
     if (busy.current || !reason.trim()) return;
     busy.current = true;
+    ++reads.current;
     setPending(true);
     setError(false);
     try {
@@ -117,6 +125,23 @@ export function ProjectPlan({ projectId }: { projectId: string }) {
       <ol>{displayed.content.stages.map(item => renderStage(item, false))}</ol>
       <p>{t('mgplan.changes')} · +{displayed.changes.added.length} / ~{displayed.changes.changed.length} / −{displayed.changes.removed.length}</p>
     </div>}
+    {displayed?.consultation_id && <details key={displayed.consultation_id} onToggle={event => {
+      const id = displayed.consultation_id;
+      if (event.currentTarget.open && id && journal?.id !== id) {
+        void managementChat.consultation(projectId, id).then(setJournal).catch(() => setError(true));
+      }
+    }}>
+      <summary>{t('mgplan.steps')}</summary>
+      {journal && journal.id === displayed.consultation_id && <ul>{journal.steps?.map(step => <li key={step.id}>
+        {step.step} · {step.actor_id?.slice(0, 8)} · {new Date(step.created_at).toLocaleString()}
+        {step.usage && <> · {t('mgchat.tokens')} {step.usage.prompt_tokens ?? '—'} / {step.usage.completion_tokens ?? '—'}
+          {' · '}{t('mgchat.cost')} {step.usage.cost_amount == null || step.usage.cost_unknown
+            ? '—' : `${step.usage.cost_amount} ${step.usage.currency}`}</>}
+      </li>)}</ul>}
+      <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+        {JSON.stringify({ opinion: displayed.opinion, dispositions: displayed.dispositions }, null, 2)}
+      </pre>
+    </details>}
     {((displayed?.status === 'proposed') || (active && stage)) && <label>{t('mgplan.reason')}
       <textarea rows={2} maxLength={4000} value={reason} disabled={pending}
         onChange={event => setReason(event.target.value)} />
