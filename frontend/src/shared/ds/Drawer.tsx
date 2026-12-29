@@ -1,0 +1,63 @@
+import { useId, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { IconClose } from '../ui/icons';
+import { IconButton } from './Button';
+import { useModal } from './useModal';
+
+export interface DrawerProps {
+  open: boolean;
+  title: ReactNode;
+  onClose: () => void;
+  children?: ReactNode;
+  footer?: ReactNode;
+  width?: number;
+}
+
+export function Drawer({
+  open,
+  title,
+  onClose,
+  children,
+  footer,
+  width,
+}: DrawerProps) {
+  const panelRef = useModal(open, onClose);
+  const titleId = `${useId()}-title`;
+
+  if (!open) {
+    return null;
+  }
+
+  return createPortal(
+    <div
+      className="ds ds-overlay ds-overlay--drawer"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) {
+          onClose();
+        }
+      }}
+    >
+      <div
+        ref={panelRef}
+        className="ds-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        style={width ? { width: `min(${width}px, 100vw)` } : undefined}
+      >
+        <div className="ds-drawer-head">
+          <h2 id={titleId} className="ds-drawer-title">
+            {title}
+          </h2>
+          <IconButton label="Закрыть" size="sm" onClick={onClose}>
+            <IconClose size={14} />
+          </IconButton>
+        </div>
+        {children ? <div className="ds-drawer-body">{children}</div> : null}
+        {footer ? <div className="ds-drawer-foot">{footer}</div> : null}
+      </div>
+    </div>,
+    document.body,
+  );
+}

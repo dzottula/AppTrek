@@ -8,7 +8,14 @@ import {
   useNavigate,
   useParams,
 } from 'react-router-dom';
-import { useEffect, useRef, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentType,
+} from 'react';
 import { AuthProvider, useApiClient, useAuth } from './auth/AuthProvider';
 import { describeApiError } from './api/errors';
 import type { AppTrekApiClient } from './api/client';
@@ -53,6 +60,13 @@ import { useTheme } from './theme/ThemeProvider';
 import { BrandLogo, Button, IconButton, LoadingState, ErrorState } from './shared/ui';
 import { IconLanguage, IconTheme, ToastProvider } from './shared/ui';
 import { useContextPanel } from './app/context/ContextPanelProvider';
+
+// Стенд /ui-kit — только для dev: в production-сборке динамический импорт
+// вырезается вместе с мёртвой веткой и не попадает в бандл.
+let UiKitDevApp: ComponentType | null = null;
+if (import.meta.env.DEV) {
+  UiKitDevApp = lazy(() => import('./ui-kit/UiKitApp'));
+}
 
 function GuestTopbar() {
   const { t, lang, toggleLang } = useI18n();
@@ -436,7 +450,18 @@ function Shell() {
   return <AuthenticatedRoutes />;
 }
 
-export function App({ client }: { client?: AppTrekApiClient }) {
+function AppGate({ client }: { client?: AppTrekApiClient }) {
+  const location = useLocation();
+  if (
+    import.meta.env.DEV &&
+    (location.pathname === '/ui-kit' || location.pathname.startsWith('/ui-kit/'))
+  ) {
+    return (
+      <Suspense fallback={null}>
+        {UiKitDevApp ? <UiKitDevApp /> : null}
+      </Suspense>
+    );
+  }
   return (
     <AuthProvider client={client}>
       <ToastProvider>
@@ -444,4 +469,8 @@ export function App({ client }: { client?: AppTrekApiClient }) {
       </ToastProvider>
     </AuthProvider>
   );
+}
+
+export function App({ client }: { client?: AppTrekApiClient }) {
+  return <AppGate client={client} />;
 }
