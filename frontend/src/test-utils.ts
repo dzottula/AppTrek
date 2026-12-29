@@ -194,7 +194,18 @@ export function makeApi(
     listProjects: vi.fn().mockResolvedValue([]),
     getProject: vi.fn().mockResolvedValue(makeProject()),
     saveManagement: vi.fn(),
-    createProject: vi.fn().mockResolvedValue(makeProject()),
+    sendStrategyMessage: vi.fn().mockResolvedValue({ message: {}, turns: [] }),
+  controlStrategyTurn: vi.fn(),
+  getStrategyChannel: vi.fn().mockResolvedValue({
+    id: null, owner: true, active: true, lead_version: 1, advisor_version: 0,
+    lead_id: null, advisor_id: null,
+    participants: {
+      lead: { target: 'lead', participant_id: null, name: null, available: false, reason: 'lead_missing' },
+      advisor: { target: 'advisor', participant_id: null, name: null, available: false, reason: 'advisor_missing' },
+    },
+    messages: [], before: null, turns: [],
+  }),
+  createProject: vi.fn().mockResolvedValue(makeProject()),
     archiveProject: vi
       .fn()
       .mockResolvedValue(makeProject({ archived: true, status: 'archived' })),

@@ -68,6 +68,51 @@ export interface ManagementChannel {
   consultation?: ManagementConsultation | null;
 }
 
+export type StrategyTarget = 'lead' | 'advisor';
+
+export interface StrategyParticipant {
+  target: StrategyTarget;
+  participant_id: string | null;
+  name: string | null;
+  kind?: string | null;
+  available: boolean;
+  reason: string | null;
+}
+
+export interface StrategyMessage {
+  id: string;
+  author_participant_id: string;
+  author_name: string | null;
+  author_role: 'owner' | 'lead' | 'advisor' | 'member';
+  body: string;
+  created_at: string | null;
+  meta?: Record<string, unknown>;
+}
+
+export interface StrategyTurn {
+  id: string;
+  target: StrategyTarget;
+  generation: string | null;
+  status: 'queued' | 'running' | 'waiting_for_lead' | 'blocked' | 'completed';
+  reason: string | null;
+  can_resume: boolean;
+  usage: NonNullable<ManagementChannel['turn']>['usage'];
+}
+
+export interface StrategyChannel {
+  id: string | null;
+  owner: boolean;
+  active: boolean;
+  lead_version: number;
+  advisor_version: number;
+  lead_id: string | null;
+  advisor_id: string | null;
+  participants: { lead: StrategyParticipant; advisor: StrategyParticipant };
+  messages: StrategyMessage[];
+  before: number | null;
+  turns: StrategyTurn[];
+}
+
 export interface PlanStage {
   stage_id: string;
   order: number;

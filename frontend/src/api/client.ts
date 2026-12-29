@@ -138,6 +138,27 @@ export interface AppTrekApiClient extends SystemApiClient {
   getProject: (projectId: string) => Promise<Project>;
   saveManagement: (id: string, body: import('./types').ManagementSettings) =>
     Promise<import('./types').ManagementState>;
+  getStrategyChannel: (projectId: string, before?: number) =>
+    Promise<import('./types').StrategyChannel>;
+  sendStrategyMessage: (
+    projectId: string,
+    body: {
+      body: string;
+      target: 'lead' | 'advisor' | 'all';
+      lead_version: number;
+      advisor_version: number;
+    },
+    key: string,
+  ) => Promise<{
+    message: import('./types').StrategyMessage;
+    turns: import('./types').StrategyTurn[];
+  }>;
+  controlStrategyTurn: (
+    projectId: string,
+    runId: string,
+    action: 'stop' | 'resume',
+    generation: string | null,
+  ) => Promise<import('./types').StrategyTurn>;
   createProject: (body: ProjectCreateRequest) => Promise<Project>;
   archiveProject: (
     projectId: string,
@@ -632,6 +653,20 @@ export const apiClient: AppTrekApiClient = {
   saveManagement: (id, body) => request(`/api/v1/projects/${id}/management/settings`, {
     method: 'PUT', body, headers: { 'Idempotency-Key': newIdempotencyKey() },
   }),
+  getStrategyChannel: (projectId, before) =>
+    request<import('./types').StrategyChannel>(
+      `/api/v1/projects/${projectId}/strategy/channel${before === undefined ? '' : `?before=${before}`}`,
+    ),
+  sendStrategyMessage: (projectId, body, key) =>
+    request<{ message: import('./types').StrategyMessage; turns: import('./types').StrategyTurn[] }>(
+      `/api/v1/projects/${projectId}/strategy/channel/messages`, {
+        method: 'POST', body, headers: { 'Idempotency-Key': key },
+      }),
+  controlStrategyTurn: (projectId, runId, action, generation) =>
+    request<import('./types').StrategyTurn>(
+      `/api/v1/projects/${projectId}/strategy/channel/turns/${runId}/${action}`, {
+        method: 'POST', body: { generation },
+      }),
   getProject: async (projectId) =>
     unwrap(
       await request<{ project: Project }>(`/api/v1/projects/${projectId}`),

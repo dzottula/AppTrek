@@ -45,6 +45,9 @@ class ColleagueRun(Base):
     management_step: Mapped[str | None] = mapped_column(String(24))
     management_batch_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("management_task_batch.id"))
+    # Strategy channel addressee: 'lead' or 'advisor' (null for other runs).
+    strategy_target: Mapped[str | None] = mapped_column(String(16))
+    advisor_version: Mapped[int | None] = mapped_column(Integer)
     __table_args__ = (
         UniqueConstraint(
             "colleague_id",
@@ -55,9 +58,14 @@ class ColleagueRun(Base):
             "status IN ('queued', 'running', 'completed', 'blocked', 'failed')",
             name="ck_colleague_run_status",
         ),
+        CheckConstraint(
+            "strategy_target IS NULL OR strategy_target IN ('lead', 'advisor')",
+            name="ck_colleague_run_strategy_target",
+        ),
         CheckConstraint("steps >= 0", name="ck_colleague_run_steps_nonnegative"),
         Index("ix_colleague_run_project", "project_id"),
         Index("ix_colleague_run_colleague", "colleague_id"),
+        Index("ix_colleague_run_discussion", "discussion_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

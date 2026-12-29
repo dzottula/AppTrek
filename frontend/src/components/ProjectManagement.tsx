@@ -6,6 +6,7 @@ import type { ManagementState, Project } from '../api/types';
 import { useApiClient } from '../auth/AuthProvider';
 import { ManagementChat } from './ManagementChat';
 import { ProjectPlan } from './ProjectPlan';
+import { ProjectPlanTasks } from './ProjectPlanTasks';
 import { useAuth } from '../auth/AuthProvider';
 import { useI18n } from '../i18n';
 
@@ -56,8 +57,31 @@ function Roles({ project, state, refresh }: Props & { state: ManagementState }) 
     }
   }
 
-  return <section className={refresh ? 'card stack' : 'stack'} aria-label={t('management.title')}>
-    {!refresh && <div>{t('management.lead')} · <strong>{label(state.lead_id)}</strong></div>}
+  if (!refresh) {
+    const manages = project.role === 'owner' || state.lead_id === me;
+    return <div className="plan-workspace" data-testid="plan-workspace">
+      <div className="stack plan-column">
+        <section className="panel stack" aria-label={t('management.title')}>
+          <h3>{t('management.title')}</h3>
+          <div>{t('management.lead')} · <strong>{label(state.lead_id)}</strong></div>
+          <div>{t('management.advisor')} · <strong>{label(state.advisor_id)}</strong></div>
+          <div>{t('management.limit')} · {state.effective_autonomy.toUpperCase()} · {t(`management.${state.effective_autonomy}`)}</div>
+          {unavailable && <p role="status">{t('management.unavailable')}</p>}
+          {(!state.advisor_id || !state.lead_id) && <p className="hint">{t('management.empty')}</p>}
+          <Link className="link" to={`/projects/${project.id}/team`}>{t('management.team')}</Link>
+        </section>
+        <ProjectPlanTasks projectId={project.id} candidates={project.lead_candidates ?? []} />
+        {manages && <ProjectPlan key={project.id} projectId={project.id} />}
+      </div>
+      <div className="stack chat-column">
+        {manages && <ManagementChat projectId={project.id} expanded />}
+        {state.advisor_id === me && state.lead_id !== me && project.role !== 'owner' &&
+          <AdvisorConsultation projectId={project.id} />}
+      </div>
+    </div>;
+  }
+
+  return <section className="card stack" aria-label={t('management.title')}>
     {editable ? <>
       <label className="stack">
         {t('management.mode')}
@@ -67,27 +91,14 @@ function Roles({ project, state, refresh }: Props & { state: ManagementState }) 
         </select>
       </label>
       <p className="hint">{t(`management.${mode}Hint`)}</p>
-    </> : refresh ? <div>{t('management.mode')} · <strong>{t(`management.${state.mode}`)}</strong></div>
-      : <div>{t('management.advisor')} · <strong>{label(state.advisor_id)}</strong></div>}
+    </> : <div>{t('management.mode')} · <strong>{t(`management.${state.mode}`)}</strong></div>}
     <div>{t('management.limit')} · {state.effective_autonomy.toUpperCase()} · {t(`management.${state.effective_autonomy}`)}</div>
-    {!refresh && unavailable && <p role="status">{t('management.unavailable')}</p>}
-    {!refresh && (!state.advisor_id || !state.lead_id) && <p className="hint">{t('management.empty')}</p>}
     {editable && <div>
       <button type="button" className="button primary" disabled={!changed || pending}
         onClick={() => void save()}>{t('management.save')}</button>
       {error && <p role="alert">{error} <button type="button" className="link"
         onClick={() => void refresh()}>{t('management.reload')}</button></p>}
     </div>}
-    {!refresh && <>
-      {(project.role === 'owner' || state.lead_id === me) &&
-        <>
-          <ProjectPlan key={project.id} projectId={project.id} />
-          <ManagementChat projectId={project.id} />
-        </>}
-      {state.advisor_id === me && state.lead_id !== me && project.role !== 'owner' &&
-        <AdvisorConsultation projectId={project.id} />}
-      <Link className="link" to={`/projects/${project.id}/team`}>{t('management.team')}</Link>
-    </>}
   </section>;
 }
 

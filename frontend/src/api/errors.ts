@@ -36,6 +36,27 @@ const REASON_KEYS: Record<string, TranslationKey> = {
   management_role_conflict: 'error.management_role_conflict',
   transfer_lead_first: 'error.transfer_lead_first',
   colleague_archived: 'error.colleague_archived',
+  lead_missing: 'strategy.reason.lead_missing',
+  advisor_missing: 'strategy.reason.advisor_missing',
+  participant_unavailable: 'strategy.reason.participant_unavailable',
+  human_participant: 'strategy.reason.human_participant',
+  delivery_unavailable: 'strategy.reason.delivery_unavailable',
+  delivery_unknown: 'strategy.reason.delivery_unknown',
+  turn_active: 'strategy.reason.turn_active',
+  turn_stopped: 'strategy.reason.turn_stopped',
+  turn_cannot_resume: 'strategy.reason.turn_cannot_resume',
+  stale_assignment: 'strategy.reason.stale_assignment',
+  stale_strategy_turn: 'strategy.reason.stale_strategy_turn',
+  stale_owner_request: 'strategy.reason.stale_owner_request',
+  stale_turn_generation: 'strategy.reason.stale_turn_generation',
+  inactive_project: 'strategy.reason.inactive_project',
+  management_owner_required: 'strategy.reason.management_owner_required',
+  budget_exceeded: 'strategy.reason.budget_exceeded',
+  model_unavailable: 'strategy.reason.model_unavailable',
+  context_overflow: 'strategy.reason.context_overflow',
+  empty_response: 'strategy.reason.empty_response',
+  worker_interrupted: 'strategy.reason.worker_interrupted',
+  config_changed: 'strategy.reason.config_changed',
   network_error: 'error.network',
   http_401: 'error.session_expired',
   http_403: 'error.forbidden',
@@ -68,6 +89,15 @@ export function apiReasonCode(error: unknown): string | null {
     }
   }
   return own;
+}
+
+export function describeReason(
+  code: string | null | undefined,
+  t: (key: TranslationKey) => string,
+): string {
+  if (!code) return '';
+  const key = REASON_KEYS[code];
+  return key ? t(key) : code;
 }
 
 /**

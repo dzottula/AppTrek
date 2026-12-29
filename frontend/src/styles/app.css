@@ -3839,3 +3839,186 @@ summary {
     gap: 12px;
   }
 }
+
+/* === PRJ-01.4: рабочая область «План» и стратегическая сессия ============= */
+.plan-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(340px, 0.9fr);
+  gap: 16px;
+  align-items: start;
+}
+.plan-column,
+.chat-column {
+  min-width: 0;
+}
+@media (max-width: 1100px) {
+  .plan-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.chat-workspace {
+  margin-bottom: 0;
+  min-height: 480px;
+  max-height: 78vh;
+  position: sticky;
+  top: 12px;
+}
+.chat-workspace .chat-scroll {
+  max-height: none;
+}
+.chat-workspace .item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.plan-task-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.plan-task {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+}
+.plan-task-title {
+  font-weight: 600;
+}
+.plan-task-assignee {
+  margin-left: auto;
+  font-size: 12px;
+}
+
+.strategy-chat {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 520px;
+  margin-bottom: 0;
+}
+.strategy-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: flex-start;
+}
+.strategy-head h3 {
+  margin: 0;
+}
+.strategy-head p {
+  margin: 2px 0 0;
+}
+.strategy-participants {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.strategy-participant {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.strategy-participant.unavailable {
+  opacity: 0.65;
+}
+.strategy-participant > div {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+}
+.strategy-role {
+  font-size: 11px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.strategy-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 320px;
+  max-height: 56vh;
+  overflow-y: auto;
+  padding: 4px 2px;
+}
+.strategy-empty {
+  margin: 18px auto;
+  text-align: center;
+}
+.strategy-message {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  max-width: 94%;
+}
+.strategy-message.mine {
+  flex-direction: row-reverse;
+  align-self: flex-end;
+}
+.strategy-bubble {
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  min-width: 0;
+}
+.strategy-message[data-role='lead'] .strategy-bubble,
+.strategy-message[data-role='advisor'] .strategy-bubble {
+  background: var(--sel);
+}
+.strategy-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+.strategy-bubble p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.strategy-turns {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.strategy-turn {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.strategy-compose {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.strategy-targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.strategy-targets .button.active {
+  background: var(--sel);
+  color: var(--accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}

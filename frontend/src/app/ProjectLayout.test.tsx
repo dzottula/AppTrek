@@ -114,12 +114,21 @@ describe('project card (PRJ-01.2)', () => {
     expect(await screen.findByTestId('project-strategy-tab')).toBeInTheDocument();
   });
 
-  it('shows a neutral empty state on the Strategy tab', async () => {
-    renderAt('/projects/p1/strategy', twoProjects());
+  it('opens the Strategy tab with the persistent strategy session', async () => {
+    const withManagement = makeProject({
+      id: 'p1', name: 'Альфа', description: 'Первый проект', role: 'owner',
+      management: {
+        lead_id: null, advisor_id: null, lead_version: 1, advisor_version: 0,
+        policy_version: 1, mode: 'a1', effective_autonomy: 'a1', can_configure: true, blockers: [],
+      },
+    });
+    renderAt('/projects/p1/strategy', twoProjects({
+      getProject: vi.fn().mockResolvedValue(withManagement),
+    }));
 
     const tab = await screen.findByTestId('project-strategy-tab');
-    expect(within(tab).getByText(ru['ptab.strategyEmpty'])).toBeInTheDocument();
-    expect(tab.querySelector('textarea')).toBeNull();
+    expect(await screen.findByTestId('strategy-chat')).toBeInTheDocument();
+    expect(within(tab).getByText(ru['strategy.leadMissing'])).toBeInTheDocument();
   });
 
   it('connects the Knowledge tab to the project documents and keeps the old documents URL', async () => {
@@ -205,7 +214,6 @@ describe('project plan tab', () => {
         '/projects/p1/plan',
         twoProjects({ getProject: vi.fn().mockResolvedValue(project) }),
       );
-      await user.click(await screen.findByRole('button', { name: ru['mgchat.title'] }));
       await user.type(
         await screen.findByRole('textbox', { name: ru['mgchat.message'] }),
         'What is next?',

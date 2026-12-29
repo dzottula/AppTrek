@@ -10,10 +10,10 @@ const statusKeys = {
   blocked: 'mgchat.blocked', waiting_for_lead: 'mgchat.waiting',
 } as const;
 
-export function ManagementChat({ projectId }: { projectId: string }) {
+export function ManagementChat({ projectId, expanded = false }: { projectId: string; expanded?: boolean }) {
   const { t } = useI18n();
   const me = useAuth().session?.participant.id;
-  const [shown, show] = useState(false);
+  const [shown, show] = useState(expanded);
   const [data, setData] = useState<ManagementChannel>();
   const [older, setOlder] = useState<ManagementChannel['messages']>([]);
   const [cursor, setCursor] = useState<number | null>();
@@ -108,11 +108,12 @@ export function ManagementChat({ projectId }: { projectId: string }) {
   };
   const page = cursor === undefined ? data?.before : cursor;
 
-  return <section className="stack" aria-label={t('mgchat.title')}>
-    <button className="button" type="button" aria-expanded={shown} disabled={pending}
+  return <section className={expanded ? 'panel stack chat-workspace' : 'stack'} aria-label={t('mgchat.title')}>
+    {!expanded && <button className="button" type="button" aria-expanded={shown} disabled={pending}
       onClick={() => { show(!shown); setError(false); if (shown) { setData(undefined); setOlder([]); setCursor(undefined); } }}>
       {t('mgchat.title')}
-    </button>
+    </button>}
+    {expanded && <h3>{t('mgchat.title')}</h3>}
     {shown && <>
       {error && <p role="alert">{t('mgchat.error')}</p>}
       {data && <>
@@ -122,7 +123,7 @@ export function ManagementChat({ projectId }: { projectId: string }) {
             setOlder(items => [...previous.messages, ...items]);
             setCursor(previous.before);
           })}>{t('mgchat.older')}</button>}
-        <div className="chat-scroll" style={{ maxHeight: '24rem', overflowY: 'auto' }}>
+        <div className="chat-scroll" style={expanded ? undefined : { maxHeight: '24rem', overflowY: 'auto' }}>
           {[...new Map([...older, ...data.messages].map(m => [m.id, m])).values()].map(message =>
             <article key={message.id} className="item">
               <strong>{message.author_name ?? message.author_participant_id.slice(0, 8)}</strong>
