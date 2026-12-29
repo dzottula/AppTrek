@@ -63,12 +63,16 @@ def create_task(
     service.require_project_access(
         db, actor_id=principal.participant_id, project_id=project_id
     )
+    empty_structure = {
+        field for field in ("direction_id", "parent_task_id", "linked_task_id", "link_kind")
+        if getattr(body, field) is None
+    }
     guard, replay = idem.begin(
         db,
         principal=principal,
         request=request,
         key=idempotency_key,
-        body=body,
+        body=body.model_dump(mode="json", exclude=empty_structure),
         ttl_hours=settings.idempotency_ttl_hours,
     )
     if replay is not None:
@@ -90,6 +94,10 @@ def create_task(
             risk=body.risk,
             autonomy=body.autonomy,
             formality=body.formality,
+            direction_id=body.direction_id,
+            parent_task_id=body.parent_task_id,
+            linked_task_id=body.linked_task_id,
+            link_kind=body.link_kind,
             now=utcnow(),
             request_id=request_id_var.get(),
             ip=client_ip(request),

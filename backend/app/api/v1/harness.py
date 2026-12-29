@@ -29,6 +29,7 @@ from app.api.v1.schemas import (
     HarnessClaimRequest,
     HarnessPreflightRequest,
     HarnessReviewRequest,
+    HarnessRenewRequest,
     HarnessSubmissionRequest,
     LeadCommand,
     ProjectTokenCreateRequest,
@@ -516,15 +517,16 @@ def finish_preflight(
 @router.post("/harness/assignments/{assignment_id}/renew")
 def renew_assignment(
     assignment_id: uuid.UUID,
-    body: HarnessClaimRequest,
+    body: HarnessRenewRequest,
     request: Request,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     principal: service.HarnessPrincipal = Depends(harness_auth),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> dict:
-    return _lease_change(service.renew_assignment, assignment_id, body, request,
-                         idempotency_key, principal, db, settings)
+    request_body = body if body.work_started else HarnessClaimRequest(version=body.version)
+    return _lease_change(service.renew_assignment, assignment_id, request_body, request,
+                         idempotency_key, principal, db, settings, work_started=body.work_started)
 
 
 @router.post("/harness/assignments/{assignment_id}/claim")

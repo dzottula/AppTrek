@@ -519,6 +519,10 @@ def create_task(
     request_id: str | None = None,
     ip: str | None = None,
     commit_denial: bool = True,
+    direction_id: uuid.UUID | None = None,
+    parent_task_id: uuid.UUID | None = None,
+    linked_task_id: uuid.UUID | None = None,
+    link_kind: str | None = None,
 ) -> Task:
     project = db.get(Project, project_id)
     membership = (
@@ -554,7 +558,13 @@ def create_task(
 
     from app.services.task_dependencies import lock_task_inventory
 
+    from app.services import task_structure
+
     lock_task_inventory(db, project_id)
+    task_id = uuid.uuid4()
+    task_structure.check_placement(db, project_id, task_id, direction_id, parent_task_id)
+    if linked_task_id is not None:
+        task_structure.project_row(db, Task, project_id, linked_task_id)
     max_number = (
         db.execute(
             select(func.max(Task.number)).where(Task.project_id == project_id)
@@ -568,8 +578,10 @@ def create_task(
         if isinstance(inherited, str) and inherited in FORMALITY_ORDER and FORMALITY_ORDER[inherited] > FORMALITY_ORDER[formality]:
             formality = inherited
     task = Task(
-        id=uuid.uuid4(),
+        id=task_id,
         project_id=project_id,
+        direction_id=direction_id,
+        parent_task_id=parent_task_id,
         number=max_number + 1,
         complexity=complexity,
         priority=priority,
@@ -591,6 +603,10 @@ def create_task(
     )
     db.add(task)
     db.flush()
+    if linked_task_id is not None:
+        task_structure.add_semantic_link(
+            db, project_id, linked_task_id, task.id, link_kind, actor.id,
+        )
 
     _record_event(
         db,
@@ -606,7 +622,13 @@ def create_task(
     _audit(
         db,
         action="task.create",
-        details={"team": task.team},
+        details={
+            "team": task.team,
+            "direction_id": str(direction_id) if direction_id else None,
+            "parent_task_id": str(parent_task_id) if parent_task_id else None,
+            "linked_task_id": str(linked_task_id) if linked_task_id else None,
+            "link_kind": link_kind,
+        },
         result="allow",
         actor_id=actor.id,
         project_id=project_id,
@@ -1683,6 +1705,8 @@ def create_submission(
     on_behalf_of: uuid.UUID | None = None,
     spec_revision_id: uuid.UUID | None = None,
     repository_snapshot: dict | None = None,
+    external_run: bool = False,
+    run_started_at: datetime | None = None,
     request_id: str | None = None,
     ip: str | None = None,
 ) -> Submission:
@@ -1827,10 +1851,10 @@ def create_submission(
         id=uuid.uuid4(),
         task_id=task.id,
         assignment_id=assignment.id if assignment is not None else None,
-        kind="manual",
-        started_at=now,
-        finished_at=None,
-        outcome=None,
+        kind="external" if external_run else "manual",
+        started_at=run_started_at or now,
+        finished_at=now if external_run else None,
+        outcome="submitted" if external_run else None,
         notes=None,
         external_ref=None,
     )
@@ -1877,6 +1901,9 @@ def create_submission(
         ip=ip,
         details={"submission": str(submission.id)},
     )
+    record_event(db, aggregate_type="task", aggregate_id=task.id,
+                 event_type="task.submission_created", project_id=task.project_id,
+                 payload={"task_id": str(task.id)}, now=now)
     db.flush()
     return submission
 
@@ -1979,6 +2006,9 @@ def create_review(
         ip=ip,
         details={"review": str(review.id), "verdict": verdict},
     )
+    record_event(db, aggregate_type="task", aggregate_id=task.id,
+                 event_type="task.review_created", project_id=task.project_id,
+                 payload={"task_id": str(task.id)}, now=now)
     db.flush()
     return review
 

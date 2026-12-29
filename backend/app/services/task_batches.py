@@ -12,10 +12,11 @@ from app.core.errors import DomainError
 from app.models.colleague_runtime import ColleagueRun, TaskProposal
 from app.models.management import ManagementTaskBatch, ManagementWork, StageTask, TaskDependency
 from app.models.participant import Participant
+from app.models.structure import DIRECTION_CODE_PATTERN, Direction
 from app.models.task import Task
 from app.models.work import SpecRevision
 from app.policy import engine
-from app.services import plan_versions, tasks
+from app.services import plan_versions, task_structure, tasks
 from app.services.audit import record_audit
 from app.services.auth import utcnow
 from app.services.context import POLICY_TEXT
@@ -56,6 +57,18 @@ class WorkItem(BaseModel):
     complexity: int = Field(ge=1, le=3)
     formality: Literal["l0", "l1", "l2"]
     reason: Long | None = None
+    direction_ref: Ref | None = None
+    parent_ref: Ref | None = None
+    continuation_of: Ref | None = None
+
+
+class DirectionProposal(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    ref: Ref
+    code: Annotated[str, StringConstraints(pattern=DIRECTION_CODE_PATTERN)]
+    name: Short
+    description: Long | None = None
+    origin_task_ref: Ref | None = None
 
 
 class BatchPayload(BaseModel):
@@ -63,6 +76,7 @@ class BatchPayload(BaseModel):
     plan_ref: Ref
     items: list[WorkItem]
     reason: Long | None = None
+    directions: list[DirectionProposal] = Field(default_factory=list, max_length=20)
 
 
 class BatchEnvelope(BaseModel):
@@ -84,7 +98,7 @@ def latest_spec(db, task_id):
                      .order_by(SpecRevision.number.desc()).limit(1))
 
 
-def inventory(db, project_id, revision_id, *, lock=False):
+def inventory(db, project_id, revision_id, *, lock=False, structure=True):
     query = select(Task).where(Task.project_id == project_id).order_by(Task.id).limit(501)
     if lock:
         query = query.with_for_update().execution_options(populate_existing=True)
@@ -102,7 +116,7 @@ def inventory(db, project_id, revision_id, *, lock=False):
     )}
     links = list(db.scalars(select(StageTask).where(StageTask.revision_id == revision_id)
                             .order_by(StageTask.stage_id, StageTask.work_id)))
-    return {
+    result = {
         "tasks": [{"id": str(t.id), "number": t.number, "title": t.title, "description": t.description or "",
                    "state": t.state, "risk": t.risk, "version": t.version, "archived": t.archived_at is not None,
                    "spec_id": str(latest_specs[t.id].id) if t.id in latest_specs else None,
@@ -114,6 +128,21 @@ def inventory(db, project_id, revision_id, *, lock=False):
         "open_proposals": [{"id": str(row.id), "title": row.title, "description": row.description or ""}
                            for row in pending],
     }
+    if structure:
+        direction_rows = db.scalars(select(Direction).where(Direction.project_id == project_id)
+                                    .order_by(Direction.id).limit(501)).all()
+        if len(direction_rows) > 500:
+            deny("batch_inventory_too_large")
+        result["directions"] = [task_structure.direction_view(row) for row in direction_rows]
+        for card, row in zip(result["tasks"], cards, strict=True):
+            card["direction_id"] = str(row.direction_id) if row.direction_id else None
+            card["parent_task_id"] = str(row.parent_task_id) if row.parent_task_id else None
+    return result
+
+
+def same_inventory(db, project, batch, *, lock=False):
+    captured = batch.input["inventory"]
+    return inventory(db, project.id, batch.revision_id, lock=lock, structure="directions" in captured) == captured
 
 
 def plan_window(db, project):
@@ -179,9 +208,10 @@ def response_example(batch):
               "op": "create", "task_ref": None, "title": "Specific deliverable",
               "requirements": ["Concrete requirement"], "expected_results": ["Observable outcome"],
               "criteria": [{"key": "check", "title": "Concrete acceptance check", "required": True, "evidence_kind": "test"}],
-              "depends_on": [], "risk": "low", "complexity": 1, "formality": "l1", "reason": None}
+              "depends_on": [], "risk": "low", "complexity": 1, "formality": "l1", "reason": None,
+              "direction_ref": None, "parent_ref": None, "continuation_of": None}
     return {"schema_version": 1, "kind": "task_batch", "input_ref": f"batch:{batch.id}",
-            "payload": {"plan_ref": str(batch.revision_id), "items": [sample], "reason": None}, "source_refs": []}
+            "payload": {"plan_ref": str(batch.revision_id), "items": [sample], "directions": [], "reason": None}, "source_refs": []}
 
 
 def model_messages(batch, revision, settings):
@@ -190,7 +220,11 @@ def model_messages(batch, revision, settings):
               "Compare against all listed tasks, including archived or done work, and open proposals. "
               "Use link for an existing task, keep for one already linked to this stage, and conflict when unsure. "
               "Use task UUIDs in task_ref and existing server work_ref when present. New work uses unique local refs. "
-              "Only create items have dependencies. Use local item refs or existing task UUIDs in depends_on. "
+              "Only create items can specify dependencies, direction_ref, parent_ref, or continuation_of. "
+              "Use local item refs or existing task UUIDs in depends_on, parent_ref, and continuation_of. "
+              "Use existing direction UUIDs or new proposal refs in direction_ref. "
+              "Use payload.directions for new directions, each with ref, short uppercase code, name, optional description, "
+              "and optional origin_task_ref referencing an existing task UUID. A child shares its parent's direction. "
               "An empty list requires a reason. A conflict also requires a reason. "
               "Never assign, start, or change existing tasks. source_refs lists task UUIDs from the inventory. ")
     return [{"role": "system", "content": (revision.persona_text or "") + "\n" + POLICY_TEXT
@@ -247,6 +281,17 @@ def parse(batch, raw, settings):
     items = payload["items"]
     index = batch.input["inventory"]
     tasks_by_id = {row["id"]: row for row in index["tasks"]}
+    existing_directions = {row["id"]: row for row in index.get("directions", [])}
+    new_directions = payload["directions"]
+    direction_refs = {item["ref"] for item in new_directions}
+    codes = {item["code"] for item in new_directions}
+    if (len(direction_refs) != len(new_directions) or len(codes) != len(new_directions)
+            or direction_refs & existing_directions.keys()
+            or codes & {item["code"] for item in existing_directions.values()}
+            or any(item["origin_task_ref"] and item["origin_task_ref"] not in tasks_by_id
+                   for item in new_directions)):
+        deny("invalid_batch_directions")
+    allowed_directions = direction_refs | {id for id, item in existing_directions.items() if item["state"] != "archived"}
     stage_ids = {row["stage_id"] for row in batch.input["window"]}
     known_links = {(row["stage_ref"], row["work_ref"]) for row in index["links"]}
     order = batch.input["stage_order"]
@@ -276,6 +321,12 @@ def parse(batch, raw, settings):
             deny("batch_required_criterion_missing")
         item["criteria"] = tasks._normalize_criteria(item["criteria"])
         deps = item["depends_on"]
+        structure_refs = (item["parent_ref"], item["continuation_of"])
+        if (item["direction_ref"] is not None and item["direction_ref"] not in allowed_directions
+                or any(target and (target == ref or target not in refs | tasks_by_id.keys())
+                       for target in structure_refs)
+                or op != "create" and (item["direction_ref"] or any(structure_refs))):
+            deny("invalid_batch_structure")
         if (len(set(deps)) != len(deps) or ref in deps or not set(deps) <= refs | tasks_by_id.keys()
                 or (op != "create" and deps)):
             deny("invalid_batch_dependencies")
@@ -314,6 +365,7 @@ def parse(batch, raw, settings):
         elif op == "link" and card["archived"]:
             conflicts[ref] = {"reason": "archived_task", "matches": [card["id"]]}
     dependency_order(items)
+    placement_order(items)
     for conflict in conflicts.values():
         conflict["task_matches"] = [ref for ref in conflict["matches"] if ref in tasks_by_id]
     return {**payload, "source_refs": envelope.source_refs, "conflicts": conflicts}
@@ -332,6 +384,19 @@ def dependency_order(items):
     return result
 
 
+def placement_order(items):
+    pending = {item["ref"]: item for item in items}
+    result = []
+    while pending:
+        ready = [ref for ref, item in pending.items()
+                 if item.get("parent_ref") not in pending and item.get("continuation_of") not in pending]
+        if not ready:
+            deny("batch_structure_cycle")
+        for ref in ready:
+            result.append(pending.pop(ref))
+    return result
+
+
 def view(batch):
     if batch is None:
         return None
@@ -344,7 +409,7 @@ def publish(db, project, batch, raw, settings):
     check_current(db, project, batch)
     if batch.state != "preparing":
         deny("task_batch_closed")
-    if inventory(db, project.id, batch.revision_id) != batch.input["inventory"]:
+    if not same_inventory(db, project, batch):
         deny("stale_batch_inventory")
     batch.proposal = parse(batch, raw, settings)
     batch.digest = subject(batch)
@@ -373,7 +438,7 @@ def resolve(db, project, batch, actor, old_hash, resolutions, settings):
     if batch.state != "proposed" or batch.digest != old_hash:
         deny("stale_task_batch")
     check_current(db, project, batch)
-    if inventory(db, project.id, batch.revision_id) != batch.input["inventory"]:
+    if not same_inventory(db, project, batch):
         deny("stale_batch_inventory")
     conflicts = batch.proposal["conflicts"]
     if not resolutions or not resolutions.keys() <= conflicts.keys():
@@ -395,9 +460,11 @@ def resolve(db, project, batch, actor, old_hash, resolutions, settings):
             deny("invalid_existing_work")
         op = "keep" if (item["stage_ref"], card["work_ref"]) in links else "link"
         updated.append({**item, "op": op, "task_ref": str(chosen), "work_ref": card["work_ref"] or item["work_ref"],
-                        "depends_on": []})
+                        "depends_on": [], "direction_ref": None, "parent_ref": None,
+                        "continuation_of": None})
     envelope = response_example(batch)
     envelope["payload"] = {"plan_ref": str(batch.revision_id), "items": updated,
+                           "directions": batch.proposal.get("directions", []),
                            "reason": "Owner resolved conflicts against the existing inventory"}
     envelope["source_refs"] = batch.proposal["source_refs"]
     batch.proposal = parse(batch, json.dumps(envelope), settings)
@@ -410,6 +477,11 @@ def batch_risk(batch):
     existing = {card["id"]: card["risk"] for card in batch.input["inventory"]["tasks"]}
     risks = [risk for item in batch.proposal["items"]
              for risk in (item["risk"], existing.get(item["task_ref"], "low"))]
+    if batch.proposal.get("directions") or any(
+        item.get("direction_ref") or item.get("parent_ref") or item.get("continuation_of")
+        for item in batch.proposal["items"]
+    ):
+        risks.append("medium")
     return max(risks, key=RANK.index, default="low")
 
 
@@ -427,18 +499,42 @@ def apply(db, project, batch, actor, owner, subject_hash, reason):
     if policy.decision != "allow":
         deny(policy.reason_code)
     lock_task_inventory(db, project.id)
-    if inventory(db, project.id, batch.revision_id, lock=True) != batch.input["inventory"]:
+    if not same_inventory(db, project, batch, lock=True):
         deny("stale_batch_inventory")
     _, autonomy = engine.management_autonomy(engine.latest_policy(db, project.id))
     now = utcnow()
     task_ids = {}
     results = []
-    for item in dependency_order(batch.proposal["items"]):
+    direction_ids = {row["id"]: uuid.UUID(row["id"]) for row in batch.input["inventory"].get("directions", [])}
+    for suggestion in batch.proposal.get("directions", []):
+        origin = suggestion["origin_task_ref"]
+        direction = task_structure.save_direction(
+            db, actor=actor, project_id=project.id, now=now, request_id=None, ip=None,
+            check_policy=False, lock=False, values={
+                "code": suggestion["code"], "name": suggestion["name"],
+                "description": suggestion["description"],
+                "origin_task_id": uuid.UUID(origin) if origin else None,
+            },
+        )
+        direction_ids[suggestion["ref"]] = direction.id
+
+    def task_reference(ref):
+        return task_ids[ref] if ref in task_ids else uuid.UUID(ref)
+
+    new_tasks = []
+    for item in placement_order(batch.proposal["items"]):
         op = item["op"]
         if op == "create":
             description = task_description(item)
             criteria = "\n".join(line["title"] for line in item["criteria"])
+            parent_id = task_reference(item["parent_ref"]) if item.get("parent_ref") else None
+            direction_id = direction_ids.get(item.get("direction_ref"))
+            if parent_id and not item.get("direction_ref"):
+                direction_id = task_structure.project_row(db, Task, project.id, parent_id).direction_id
+            preceding = task_reference(item["continuation_of"]) if item.get("continuation_of") else None
             task = tasks.create_task(db, actor=actor, project_id=project.id, title=item["title"],
+                                     direction_id=direction_id, parent_task_id=parent_id, linked_task_id=preceding,
+                                     link_kind="continuation" if preceding else None,
                                      description=description, risk=item["risk"], autonomy=autonomy, formality=item["formality"],
                                      now=now, team={}, acceptance_criteria=criteria, complexity=item["complexity"],
                                      commit_denial=False)
@@ -463,10 +559,14 @@ def apply(db, project, batch, actor, owner, subject_hash, reason):
             db.add(StageTask(revision_id=identity[0], stage_id=identity[1], work_id=identity[2],
                              batch_id=batch.id, spec_id=spec_id))
         if op == "create":
-            predecessors = {task_ids[ref] if ref in task_ids else uuid.UUID(ref) for ref in item["depends_on"]}
-            for predecessor in predecessors:
-                db.add(TaskDependency(task_id=task_id, predecessor_id=predecessor, batch_id=batch.id))
+            new_tasks.append((task_id, item["depends_on"]))
         results.append({"ref": item["ref"], "task_id": str(task_id), "work_ref": str(work.id), "operation": op})
+    for task_id, refs in new_tasks:
+        for predecessor in {task_reference(ref) for ref in refs}:
+            if task_structure.dependency_cycle(db, task_id, predecessor):
+                deny("batch_dependency_cycle")
+            db.add(TaskDependency(task_id=task_id, predecessor_id=predecessor, batch_id=batch.id))
+            db.flush()
     facts = plan_versions.facts(db, project, policy, risk)
     batch.result = {"items": results, "actor_id": str(actor.id), "reason": reason, "subject_hash": subject_hash,
                     "decision": facts, "created": sum(row["operation"] == "create" for row in results)}

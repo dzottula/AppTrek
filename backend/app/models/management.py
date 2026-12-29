@@ -148,4 +148,12 @@ class TaskDependency(Base):
 
     task_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("task.id"), primary_key=True)
     predecessor_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("task.id"), primary_key=True)
-    batch_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("management_task_batch.id"))
+    # NULL batch_id marks a manually created dependency; executor (batch)
+    # dependencies keep their batch reference.
+    batch_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("management_task_batch.id"))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("participant.id", ondelete="RESTRICT")
+    )
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )

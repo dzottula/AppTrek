@@ -115,6 +115,7 @@ class Assignment(Base):
     last_activity_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    work_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     claim_spec_revision_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("spec_revision.id"), nullable=True
     )

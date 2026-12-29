@@ -149,6 +149,10 @@ class HarnessClaimRequest(BaseModel):
     version: int = Field(ge=1)
 
 
+class HarnessRenewRequest(HarnessClaimRequest):
+    work_started: bool = False
+
+
 class HarnessPreflightRequest(HarnessClaimRequest):
     spec_revision_id: uuid.UUID
     manifest_sha256: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
@@ -278,6 +282,16 @@ class TaskCreateRequest(BaseModel):
     risk: RiskLevel = "low"
     autonomy: AutonomyLevel = "a1"
     formality: FormalityLevel = "l1"
+    direction_id: uuid.UUID | None = None
+    parent_task_id: uuid.UUID | None = None
+    linked_task_id: uuid.UUID | None = None
+    link_kind: Literal["related", "continuation"] | None = None
+
+    @model_validator(mode="after")
+    def check_link(self):
+        if (self.linked_task_id is None) != (self.link_kind is None):
+            raise ValueError("linked_task_id and link_kind must be supplied together")
+        return self
 
 
 class TaskPatchRequest(BaseModel):
