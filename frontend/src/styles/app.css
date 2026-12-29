@@ -3840,10 +3840,37 @@ summary {
   }
 }
 
+.task-tree { min-width: 0; }
+.task-tree-group { padding-block: 0.45rem; }
+.task-tree-group + .task-tree-group { border-top: 1px solid var(--border); }
+.task-tree-group-head { gap: 0.55rem; }
+.task-tree-group-head > .link { font-weight: 600; text-align: start; }
+.task-tree-rows { list-style: none; margin: 0; padding: 0; }
+.task-tree-rows li {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  padding-block: 0.3rem;
+}
+.task-tree-toggle { flex: 0 0 1.2rem; }
+.task-tree-title { overflow-wrap: anywhere; min-width: 0; }
+.task-tree-selected { outline: 1px solid currentColor; outline-offset: -1px; border-radius: 0.35rem; }
+.task-tree-path { overflow-wrap: anywhere; margin-block: 0.5rem; }
+.task-tree-compact .task-tree-title { flex: 1 1 5rem; }
+.task-tree-compact .state-badge { font-size: 0.73rem; white-space: normal; }
+.task-tree-actions { margin-inline-start: auto; }
+.task-list-direction { display: block; opacity: 0.8; }
+.board-direction > summary { cursor: pointer; margin-block-end: 0.55rem; }
+.task-relation-pair { display: contents; }
+.task-relation-pair ul { list-style: none; padding: 0; margin: 0; }
+.task-relation-pair li .button { margin-inline-start: 0.35rem; }
+.plan-tree-column { min-width: 0; }
+
 /* === PRJ-01.4: рабочая область «План» и стратегическая сессия ============= */
 .plan-workspace {
   display: grid;
-  grid-template-columns: minmax(0, 1.25fr) minmax(340px, 0.9fr);
+  grid-template-columns: minmax(0, 3fr) minmax(16rem, 1fr);
   gap: 16px;
   align-items: start;
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { App } from '../App';
@@ -167,7 +167,7 @@ describe('project overview', () => {
     renderAt('/projects/p1/overview', overviewClient());
 
     expect(await screen.findByText(ru['po.planNotConnected'])).toBeInTheDocument();
-    expect(screen.getByText(ru['po.pulseNotConnected'])).toBeInTheDocument();
+    expect(await screen.findByText(ru['structure.activityEmpty'])).toBeInTheDocument();
     expect(screen.getByText(ru['po.attentionNote'])).toBeInTheDocument();
   });
 
@@ -255,12 +255,18 @@ describe('project overview', () => {
 });
 
 describe('project pulse page', () => {
-  it('shows the honest not-connected state and type filters', async () => {
-    renderAt('/projects/p1/pulse', overviewClient());
+  it('filters current activity by event type', async () => {
+    const client = overviewClient();
+    vi.mocked(client.getProjectActivity).mockResolvedValue({ events: [{
+      id: 'one', kind: 'submitted', at: '2026-12-29T12:00:00Z', actor: 'Ревьювер', task_id: 't1',
+    }] });
+    renderAt('/projects/p1/pulse', client);
 
-    await screen.findByText(ru['pp.notConnected']);
+    expect(await screen.findByRole('link', { name: ru['structure.event.submitted'] })).toHaveAttribute('href', '/tasks/t1');
     expect(screen.getByText(ru['pp.subtitle'])).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: ru['po.pulseFilterAll'] })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: ru['po.pulseFilterProposals'] }));
+    expect(await screen.findByText(ru['structure.activityEmpty'])).toBeInTheDocument();
     expect(
       screen.getByRole('tab', { name: ru['po.pulseFilterProposals'] }),
     ).toBeInTheDocument();

@@ -16,6 +16,8 @@ import { useApiClient } from '../auth/AuthProvider';
 import { useI18n } from '../i18n';
 import type { TranslationKey } from '../i18n/ru';
 import { useScopeGuard } from '../app/useScopeGuard';
+import { useEventReload } from '../app/useEventReload';
+import { useTaskStructure } from '../components/TaskTree';
 import { listRunsFull } from '../app/runStats';
 import { summarizeExpenses } from '../app/money';
 import {
@@ -85,6 +87,7 @@ function formatMoney(amount: string, currency: string): string {
 
 export function ProjectStatistics() {
   const { projectId: id } = useParams<{ projectId: string }>();
+  const { data: structure } = useTaskStructure(id);
   const { t } = useI18n();
   const client = useApiClient();
 
@@ -117,6 +120,15 @@ export function ProjectStatistics() {
   // Защита от гонок при смене проекта (CR-03).
   const { enter, isLive } = useScopeGuard();
   const scope = `project:${id ?? ''}`;
+  useEventReload(() => {
+    if (!id) return;
+    const attempt = enter(scope, 'tasks');
+    void client.listTasks(id).then(items => {
+      if (isLive(scope, attempt, 'tasks')) { setTasks(items); setTasksError(null); }
+    }).catch(error => {
+      if (isLive(scope, attempt, 'tasks')) setTasksError(describeApiError(error, t).message);
+    });
+  }, event => event.project_id === id && event.type.startsWith('task.'));
 
   // Смена scope сбрасывает ID-зависимые данные и ошибки.
   useEffect(() => {
@@ -377,8 +389,17 @@ export function ProjectStatistics() {
             <Metric label={t('ps.metricTotal')} value={tasks.length} />
             <Metric label={t('ps.metricCreated')} value={createdInPeriod} />
             <Metric label={t('ps.metricDone')} value={doneInPeriod} />
-            <Metric label={t('ps.notCalculated')} value="—" />
+            <Metric label={t('structure.blocked')} value={structure?.tasks.filter(item => item.blocked).length ?? '—'} />
           </div>
+          {structure && <Panel title={t('structure.directionProgress')}>
+            <ul className="event-list">
+              {structure.directions.map(item => <li className="event-item" key={item.id}>
+                <span>{item.code} — {item.name}</span> <strong>{item.done}/{item.total}</strong>
+              </li>)}
+              <li className="event-item">{t('structure.none')} <strong>{structure.unassigned.done}/{structure.unassigned.total}</strong></li>
+            </ul>
+            {structure.plan && <p>{t('structure.planProgress')} · {structure.plan.completed}/{structure.plan.total}</p>}
+          </Panel>}
           <div className="overview-columns">
             <Panel title={t('ps.stagesTitle')}>
               <ul className="event-list">

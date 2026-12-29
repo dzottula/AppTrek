@@ -961,13 +961,14 @@ describe('task panel honest states', () => {
       screen.getByRole('tab', { name: ru['task.tabRuns'] }),
     );
     expect(
-      await screen.findByText(ru['task.runsNotConnected']),
+      await screen.findByText(ru['structure.noRuns']),
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole('tab', { name: ru['task.tabLinks'] }));
     const links = screen.getAllByRole('link', { name: ru['task.linksDocuments'] });
     expect(links[0]).toHaveAttribute('href', '/projects/p1/documents');
-    expect(screen.getByText(ru['task.linksNote'])).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: ru['structure.showInTree'] }))
+      .toHaveAttribute('href', '/projects/p1/board?view=tree&task=t1');
   });
 
   it('renders all five tabs from the specification', async () => {

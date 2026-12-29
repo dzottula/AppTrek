@@ -52,6 +52,7 @@ export interface TaskCreateDialogProps {
   members: ProjectMember[];
   nameFor: (id: string | null) => string;
   open: boolean;
+  emptyInitialTeam?: boolean;
   /** Целевая колонка: только «idea» или «planned». */
   target: CreationLane;
   onClose: () => void;
@@ -67,7 +68,7 @@ export interface TaskCreateDialogProps {
  * не задаётся. Предложенный состав можно изменить до выдачи поручения.
  */
 export function TaskCreateDialog({
-  members, nameFor, open,
+  members, nameFor, open, emptyInitialTeam = false,
   target,
   onClose,
   onCreate,
@@ -81,7 +82,7 @@ export function TaskCreateDialog({
   const [priority, setPriority] = useState<Priority>('normal');
   const [criteria, setCriteria] = useState('');
   const [draft, setDraft] = useState<Staffing>();
-  const team = draft ?? suggest(members, complexity, {}, unavailable);
+  const team = draft ?? (emptyInitialTeam ? {} : suggest(members, complexity, {}, unavailable));
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [risk, setRisk] = useState<RiskLevel>('low');

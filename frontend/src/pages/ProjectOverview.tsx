@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ApiError, managementChat } from '../api/client';
+import { ProjectActivity } from '../components/ProjectActivity';
+import { useTaskStructure } from '../components/TaskTree';
 import { describeApiError } from '../api/errors';
 import {
   TASK_STATES,
@@ -39,6 +41,7 @@ export function ProjectOverview() {
   const { t } = useI18n();
   const client = useApiClient();
   const navigate = useNavigate();
+  const { data: structure } = useTaskStructure(id);
 
   const [project, setProject] = useState<Project | null>(null);
   const [projectError, setProjectError] = useState<string | null>(null);
@@ -370,6 +373,9 @@ export function ProjectOverview() {
                 ))}
               </ul>
             )}
+            {structure && <Link className="link" to={`/projects/${id}/board?blocked=1`}>
+              {t('structure.blocked')} · {structure.tasks.filter(row => row.blocked).length}
+            </Link>}
             <p className="hint">{t('po.attentionNote')}</p>
           </Panel>
         </div>
@@ -377,7 +383,7 @@ export function ProjectOverview() {
         <div>
           <Panel title={t('po.pulseTitle')}>
             <div className="pulse-scroll" tabIndex={0} aria-label={t('po.pulseTitle')}>
-              <EmptyState description={t('po.pulseNotConnected')} />
+              {id && <ProjectActivity key={id} projectId={id} limit={12} />}
             </div>
           </Panel>
         </div>

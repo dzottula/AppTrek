@@ -212,6 +212,18 @@ export function makeApi(
     getProjectBudget: vi.fn().mockResolvedValue(null),
     putProjectBudget: vi.fn().mockResolvedValue(makeProjectBudget()),
     listTasks: vi.fn().mockResolvedValue([]),
+    getTaskStructure: vi.fn().mockResolvedValue({
+      directions: [], tasks: [], plan: null, unassigned: { total: 0, done: 0, in_progress: 0, blocked: 0 },
+    }),
+    getProjectActivity: vi.fn().mockResolvedValue({ events: [] }),
+    getTaskExecution: vi.fn().mockResolvedValue({
+      state: 'unassigned', assignment_id: null, blockers: [], blocked_by: [], claimed_at: null, runs: [],
+    }),
+    resolveAssignmentBlocker: vi.fn(),
+    createDirection: vi.fn(),
+    updateDirection: vi.fn(),
+    moveTask: vi.fn(),
+    changeTaskLink: vi.fn(),
     setFunctions: vi.fn(),
     saveProjectTeam: vi.fn(),
     changeTeam: vi.fn().mockResolvedValue(makeTask()),

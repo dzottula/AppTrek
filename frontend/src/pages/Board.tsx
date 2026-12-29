@@ -14,12 +14,17 @@ import {
   TASK_STATES,
   type Project,
   type ProjectMember,
+  type Direction,
   type Task,
   type TaskCommand,
   type TaskProposal,
   type TaskState,
 } from '../api/types';
-import { useApiClient } from '../auth/AuthProvider';
+import { useApiClient, useAuth } from '../auth/AuthProvider';
+import {
+  DirectionDialog, NO_DIRECTION, readPreference, savePreference, TASK_STATE_LABEL,
+  TaskTree, useTaskStructure,
+} from '../components/TaskTree';
 import { formatDate } from '../app/dates';
 import { ErrorBanner } from '../components/ErrorBanner';
 import {
@@ -44,13 +49,7 @@ import {
   cx,
 } from '../shared/ui';
 
-export const STATE_LABEL: Record<TaskState, TranslationKey> = {
-  idea: 'board.column.idea',
-  planned: 'board.column.planned',
-  in_progress: 'board.column.inProgress',
-  in_review: 'board.column.inReview',
-  done: 'board.column.done',
-};
+export const STATE_LABEL = TASK_STATE_LABEL;
 
 const LANE_LABEL = STATE_LABEL;
 
@@ -99,6 +98,7 @@ export interface BoardViewProps {
   onLaneCreate?: (state: TaskState) => void;
   view?: 'kanban' | 'list';
   onOpenTask?: (task: Task) => void;
+  directionNames?: ReadonlyMap<string, string>;
 }
 
 export function BoardView({
@@ -109,6 +109,7 @@ export function BoardView({
   onLaneCreate,
   view = 'kanban',
   onOpenTask,
+  directionNames,
 }: BoardViewProps) {
   const { t } = useI18n();
   const navigate = useNavigate();
@@ -174,6 +175,7 @@ export function BoardView({
         tasks={tasks}
         nameFor={nameFor}
         onOpen={openTask}
+        directionNames={directionNames}
       />
     );
   }
@@ -316,10 +318,12 @@ function BoardListView({
   tasks,
   nameFor,
   onOpen,
+  directionNames,
 }: {
   tasks: Task[];
   nameFor: (id: string | null) => string;
   onOpen: (task: Task) => void;
+  directionNames?: ReadonlyMap<string, string>;
 }) {
   const { t, lang } = useI18n();
 
@@ -342,13 +346,13 @@ function BoardListView({
           sortValue: task => task.title,
           header: t('board.colTitle'),
           render: (task) => (
-            <Link
-              className="link"
-              to={`/tasks/${task.id}`}
-              onClick={(event) => event.stopPropagation()}
-            >
-              {task.title}
-            </Link>
+            <>
+              <Link className="link" to={`/tasks/${task.id}`}
+                onClick={(event) => event.stopPropagation()}>{task.title}</Link>
+              {directionNames && <small className="task-list-direction">
+                {directionNames.get(task.direction_id ?? NO_DIRECTION) ?? t('structure.none')}
+              </small>}
+            </>
           ),
         },
         {
@@ -584,19 +588,53 @@ function ProposalsSection({ projectId }: ProposalsSectionProps) {
   );
 }
 
-export function Board({
-  projectIdOverride,
-}: {
-  projectIdOverride?: string;
-} = {}) {
+export function Board({ projectIdOverride }: { projectIdOverride?: string } = {}) {
   const params = useParams<{ projectId: string }>();
   const projectId = projectIdOverride ?? params.projectId;
+  return <ProjectBoard key={projectId ?? ''} projectId={projectId} showProject={!!projectIdOverride} />;
+}
+
+function ProjectBoard({ projectId, showProject }: { projectId?: string; showProject: boolean }) {
   const { t } = useI18n();
   const client = useApiClient();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const stageParam = searchParams.get('stage');
+  const participant = useAuth().session?.participant.id ?? '';
+  const key = `apptrek.board.${participant}.${projectId ?? ''}`;
+  const preferred = useMemo(() => readPreference<Record<string, string>>(key, {}), [key]);
+  const filter = (name: string) => searchParams.get(name) ?? preferred[name] ?? '';
+  const chosenView = filter('view');
+  const view = chosenView === 'tree' || chosenView === 'list' ? chosenView : 'kanban';
+  const query = filter('q');
+  const assigneeFilter = filter('assignee');
+  const complexity = filter('complexity');
+  const priority = filter('priority');
+  const riskFilter = filter('risk');
+  const directionFilter = filter('direction');
+  const grouped = filter('group') === '1';
+  const activeOnly = filter('active') === '1';
+  const blockedOnly = filter('blocked') === '1';
+  const hideDone = filter('hideDone') === '1';
+  const selected = searchParams.get('task');
+  const stageParam = filter('stage');
   const stageFilter = TASK_STATES.find((state) => state === stageParam) ?? null;
+  const { data: structure, error: structureError, reload: reloadStructure } = useTaskStructure(projectId);
+  const directionNames = useMemo(() => new Map([
+    [NO_DIRECTION, t('structure.none')],
+    ...(structure?.directions ?? []).map(item => [item.id, `${item.code} — ${item.name}`] as const),
+  ]), [structure, t]);
+  const structureRows = useMemo(() => new Map(structure?.tasks.map(item => [item.id, item])), [structure]);
+
+  function updateFilters(changes: Record<string, string>) {
+    const next = new URLSearchParams(searchParams);
+    const saved = { ...readPreference<Record<string, string>>(key, {}) };
+    for (const [option, value] of Object.entries(changes)) {
+      next.set(option, value);
+      saved[option] = value;
+    }
+    savePreference(key, saved);
+    setSearchParams(next, { replace: true });
+  }
 
   const [project, setProject] = useState<Project | null>(null);
   const [tasks, setTasks] = useState<Task[] | null>(null);
@@ -608,14 +646,11 @@ export function Board({
   );
   const [participantsNote, setParticipantsNote] = useState(false);
 
-  const [view, setView] = useState<'kanban' | 'list'>('kanban');
-  const [query, setQuery] = useState('');
-  const [assigneeFilter, setAssigneeFilter] = useState('');
-  const [complexity, setComplexity] = useState('');
-  const [priority, setPriority] = useState('');
-  const [riskFilter, setRiskFilter] = useState('');
-
+  const [directionEditor, setDirectionEditor] = useState<Direction | 'new' | null>(null);
+  const groupingKey = `${key}.closed-groups`;
+  const [closedGroups, setClosedGroups] = useState<string[]>(() => readPreference(groupingKey, []));
   const [createFor, setCreateFor] = useState<TaskState | null>(null);
+  const [createDirection, setCreateDirection] = useState<string | null>(null);
   const [createNotice, setCreateNotice] = useState<string | null>(null);
 
   const [pendingMoveId, setPendingMoveId] = useState<string | null>(null);
@@ -755,9 +790,12 @@ export function Board({
     const list = tasks ?? [];
     const needle = query.trim().toLowerCase();
     return list.filter((task) => {
-      if (stageFilter && task.state !== stageFilter) {
-        return false;
-      }
+      if (task.archived || (stageFilter && task.state !== stageFilter)) return false;
+      const direction = task.direction_id ?? NO_DIRECTION;
+      if (directionFilter && direction !== directionFilter) return false;
+      if (activeOnly && !structure?.directions.some(item => item.id === direction && item.state === 'active')) return false;
+      if (blockedOnly && !structureRows.get(task.id)?.blocked) return false;
+      if (hideDone && task.state === 'done') return false;
       if (complexity && String(task.complexity ?? 1) !== complexity) return false;
       if (priority && (task.priority ?? 'normal') !== priority) return false;
       if (assigneeFilter && task.assignee_participant_id !== assigneeFilter && !Object.values(task.team ?? {}).includes(assigneeFilter)) {
@@ -775,7 +813,8 @@ export function Board({
       }
       return true;
     });
-  }, [tasks, stageFilter, assigneeFilter, riskFilter, query, complexity, priority]);
+  }, [tasks, stageFilter, assigneeFilter, riskFilter, query, complexity, priority,
+    structure, structureRows, directionFilter, activeOnly, blockedOnly, hideDone]);
 
   const assigneeOptions = useMemo(() => {
     const ids = new Set(
@@ -858,8 +897,9 @@ export function Board({
     await executeMove(pick.task, rule, pick.assignee);
   }
 
-  function openCreate(state: TaskState) {
+  function openCreate(state: TaskState, direction = directionFilter) {
     setCreateNotice(null);
+    setCreateDirection(direction && direction !== NO_DIRECTION ? direction : null);
     setCreateFor(state);
   }
 
@@ -869,7 +909,9 @@ export function Board({
     if (!projectId || !scopeMatches(scope)) {
       throw new ApiError(409, 'stale_version', 'project scope changed');
     }
-    const created = await client.createTask(projectId, payload);
+    const created = await client.createTask(projectId, {
+      ...payload, ...(createDirection ? { direction_id: createDirection } : {}),
+    });
     if (!scopeMatches(scope)) {
       throw new ApiError(409, 'stale_version', 'project scope changed');
     }
@@ -897,6 +939,7 @@ export function Board({
   }
 
   function handleCreated(outcome: TaskCreateOutcome) {
+    void reloadStructure();
     if (createFor === 'planned' && !outcome.planned) {
       setCreateNotice(
         `${t('board.createdInIdeaPlanFail')}${outcome.planError ? ` ${outcome.planError}` : ''}`,
@@ -908,9 +951,14 @@ export function Board({
   }
 
   function clearStageFilter() {
-    searchParams.delete('stage');
-    setSearchParams(searchParams, { replace: true });
+    updateFilters({ stage: '' });
   }
+
+  const boardProps: Omit<BoardViewProps, 'tasks' | 'view'> = {
+    nameFor, pendingMoveId, directionNames: structure ? directionNames : undefined,
+    onRequestMove: (task, target) => void requestMove(task, target),
+    onLaneCreate: openCreate,
+  };
 
   return (
     <div className="stack board-page">
@@ -924,9 +972,13 @@ export function Board({
             </p>
           ) : null}
         </div>
+        <div className="row wrap">
+        {project && !project.archived && project.role !== 'viewer' && <Button
+          onClick={() => setDirectionEditor('new')}>{t('structure.newDirection')}</Button>}
         <Button variant="primary" onClick={() => openCreate('idea')}>
           {t('board.createTask')}
         </Button>
+        </div>
       </div>
 
       <ErrorBanner message={loadError} />
@@ -946,29 +998,25 @@ export function Board({
       <div className="row wrap board-toolbar">
         <SearchInput
           value={query}
-          onChange={setQuery}
+          onChange={value => updateFilters({ q: value })}
           placeholder={t('board.search')}
           ariaLabel={t('board.search')}
           clearLabel={t('common.close')}
         />
         <label className="field">{t('staff.status')}
-          <select value={stageFilter ?? ''} onChange={e => {
-            if (!e.target.value) return clearStageFilter();
-            searchParams.set('stage', e.target.value);
-            setSearchParams(searchParams, {replace:true});
-          }}>
+          <select value={stageFilter ?? ''} onChange={e => updateFilters({ stage: e.target.value })}>
             <option value="">{t('staff.allStatuses')}</option>
             {TASK_STATES.map(state => <option key={state} value={state}>{t(STATE_LABEL[state])}</option>)}
           </select>
         </label>
         <label className="field">{t('staff.complexity')}
-          <select value={complexity} onChange={e => setComplexity(e.target.value)}>
+          <select value={complexity} onChange={e => updateFilters({ complexity: e.target.value })}>
             <option value="">{t('staff.anyComplexity')}</option>
             {[1,2,3].map(n => <option key={n}>{n}</option>)}
           </select>
         </label>
         <label className="field">{t('staff.priority')}
-          <select value={priority} onChange={e => setPriority(e.target.value)}>
+          <select value={priority} onChange={e => updateFilters({ priority: e.target.value })}>
             <option value="">{t('staff.anyPriority')}</option>
             {Object.entries(priorities).map(([id,label]) => <option key={id} value={id}>{t(label)}</option>)}
           </select>
@@ -977,7 +1025,7 @@ export function Board({
           <span>{t('board.filterAssignee')}</span>
           <select
             value={assigneeFilter}
-            onChange={(event) => setAssigneeFilter(event.target.value)}
+            onChange={event => updateFilters({ assignee: event.target.value })}
             aria-label={t('board.filterAssignee')}
           >
             <option value="">{t('board.filterAll')}</option>
@@ -992,7 +1040,7 @@ export function Board({
           <span>{t('board.filterRisk')}</span>
           <select
             value={riskFilter}
-            onChange={(event) => setRiskFilter(event.target.value)}
+            onChange={event => updateFilters({ risk: event.target.value })}
             aria-label={t('board.filterRisk')}
           >
             <option value="">{t('board.filterAll')}</option>
@@ -1003,20 +1051,38 @@ export function Board({
             ))}
           </select>
         </label>
+        <label className="field">{t('structure.direction')}
+          <select value={directionFilter} onChange={event => updateFilters({ direction: event.target.value })}>
+            <option value="">{t('board.filterAll')}</option>
+            {[...directionNames].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+          </select>
+        </label>
+        {([
+          ['hideDone', hideDone, 'structure.hideDone'],
+          ['active', activeOnly, 'structure.activeOnly'],
+          ['blocked', blockedOnly, 'structure.blockedOnly'],
+          ...(view === 'tree' ? [] : [['group', grouped, 'structure.group']]),
+        ] as [string, boolean, TranslationKey][]).map(([id, checked, label]) =>
+          <label key={id}><input type="checkbox" checked={checked}
+            onChange={event => updateFilters({ [id]: event.target.checked ? '1' : '' })} /> {t(label)}</label>
+        )}
         <Tabs
           tabs={[
             { id: 'kanban', label: t('board.viewKanban') },
             { id: 'list', label: t('board.viewList') },
+            { id: 'tree', label: t('structure.tree') },
           ]}
           active={view}
-          onChange={(id) => setView(id as 'kanban' | 'list')}
+          onChange={id => updateFilters({ view: id, task: '' })}
           ariaLabel={t('board.viewSwitch')}
         />
         <small>{t('staff.shown')} {visibleTasks.length} {t('staff.of')} {tasks?.length ?? 0}</small>
-        {(stageFilter || priority || complexity || assigneeFilter || riskFilter || query) &&
-          <button className="button" onClick={() => {
-            setPriority(''); setComplexity(''); setAssigneeFilter(''); setRiskFilter(''); setQuery(''); clearStageFilter();
-          }}>{t('staff.reset')}</button>}
+        {(stageFilter || priority || complexity || assigneeFilter || riskFilter || query ||
+          directionFilter || hideDone || activeOnly || blockedOnly) &&
+          <button className="button" onClick={() => updateFilters({
+            priority: '', complexity: '', assignee: '', risk: '', q: '',
+            stage: '', direction: '', hideDone: '', active: '', blocked: '', task: '',
+          })}>{t('staff.reset')}</button>}
         {stageFilter ? (
           <button
             type="button"
@@ -1044,17 +1110,40 @@ export function Board({
               {t('board.projectEmptyHint')}
             </div>
           ) : null}
-          <BoardView
-            tasks={visibleTasks}
-            nameFor={nameFor}
-            pendingMoveId={pendingMoveId}
-            onRequestMove={(task, target) => void requestMove(task, target)}
-            onLaneCreate={openCreate}
-            view={view}
-          />
+          {view === 'tree' && projectId ? (
+            structure ? <TaskTree projectId={projectId} data={structure} rootLabel={project?.name}
+              visible={new Set(visibleTasks.map(task => task.id))} direction={directionFilter}
+              activeOnly={activeOnly} selected={selected}
+              reveal={!!(query || stageFilter || priority || complexity || assigneeFilter || riskFilter || blockedOnly)}
+              onFocus={direction => updateFilters({ direction, task: '' })}
+              onCreate={project?.role === 'viewer' || project?.archived ? undefined : direction => openCreate('idea', direction)}
+              onEditDirection={project?.role === 'viewer' || project?.archived ? undefined : setDirectionEditor} />
+              : structureError ? <ErrorBanner message={structureError} /> : <LoadingState label={t('common.loading')} />
+          ) : grouped && structure && view !== 'tree' ? (
+            [...directionNames].filter(([id]) => !directionFilter || id === directionFilter)
+              .filter(([id]) => !activeOnly || structure.directions.some(item => item.id === id && item.state === 'active'))
+              .map(([id, label]) => {
+                const laneTasks = visibleTasks.filter(task => (task.direction_id ?? NO_DIRECTION) === id);
+                const open = !closedGroups.includes(id);
+                return <details className="panel board-direction" open={open} key={id}>
+                  <summary onClick={event => {
+                    event.preventDefault();
+                    const next = open ? [...closedGroups, id] : closedGroups.filter(item => item !== id);
+                    setClosedGroups(next);
+                    savePreference(groupingKey, next);
+                  }}>{label} · {laneTasks.length}</summary>
+                  <BoardView {...boardProps} tasks={laneTasks} view={view}
+                    onLaneCreate={structure.directions.some(item => item.id === id && item.state === 'archived')
+                      ? undefined : state => openCreate(state, id)} />
+                </details>;
+              })
+          ) : <BoardView {...boardProps} tasks={visibleTasks} view={view === 'tree' ? 'list' : view} />}
         </>
       )}
 
+      {projectId && directionEditor && <DirectionDialog projectId={projectId}
+        direction={directionEditor === 'new' ? undefined : directionEditor}
+        onClose={() => setDirectionEditor(null)} onSaved={() => void reloadStructure()} />}
       <TaskCreateDialog members={members ?? []} nameFor={nameFor}
         open={createFor !== null}
         target={createFor === 'planned' ? 'planned' : 'idea'}
@@ -1120,7 +1209,7 @@ export function Board({
 
       {/* При вызове доски без проектного URL (панель задачи) показываем
           ссылку на обзор проекта. */}
-      {projectIdOverride && project ? (
+      {showProject && project ? (
         <p className="hint">
           {t('common.project')}:{' '}
           <Link className="link" to={`/projects/${project.id}/overview`}>

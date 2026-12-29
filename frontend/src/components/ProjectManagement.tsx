@@ -70,14 +70,12 @@ function Roles({ project, state, refresh }: Props & { state: ManagementState }) 
           {(!state.advisor_id || !state.lead_id) && <p className="hint">{t('management.empty')}</p>}
           <Link className="link" to={`/projects/${project.id}/team`}>{t('management.team')}</Link>
         </section>
-        <ProjectPlanTasks projectId={project.id} candidates={project.lead_candidates ?? []} />
         {manages && <ProjectPlan key={project.id} projectId={project.id} />}
-      </div>
-      <div className="stack chat-column">
         {manages && <ManagementChat projectId={project.id} expanded />}
         {state.advisor_id === me && state.lead_id !== me && project.role !== 'owner' &&
           <AdvisorConsultation projectId={project.id} />}
       </div>
+      <ProjectPlanTasks key={project.id} projectId={project.id} />
     </div>;
   }
 

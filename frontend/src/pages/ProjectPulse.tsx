@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { describeApiError } from '../api/errors';
+import { ProjectActivity } from '../components/ProjectActivity';
 import type { Project } from '../api/types';
 import { useApiClient } from '../auth/AuthProvider';
 import { useI18n } from '../i18n';
 import type { TranslationKey } from '../i18n/ru';
 import {
   Avatar,
-  EmptyState,
   ErrorState,
   LoadingState,
   Panel,
@@ -79,7 +79,7 @@ export function ProjectPulse() {
       />
 
       <Panel title={t('nav.pulse')}>
-        <EmptyState description={t('pp.notConnected')} />
+        {id && <ProjectActivity key={id} projectId={id} filter={filter} />}
       </Panel>
     </div>
   );
