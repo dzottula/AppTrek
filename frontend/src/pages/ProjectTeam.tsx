@@ -678,7 +678,7 @@ export function ProjectTeam() {
             </>}
           </div>
         )} />}
-      <ProjectLeadActions key={project.id} project={project} rows={rows} refresh={loadProject} />
+      <ProjectLeadActions key={'lead-actions:' + project.id} project={project} rows={rows} refresh={loadProject} />
       <div className="row-head">
         <h2>{t('staff.members')}</h2>
         <div className="tabs">
@@ -789,7 +789,7 @@ export function ProjectTeam() {
           rows={visibleRows}
           getRowId={(row) => row.member.participant_id}
           ariaLabel={t('pt.title')}
-          minWidth={640}
+          minWidth={720}
           emptyMessage={t('team.noMembers')}
           columns={[
             {
@@ -826,6 +826,15 @@ export function ProjectTeam() {
               key: 'kind',
               header: t('pt.colKind'),
               render: (row) => kindOf(row),
+            },
+            {
+              key: 'model',
+              header: t('pt.colModel'),
+              render: ({ member }) => member.model ? <>
+                {member.model.name}
+                {member.model.source === 'declared' && <small className="muted"> · {t('pt.modelDeclared')}</small>}
+              </> : '—',
+              sortValue: ({ member }) => member.model?.name ?? '',
             },
             {
               key: 'status',

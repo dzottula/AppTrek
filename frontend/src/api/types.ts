@@ -508,6 +508,7 @@ export interface PolicyDecision {
 }
 
 export interface ProjectMember {
+  model?: { name: string; source: 'configured' | 'declared' } | null;
   functions?: FunctionName[];
   participant_id: string;
   scope_kind: string;

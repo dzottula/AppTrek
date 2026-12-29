@@ -12,3 +12,5 @@
 .matrix-person .avatar {flex:none}
 .matrix-actions {display:flex; align-items:center; gap:8px}
 .matrix-actions .matrix-save {margin-inline-start:auto}
+.matrix-permissions {display:flex; align-items:center; gap:8px}
+.matrix-remove {margin-inline-start:auto; flex:none}

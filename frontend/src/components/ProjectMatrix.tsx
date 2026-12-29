@@ -1,19 +1,22 @@
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { useApiClient } from '../auth/AuthProvider';
 import type { FunctionName, MatrixMember, Project, ProjectMember, ProjectTeamUpdate } from '../api/types';
 import { describeApiError } from '../api/errors';
 import { useI18n, type TranslationKey } from '../i18n';
-import { Avatar, Button, ConfirmDialog, Dialog } from '../shared/ui';
-import { functions, roles } from './Staffing';
+import { Avatar, Button, ConfirmDialog, Dialog, IconButton } from '../shared/ui';
+import { IconClose } from '../shared/ui/icons';
+import { functions } from './Staffing';
 import './staffing.css';
 
-type Role = FunctionName | 'lead' | 'advisor';
-type Row = { role: Role | ''; person: string };
+const projectFunctions = ['architect', 'coder', 'reviewer'] as const;
+type ProjectFunction = typeof projectFunctions[number];
+type Role = ProjectFunction | 'lead' | 'advisor';
+type Row = { id: string; role: Role | ''; person: string };
 type Power = Exclude<MatrixMember['role'], 'owner'>;
 type StageMember = (participantId: string, role: Power) => void;
 
 const roleLabels = {
-  ...functions, manager: 'staff.taskManager', lead: 'staff.manager', advisor: 'management.advisor',
+  ...functions, lead: 'staff.manager', advisor: 'management.advisor',
 } as const;
 const access = {
   admin: 'team.roleAdmin', member: 'team.roleMember', viewer: 'team.roleViewer',
@@ -41,15 +44,19 @@ function snapshot(members: ProjectMember[]): Record<string, MatrixMember> {
 }
 
 function initialRows(project: Project, members: ProjectMember[], archived: ReadonlySet<string>): Row[] {
-  return [
-    { role: 'lead', person: project.management?.lead_id ?? project.lead_id ?? '' },
-    { role: 'advisor', person: project.management?.advisor_id ?? '' },
-    ...roles.flatMap(role => {
-      const people = members.filter(m => !archived.has(m.participant_id) && m.functions?.includes(role));
-      if (people.length) return people.map(m => ({ role, person: m.participant_id }));
-      return role === 'manager' ? [] : [{ role, person: '' }];
-    }),
-  ];
+  const rows: Row[] = [{ id: 'lead', role: 'lead', person: project.management?.lead_id ?? project.lead_id ?? '' }];
+  const advisor = project.management?.advisor_id;
+  if (advisor) rows.push({ id: 'advisor', role: 'advisor', person: advisor });
+  return rows.concat(projectFunctions.flatMap(role => members
+    .filter(member => !archived.has(member.participant_id) && member.functions?.includes(role))
+    .map(member => ({ id: role + ':' + member.participant_id, role, person: member.participant_id }))));
+}
+
+function selectedFunctions(rows: Row[], id: string, previous: FunctionName[]): FunctionName[] {
+  const assigned = projectFunctions.filter(role => rows.some(row => row.role === role && row.person === id));
+  // Existing task-staffing defaults survive edits to the project roles.
+  const stored = previous.filter(role => role === 'manager' || assigned.includes(role));
+  return [...stored, ...assigned.filter(role => !previous.includes(role))];
 }
 
 type Draft = {
@@ -69,7 +76,9 @@ export function ProjectMatrix({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [adding, setAdding] = useState(false);
-  const [replacement, setReplacement] = useState<{ index: number; old: string; next: string }>();
+  const [replacement, setReplacement] = useState<{ rowId: string; old: string; next: string }>();
+  const [removal, setRemoval] = useState<Row>();
+  const nextRow = useRef(0);
 
   const current = snapshot(members);
   const initial: Draft = {
@@ -86,6 +95,7 @@ export function ProjectMatrix({
   const { rows, powers, base } = working;
   const canEdit = editable && !busy;
   const canAssignManagement = canEdit && project.role === 'owner' && !!state?.can_configure;
+  const roleOptions: readonly Role[] = canAssignManagement ? [...projectFunctions, 'advisor'] : projectFunctions;
   const owner = members.find(m => m.role === 'owner');
   const assigned = new Set(rows.map(row => row.person));
   const options = [...new Set([...Object.keys(powers), ...candidates.map(p => p.id)])]
@@ -93,20 +103,33 @@ export function ProjectMatrix({
   const unassigned = Object.keys(powers).filter(id =>
     id !== owner?.participant_id && !assigned.has(id) && !archived.has(id));
 
-  function changePerson(index: number, person: string) {
-    const updated = rows.map((row, i) => i === index ? { ...row, person } : row);
-    const previous = rows[index].person;
+  const updatedMembers = Object.fromEntries(Object.entries(powers).map(([id, role]) => {
+    const previous = base.expected[id]?.functions ?? [];
+    return [id, { role, functions: archived.has(id) ? previous : selectedFunctions(rows, id, previous) }];
+  }));
+  const leadId = rows.find(row => row.role === 'lead')?.person || null;
+  const advisorId = rows.find(row => row.role === 'advisor')?.person || null;
+  const changed = leadId !== base.lead_id || advisorId !== base.advisor_id
+    || Object.entries(updatedMembers).some(([id, member]) => {
+      const previous = base.expected[id];
+      return !previous || previous.role !== member.role || previous.functions.length !== member.functions.length
+        || previous.functions.some((fn, i) => member.functions[i] !== fn);
+    });
+
+  function changePerson(rowId: string, person: string) {
+    const row = rows.find(entry => entry.id === rowId);
+    if (!row) return;
+    updateRows(rows.map(entry => entry.id === rowId ? { ...entry, person } : entry), row.person, person);
+  }
+
+  function updateRows(updated: Row[], previous: string, person = '') {
     const nextPowers = { ...powers };
     if (previous && !base.expected[previous] && !working.added.includes(previous)
         && !updated.some(row => row.person === previous)) {
       delete nextPowers[previous];
     }
     if (person && !nextPowers[person]) nextPowers[person] = 'member';
-    setDraft({
-      ...working,
-      rows: updated,
-      powers: nextPowers,
-    });
+    setDraft({ ...working, rows: updated, powers: nextPowers });
   }
 
   function stageMember(id: string, role: Power) {
@@ -115,24 +138,12 @@ export function ProjectMatrix({
   }
 
   async function save() {
-    if (!draft || !canEdit) return;
-    const pending = draft.rows.filter(row => row.person && !row.role);
-    if (pending.length) {
-      setError(t('staff.roleRequired'));
-      return;
-    }
-    const updated = Object.fromEntries(Object.entries(powers).map(([id, role]) => [id, {
-      role,
-      functions: archived.has(id) ? base.expected[id]?.functions ?? [] : roles.filter(functionName =>
-        rows.some(row => row.role === functionName && row.person === id)),
-    }]));
+    if (!draft || !canEdit || !changed) return;
     setBusy(true);
     setError('');
     try {
       await client.saveProjectTeam(project.id, {
-        ...base, members: updated,
-        lead_id: rows.find(row => row.role === 'lead')?.person || null,
-        advisor_id: rows.find(row => row.role === 'advisor')?.person || null,
+        ...base, members: updatedMembers, lead_id: leadId, advisor_id: advisorId,
       });
       await refresh();
       setDraft(undefined);
@@ -169,14 +180,17 @@ export function ProjectMatrix({
             const management = row.role === 'lead' || row.role === 'advisor';
             const label = row.role ? t(roleLabels[row.role]) : t('staff.role');
             const editableRow = management ? canAssignManagement : canEdit;
-            return <tr key={index}>
+            const canRemoveRow = editableRow && row.role !== 'lead';
+            return <tr key={row.id}>
               <td>{management || !canEdit ? label : <select value={row.role}
                 aria-label={t('staff.role') + ' ' + (index + 1)}
-                onChange={event => setDraft({ ...working, rows: rows.map((entry, i) => i === index
-                  ? { ...entry, role: event.target.value as Row['role'] } : entry) })}>
-                <option value="">—</option>
-                {roles.map(role => <option key={role} value={role}
-                  disabled={!!row.person && rows.some((r, i) => i !== index && r.person === row.person && r.role === role)}>
+                onChange={event => setDraft({ ...working, rows: rows.map(entry => entry.id === row.id
+                  ? { ...entry, role: event.target.value as Role } : entry) })}>
+                <option value="" disabled>—</option>
+                {roleOptions.map(role => <option key={role} value={role}
+                  disabled={rows.some(entry => entry.id !== row.id && entry.role === role &&
+                    (role === 'advisor' || (!!row.person && entry.person === row.person))) ||
+                    (role === 'advisor' && !!row.person && row.person === leadId)}>
                   {t(roleLabels[role])}
                 </option>)}
               </select>}</td>
@@ -186,20 +200,24 @@ export function ProjectMatrix({
                   disabled={!row.role} value={row.person} onChange={event => {
                     const next = event.target.value;
                     if (row.person && next && row.person !== next) {
-                      setReplacement({ index, old: row.person, next });
-                    } else changePerson(index, next);
+                      setReplacement({ rowId: row.id, old: row.person, next });
+                    } else changePerson(row.id, next);
                   }}>
                   <option value="">—</option>
                   {row.person && !options.includes(row.person) && <option value={row.person} disabled>{name(row.person)}</option>}
                   {options.map(id => <option key={id} value={id}
                     disabled={!!unavailable(id) || !!candidates.find(p => p.id === id)?.disabled
-                      || rows.some((r, i) => i !== index && r.person === id && (r.role === row.role
-                        || (management && (r.role === 'lead' || r.role === 'advisor'))))}>
+                      || rows.some(entry => entry.id !== row.id && entry.person === id && (entry.role === row.role
+                        || (management && (entry.role === 'lead' || entry.role === 'advisor'))))}>
                     {candidates.find(p => p.id === id)?.label ?? name(id)}
                   </option>)}
                 </select>
               </div> : row.person ? person(row.person) : '—'}</td>
-              <td>{permissions(row.person, index)}</td>
+              <td><div className="matrix-permissions">
+                {permissions(row.person, index)}
+                {canRemoveRow && <IconButton className="matrix-remove" label={t('staff.removeRow') + ' · ' + (index + 1)}
+                  onClick={() => setRemoval(row)}><IconClose /></IconButton>}
+              </div></td>
             </tr>;
           })}
           {unassigned.map((id, i) => <tr key={id}><td>—</td><td>{person(id)}</td><td>{permissions(id, i + rows.length)}</td></tr>)}
@@ -208,11 +226,13 @@ export function ProjectMatrix({
     </div>
     {error && <p role="alert">{error}</p>}
     {editable && <div className="matrix-actions">
-      <Button disabled={busy} onClick={() => setDraft({ ...working, rows: [...rows, { role: '', person: '' }] })}>
+      <Button disabled={busy} onClick={() => setDraft({
+        ...working, rows: [...rows, { id: 'draft-' + ++nextRow.current, role: '', person: '' }],
+      })}>
         {t('staff.addRole')}
       </Button>
       <Button disabled={busy} onClick={() => setAdding(true)}>{t('staff.addColleague')}</Button>
-      <Button className="matrix-save" variant="primary" pending={busy} disabled={!draft} onClick={() => void save()}>
+      <Button className="matrix-save" variant="primary" pending={busy} disabled={!draft || !changed} onClick={() => void save()}>
         {t('common.save')}
       </Button>
     </div>}
@@ -223,8 +243,15 @@ export function ProjectMatrix({
       description={replacement ? t('staff.replaceText').replace('{old}', name(replacement.old)).replace('{new}', name(replacement.next)) : ''}
       confirmLabel={t('staff.replaceConfirm')} cancelLabel={t('common.cancel')}
       onClose={() => setReplacement(undefined)} onConfirm={() => {
-        if (replacement) changePerson(replacement.index, replacement.next);
+        if (replacement) changePerson(replacement.rowId, replacement.next);
         setReplacement(undefined);
+      }} />
+    <ConfirmDialog open={!!removal} title={t('staff.removeRowTitle')}
+      description={t('staff.removeRowText')}
+      confirmLabel={t('staff.removeRow')} cancelLabel={t('common.cancel')}
+      onClose={() => setRemoval(undefined)} onConfirm={() => {
+        if (removal) updateRows(rows.filter(row => row.id !== removal.id), removal.person);
+        setRemoval(undefined);
       }} />
   </section>;
 }

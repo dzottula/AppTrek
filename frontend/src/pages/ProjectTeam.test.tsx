@@ -117,18 +117,28 @@ function teamClient(overrides: Record<string, unknown> = {}) {
 describe('project team view', () => {
   it('renders member cards and switches to the table view', async () => {
     const user = userEvent.setup();
-    renderAt('/projects/p1/team', teamClient());
+    const external = colleagueParticipant('p-external', 'col-external', 'runner');
+    renderAt('/projects/p1/team', teamClient({
+      listParticipants: vi.fn().mockResolvedValue([testParticipant, humanPeer, aiCandidate, external]),
+      listProjectMembers: vi.fn().mockResolvedValue([
+        ownerMember, memberMember,
+        { ...projectMember(aiCandidate.id), model: { name: 'vendor/model-v2', source: 'configured' } },
+        { ...projectMember(external.id), model: { name: 'external/model', source: 'declared' } },
+      ]),
+    }));
 
     const cards = await screen.findByTestId('team-cards');
     expect(within(cards).getByText('Owner')).toBeInTheDocument();
     expect(within(cards).getByText('Max')).toBeInTheDocument();
-    // The model name is not shown on the card (TEAM-01).
     expect(within(cards).queryByText(/model/i)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: ru['pt.table'] }));
     const table = await screen.findByRole('table', { name: ru['pt.title'] });
-    expect(within(table).getAllByText('Max').length).toBeGreaterThan(0);
+    expect(within(table).getByRole('row', { name: /Max/ })).toHaveTextContent('—');
     expect(within(table).getByText(ru['pt.colRole'])).toBeInTheDocument();
+    expect(within(table).getByRole('columnheader', { name: ru['pt.colModel'] })).toBeVisible();
+    expect(within(table).getByRole('cell', { name: 'vendor/model-v2' })).toBeVisible();
+    expect(within(table).getByRole('cell', { name: /external\/model · заявлена/ })).toBeVisible();
   });
 
   it('filters by people and AI when participants are known', async () => {
@@ -601,12 +611,66 @@ describe('project team assignments', () => {
     ]);
   });
 
-  it('places both management roles in the matrix', async () => {
-    renderAt('/projects/p1/team', teamClient());
+  it('starts with the two fixed roles and saves an optional technical advisor', async () => {
+    const user = userEvent.setup();
+    const client = teamClient({ listProjectMembers: vi.fn().mockResolvedValue([ownerMember]) });
+    renderAt('/projects/p1/team', client);
     const matrix = await screen.findByRole('table', { name: ru['staff.matrix'] });
+    expect(within(matrix).getAllByRole('row')).toHaveLength(3);
+    expect(within(matrix).getByRole('row', { name: /Владелец/ })).toBeVisible();
     expect(within(matrix).getByLabelText(/Коллега — Менеджер проекта/)).toBeInTheDocument();
-    expect(within(matrix).getByLabelText(/Коллега — Технический советник/)).toBeInTheDocument();
+    expect(within(matrix).queryByLabelText(/Коллега — Технический советник/)).toBeNull();
     expect(screen.queryByText('Передать руководство')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: ru['staff.addRole'] }));
+    const role = within(matrix).getByRole('combobox', { name: 'Роль 2' });
+    expect(within(role).queryByRole('option', { name: 'Менеджер задачи' })).toBeNull();
+    await user.selectOptions(role, 'advisor');
+    await user.selectOptions(within(matrix).getByLabelText(/Коллега — Технический советник/), humanPeer.id);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await user.click(screen.getByRole('button', { name: ru['common.save'] }));
+    expect(client.saveProjectTeam).toHaveBeenCalledWith('p1', expect.objectContaining({
+      advisor_id: humanPeer.id,
+      members: expect.objectContaining({ [humanPeer.id]: { role: 'member', functions: [] } }),
+    }));
+  });
+
+  it('confirms removal of an empty row without writing to the server', async () => {
+    const user = userEvent.setup();
+    const client = teamClient();
+    renderAt('/projects/p1/team', client);
+    const matrix = await screen.findByRole('table', { name: ru['staff.matrix'] });
+    await user.click(screen.getByRole('button', { name: ru['staff.addRole'] }));
+    const remove = within(matrix).getByRole('button', { name: /Удалить строку/ });
+    await user.click(remove);
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: ru['common.cancel'] }));
+    expect(remove).toBeVisible();
+
+    await user.click(remove);
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: ru['staff.removeRow'] }));
+    expect(within(matrix).queryByRole('button', { name: /Удалить строку/ })).toBeNull();
+    expect(screen.getByRole('button', { name: ru['common.save'] })).toBeDisabled();
+    expect(client.saveProjectTeam).not.toHaveBeenCalled();
+  });
+
+  it('clears the optional advisor on save and retains the former advisor in the team', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1', role: 'owner', management: {
+      lead_id: testParticipant.id, advisor_id: humanPeer.id, lead_version: 1, advisor_version: 2,
+      policy_version: 1, mode: 'a1', effective_autonomy: 'a1', can_configure: true, blockers: [],
+    } });
+    const client = teamClient({ getProject: vi.fn().mockResolvedValue(project) });
+    renderAt('/projects/p1/team', client);
+    const matrix = await screen.findByRole('table', { name: ru['staff.matrix'] });
+    const advisor = within(matrix).getByRole('row', { name: /Технический советник/ });
+    await user.click(within(advisor).getByRole('button', { name: /Удалить строку/ }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: ru['staff.removeRow'] }));
+    expect(client.saveProjectTeam).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: ru['common.save'] }));
+    expect(client.saveProjectTeam).toHaveBeenCalledWith('p1', expect.objectContaining({
+      lead_id: testParticipant.id, advisor_id: null, advisor_version: 2,
+      members: expect.objectContaining({ [humanPeer.id]: { role: 'member', functions: [] } }),
+    }));
   });
 
 });
@@ -745,13 +809,19 @@ describe('project team management', () => {
 
 it('сохраняет совмещение функций без повышения полномочий', async () => {
   const user = userEvent.setup();
-  const client = teamClient();
-  renderAt('/projects/p1/team',client);
-  await user.selectOptions(await screen.findByLabelText(/Коллега — Архитектор/),humanPeer.id);
-  await user.selectOptions(screen.getByLabelText(/Коллега — Кодер/),humanPeer.id);
-  await user.click(screen.getByRole('button',{name:ru['common.save']}));
+  const client = teamClient({
+    listProjectMembers: vi.fn().mockResolvedValue([ownerMember, projectMember(humanPeer.id, ['manager'])]),
+  });
+  renderAt('/projects/p1/team', client);
+  await user.click(await screen.findByRole('button', { name: ru['staff.addRole'] }));
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Роль 2' }), 'architect');
+  await user.selectOptions(screen.getByLabelText(/Коллега — Архитектор/), humanPeer.id);
+  await user.click(screen.getByRole('button', { name: ru['staff.addRole'] }));
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Роль 3' }), 'coder');
+  await user.selectOptions(screen.getByLabelText(/Коллега — Кодер/), humanPeer.id);
+  await user.click(screen.getByRole('button', { name: ru['common.save'] }));
   expect(client.saveProjectTeam).toHaveBeenCalledWith('p1', expect.objectContaining({
-    members: expect.objectContaining({ [humanPeer.id]: { role: 'member', functions: ['architect', 'coder'] } }),
+    members: expect.objectContaining({ [humanPeer.id]: { role: 'member', functions: ['manager', 'architect', 'coder'] } }),
   }));
   expect(client.addProjectMember).not.toHaveBeenCalled();
 });
