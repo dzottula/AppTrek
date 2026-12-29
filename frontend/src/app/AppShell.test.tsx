@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { App } from '../App';
@@ -64,7 +64,7 @@ describe('sidebar navigation (NAV-01)', () => {
   });
 });
 
-describe('project picker (NAV-02)', () => {
+describe('sidebar project list (PRJ-01.2)', () => {
   const p1 = makeProject({ id: 'p1', name: 'Альфа', description: 'Первый' });
   const p2 = makeProject({ id: 'p2', name: 'Бета', description: 'Второй' });
   const p3 = makeProject({ id: 'p3', name: 'Гамма', description: 'Третий' });
@@ -75,135 +75,62 @@ describe('project picker (NAV-02)', () => {
       listProjects: vi
         .fn()
         .mockResolvedValue([p1, p2, p3, archived]),
-      getProject: vi.fn().mockResolvedValue(p1),
+      getProject: vi
+        .fn()
+        .mockImplementation((id: string) =>
+          Promise.resolve([p1, p2, p3, archived].find((p) => p.id === id) ?? p1),
+        ),
       listTasks: vi.fn().mockResolvedValue([]),
+      listDocuments: vi.fn().mockResolvedValue([]),
       ...overrides,
     });
   }
 
-  it('opens with the search field focused and first in the dropdown', async () => {
-    const user = userEvent.setup();
+  it('lists active projects, highlights the current one and excludes archived', async () => {
     renderAt('/projects/p1/board', clientWith());
-
-    const toggle = await screen.findByRole('button', {
-      name: new RegExp(p1.name),
-    });
-    await user.click(toggle);
-
-    const search = screen.getByLabelText(ru['shell.projectSearch']);
-    expect(search).toHaveFocus();
+    const list = await screen.findByTestId('sidebar-projects');
+    await within(list).findByRole('link', { name: p1.name });
+    const activeLinks = within(list)
+      .getAllByRole('link')
+      .filter((link) => !link.getAttribute('href')?.startsWith('/projects?'));
+    expect(activeLinks).toHaveLength(3);
+    for (const name of [p1.name, p2.name, p3.name]) {
+      expect(within(list).getByRole('link', { name })).toBeInTheDocument();
+    }
+    expect(within(list).queryByText(archived.name)).not.toBeInTheDocument();
+    expect(within(list).getByRole('link', { name: p1.name })).toHaveClass('active');
+    expect(within(list).getByRole('link', { name: p2.name })).not.toHaveClass('active');
   });
 
-  it('filters projects by name', async () => {
-    const user = userEvent.setup();
+  it('provides project creation and archive entry points', async () => {
     renderAt('/projects/p1/board', clientWith());
-
-    await user.click(
-      await screen.findByRole('button', { name: new RegExp(p1.name) }),
-    );
-    await user.type(
-      screen.getByLabelText(ru['shell.projectSearch']),
-      'Бета',
-    );
-
-    expect(screen.getByRole('button', { name: p2.name })).toBeInTheDocument();
+    const list = await screen.findByTestId('sidebar-projects');
     expect(
-      screen.queryByRole('button', { name: p3.name }),
-    ).not.toBeInTheDocument();
-  });
-
-  it('lists favorites first and persists the favorite toggle', async () => {
-    const user = userEvent.setup();
-    localStorage.setItem('apptrek.favProjects', JSON.stringify(['p3']));
-    renderAt('/projects/p1/board', clientWith());
-
-    await user.click(
-      await screen.findByRole('button', { name: new RegExp(p1.name) }),
-    );
-
-    const sections = screen.getAllByText(ru['shell.favorites']);
-    expect(sections.length).toBe(1);
-    const pop = sections[0].closest('.projectpop');
-    expect(pop).not.toBeNull();
-    const popText = pop!.textContent ?? '';
-    expect(popText.indexOf(p3.name)).toBeGreaterThan(-1);
-    expect(popText.indexOf(p3.name)).toBeLessThan(popText.indexOf(p2.name));
-
-    // Toggling the star persists in localStorage.
-    const findRow = (name: string): HTMLElement | undefined =>
-      Array.from(pop!.querySelectorAll<HTMLElement>('.project-option')).find(
-        (row) => row.textContent?.includes(name),
-      );
-    const gammaRow = findRow(p3.name);
-    expect(gammaRow).toBeDefined();
-    await user.click(
-      within(gammaRow!).getByRole('button', {
-        name: ru['shell.favoriteRemove'],
-      }),
-    );
-    expect(localStorage.getItem('apptrek.favProjects')).not.toContain('p3');
-    // Re-query: the toggle re-renders the row.
-    const gammaRowAfter = findRow(p3.name);
-    expect(gammaRowAfter).toBeDefined();
-    await user.click(
-      within(gammaRowAfter!).getByRole('button', {
-        name: ru['shell.favoriteAdd'],
-      }),
-    );
-    expect(localStorage.getItem('apptrek.favProjects')).toContain('p3');
-  });
-
-  it('keeps the current section when switching projects from the board', async () => {
-    const user = userEvent.setup();
-    const getProject = vi
-      .fn()
-      .mockImplementation((id: string) =>
-        Promise.resolve(makeProject({ id, name: id === 'p2' ? 'Бета' : 'Альфа' })),
-      );
-    renderAt('/projects/p1/board', clientWith({ getProject }));
-
-    await user.click(
-      await screen.findByRole('button', { name: new RegExp(p1.name) }),
-    );
-    await user.click(screen.getByRole('button', { name: p2.name }));
-
-    await waitFor(() => expect(getProject).toHaveBeenCalledWith('p2'));
+      within(list).getByRole('link', { name: ru['projects.new'] }),
+    ).toHaveAttribute('href', '/projects?create=1');
     expect(
-      screen.getAllByRole('button', { name: new RegExp(p2.name) }).length,
-    ).toBeGreaterThan(0);
-    // The board section is still active (board heading rendered again).
+      within(list).getByRole('link', { name: ru['shell.projectsArchive'] }),
+    ).toHaveAttribute('href', '/projects?filter=archive');
+  });
+
+  it('opens the target project section instead of carrying the current one', async () => {
+    const user = userEvent.setup();
+    renderAt('/projects/p1/board', clientWith());
+    await screen.findByTestId('board');
+    // У проекта p2 нет сохранённого раздела — открывается обзор, а не доска p1.
+    await user.click(await screen.findByRole('link', { name: p2.name }));
+    expect(await screen.findByTestId('project-overview')).toBeInTheDocument();
+    expect(screen.queryByTestId('board')).not.toBeInTheDocument();
+  });
+
+  it('returns to p1 with its remembered board section', async () => {
+    const user = userEvent.setup();
+    renderAt('/projects/p1/board', clientWith());
+    await screen.findByTestId('board');
+    await user.click(screen.getByRole('link', { name: p2.name }));
+    await screen.findByTestId('project-overview');
+    await user.click(screen.getByRole('link', { name: p1.name }));
     expect(await screen.findByTestId('board')).toBeInTheDocument();
-  });
-
-  it('keeps the discussions section when switching projects', async () => {
-    const user = userEvent.setup();
-    const listDiscussions = vi.fn().mockResolvedValue([]);
-    renderAt(
-      '/projects/p1/discussions',
-      clientWith({ listDiscussions }),
-    );
-
-    await user.click(
-      await screen.findByRole('button', { name: new RegExp(p1.name) }),
-    );
-    await user.click(screen.getByRole('button', { name: p2.name }));
-
-    await waitFor(() =>
-      expect(listDiscussions).toHaveBeenCalledWith('p2'),
-    );
-  });
-
-  it('does not list archived projects', async () => {
-    const user = userEvent.setup();
-    renderAt('/projects/p1/board', clientWith());
-
-    await user.click(
-      await screen.findByRole('button', { name: new RegExp(p1.name) }),
-    );
-
-    expect(
-      screen.queryByRole('button', { name: archived.name }),
-    ).not.toBeInTheDocument();
   });
 });
 

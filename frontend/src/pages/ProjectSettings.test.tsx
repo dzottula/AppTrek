@@ -219,9 +219,12 @@ describe('project settings budget', () => {
     await user.click(screen.getByRole('button', { name: ru['pset.save'] }));
     expect(putProjectBudget).toHaveBeenCalledTimes(1);
 
-    // Смена проекта, пока сохранение p1 не ответило.
-    await user.click(await screen.findByRole('button', { name: 'Альфа' }));
-    await user.click(screen.getByRole('button', { name: 'Бета' }));
+    // Смена проекта, пока сохранение p1 не ответило: p2 открывается на обзоре,
+    // затем переходим на его вкладку настроек.
+    await user.click(await screen.findByRole('link', { name: 'Бета' }));
+    await user.click(
+      await screen.findByRole('link', { name: ru['projectTab.settings'] }),
+    );
     await user.click(
       await screen.findByRole('button', { name: ru['pset.group.budget'] }),
     );

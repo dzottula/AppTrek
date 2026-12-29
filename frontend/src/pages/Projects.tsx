@@ -1,5 +1,5 @@
-import { useCallback, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { describeApiError } from '../api/errors';
 import type { Project } from '../api/types';
 import { useApiClient, useAuth } from '../auth/AuthProvider';
@@ -34,8 +34,41 @@ function Catalog() {
   const { projects, loading, error, reload } = useProjects();
   const navigate = useNavigate();
 
-  const [filter, setFilter] = useState<CatalogFilter>('all');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const paramFilter = searchParams.get('filter');
+  const [filter, setFilter] = useState<CatalogFilter>(() =>
+    paramFilter === 'archive' || paramFilter === 'fav' ? paramFilter : 'all',
+  );
   const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    if (paramFilter === 'archive' || paramFilter === 'fav' || paramFilter === 'all') {
+      setFilter(paramFilter);
+    }
+  }, [paramFilter]);
+
+  const autoCreate = searchParams.get('create') === '1';
+  const clearAutoCreate = useCallback(() => {
+    if (searchParams.get('create')) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('create');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
+
+  const changeFilter = useCallback(
+    (id: CatalogFilter) => {
+      setFilter(id);
+      const next = new URLSearchParams(searchParams);
+      if (id === 'all') {
+        next.delete('filter');
+      } else {
+        next.set('filter', id);
+      }
+      setSearchParams(next, { replace: true });
+    },
+    [searchParams, setSearchParams],
+  );
   const [favorites, setFavorites] = useState<string[]>(() =>
     readStringArray(FAV_PROJECTS_KEY),
   );
@@ -93,6 +126,8 @@ function Catalog() {
           <p className="muted">{t('projects.subtitle')}</p>
         </div>
         <CreateProjectButton
+          autoOpen={autoCreate}
+          onAutoOpen={clearAutoCreate}
           onCreated={(created) => {
             reload();
             navigate(`/projects/${created.id}/overview`);
@@ -107,7 +142,7 @@ function Catalog() {
           { id: 'archive', label: t('projects.filterArchive') },
         ]}
         active={filter}
-        onChange={(id) => setFilter(id as CatalogFilter)}
+        onChange={(id) => changeFilter(id as CatalogFilter)}
         ariaLabel={t('projects.title')}
       />
 
@@ -196,13 +231,25 @@ function Catalog() {
 
 function CreateProjectButton({
   onCreated,
+  autoOpen = false,
+  onAutoOpen,
 }: {
   onCreated: (project: Project) => void;
+  autoOpen?: boolean;
+  onAutoOpen?: () => void;
 }) {
   const { t } = useI18n();
   const client = useApiClient();
 
   const [open, setOpen] = useState(false);
+
+  // Запрос открытия формы из бокового списка проектов (PRJ-01.2).
+  useEffect(() => {
+    if (autoOpen) {
+      setOpen(true);
+      onAutoOpen?.();
+    }
+  }, [autoOpen, onAutoOpen]);
   const [lead,setLead] = useState('');
   const session=useAuth().session;
   const ru=useI18n().lang==='ru';

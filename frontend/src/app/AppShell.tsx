@@ -5,7 +5,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
+import { NavLink, Link, useLocation } from 'react-router-dom';
 import { describeApiError } from '../api/errors';
 import { useApiClient, useAuth } from '../auth/AuthProvider';
 import { useI18n } from '../i18n';
@@ -20,6 +20,7 @@ import {
   Avatar,
   BrandLogo,
   IconButton,
+  IconPlus,
   cx,
   IconLanguage,
   IconMenu,
@@ -27,7 +28,7 @@ import {
 } from '../shared/ui';
 import { DASHA_PORTRAIT } from '../shared/ui/portraits';
 import { ProfileMenu } from './ProfileMenu';
-import { ProjectPicker, resolveProjectSection } from './ProjectPicker';
+import { resolveProjectSection } from './ProjectPicker';
 import { ProjectsProvider, useProjects } from './ProjectsProvider';
 import { ChatDock, ContextDrawer } from './context/ContextPanel';
 import {
@@ -50,16 +51,20 @@ const TOP_ITEMS = [
   { to: '/projects', labelKey: 'nav.projects', end: true },
 ] as const;
 
-const PROJECT_SECTIONS: Array<{ key: string; labelKey: TranslationKey }> = [
-  { key: 'overview', labelKey: 'nav.projectOverview' },
-  { key: 'board', labelKey: 'nav.board' },
-  { key: 'pulse', labelKey: 'nav.pulse' },
-  { key: 'discussions', labelKey: 'nav.discussions' },
-  { key: 'documents', labelKey: 'nav.documents' },
-  { key: 'team', labelKey: 'nav.projectTeam' },
-  { key: 'statistics', labelKey: 'nav.statistics' },
-  { key: 'settings', labelKey: 'nav.projectSettings' },
-];
+/** Подписи маршрутов проекта для хлебных крошек (PRJ-01.2: 8 вкладок + старые адреса). */
+const PROJECT_SECTION_LABELS: Record<string, TranslationKey> = {
+  overview: 'nav.projectOverview',
+  strategy: 'projectTab.strategy',
+  plan: 'projectTab.plan',
+  board: 'nav.board',
+  knowledge: 'projectTab.knowledge',
+  documents: 'nav.documents',
+  pulse: 'nav.pulse',
+  discussions: 'nav.discussions',
+  team: 'nav.projectTeam',
+  statistics: 'nav.statistics',
+  settings: 'nav.projectSettings',
+};
 
 const GLOBAL_SECTIONS: Array<{ pattern: RegExp; labelKey: TranslationKey }> = [
   { pattern: /^\/tasks\//, labelKey: 'entity.task' },
@@ -106,9 +111,7 @@ function useBreadcrumbs(): { rootLabel: string; sectionLabel: string } {
 
   if (projectId) {
     const project = projects.find((entry) => entry.id === projectId);
-    const sectionLabelKey = PROJECT_SECTIONS.find(
-      (entry) => entry.key === section,
-    )?.labelKey;
+    const sectionLabelKey = section ? PROJECT_SECTION_LABELS[section] : undefined;
     return {
       rootLabel: project?.name ?? projectId,
       sectionLabel: t(sectionLabelKey ?? 'nav.projectOverview'),
@@ -195,13 +198,68 @@ function DashaButton() {
   );
 }
 
+function SidebarProjects(props: {
+  projectId: string | null;
+  onNavigate: () => void;
+}) {
+  const { t } = useI18n();
+  const { projects } = useProjects();
+  const active = projects.filter((project) => !project.archived);
+
+  return (
+    <div className="side-projects" data-testid="sidebar-projects">
+      <div className="side-label row between">
+        <span>{t('shell.projectsLabel')}</span>
+        <Link
+          className="icon-button side-add"
+          to="/projects?create=1"
+          onClick={props.onNavigate}
+          aria-label={t('projects.new')}
+          title={t('projects.new')}
+        >
+          <IconPlus size={14} />
+        </Link>
+      </div>
+      <nav aria-label={t('shell.projectsList')}>
+        {active.map((project) => (
+          <NavLink
+            key={project.id}
+            to={`/projects/${project.id}`}
+            end
+            onClick={props.onNavigate}
+            className={({ isActive }) =>
+              cx(
+                'nav project-link',
+                (isActive || project.id === props.projectId) && 'active',
+              )
+            }
+            title={project.name}
+          >
+            <span className="project-initial" aria-hidden="true">
+              {project.name.slice(0, 1).toUpperCase()}
+            </span>
+            <span className="grow">{project.name}</span>
+          </NavLink>
+        ))}
+      </nav>
+      <Link
+        className="nav project-archive"
+        to="/projects?filter=archive"
+        onClick={props.onNavigate}
+      >
+        {t('shell.projectsArchive')}
+      </Link>
+    </div>
+  );
+}
+
 function Sidebar(props: {
   projectId: string | null;
   open: boolean;
   onNavigate: () => void;
 }) {
   const { t } = useI18n();
-  const { projects, error } = useProjects();
+  const { error } = useProjects();
 
   return (
     <aside
@@ -226,22 +284,10 @@ function Sidebar(props: {
         ))}
       </nav>
       {props.projectId ? (
-        <>
-          <ProjectPicker projects={projects} currentProjectId={props.projectId} />
-          <nav aria-label={t('shell.projectMenu')}>
-            {PROJECT_SECTIONS.map((section) => (
-              <NavLink
-                key={section.key}
-                to={`/projects/${props.projectId}/${section.key}`}
-                end={section.key === 'overview'}
-                onClick={props.onNavigate}
-                className={({ isActive }) => cx('nav', isActive && 'active')}
-              >
-                {t(section.labelKey)}
-              </NavLink>
-            ))}
-          </nav>
-        </>
+        <SidebarProjects
+          projectId={props.projectId}
+          onNavigate={props.onNavigate}
+        />
       ) : null}
       {error ? (
         <div className="alert-banner" role="alert">

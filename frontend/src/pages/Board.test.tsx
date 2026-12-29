@@ -821,17 +821,22 @@ describe('CR-03: races on project switch with deferred answers', () => {
       listTasks,
     });
 
+    localStorage.clear();
     renderAt('/projects/p1/board', client);
 
-    // Смена проекта, пока загрузка p1 ещё в полёте.
-    await user.click(await screen.findByRole('button', { name: 'Альфа' }));
-    await user.click(screen.getByRole('button', { name: 'Бета' }));
+    // Смена проекта, пока загрузка p1 ещё в полёте: p2 открывается со своим
+    // разделом (обзор), затем переходим на его доску.
+    await user.click(await screen.findByRole('link', { name: 'Бета' }));
+    await screen.findByTestId('project-overview');
+    await user.click(
+      await screen.findByRole('link', { name: ru['projectTab.tasks'] }),
+    );
 
     expect(await screen.findByText('Бета-задача')).toBeInTheDocument();
 
     // Поздний ответ p1 не подменяет данные p2 (latest-wins, CR-03).
     slowP1Tasks.resolve([makeTask({ id: 't1', title: 'Альфа-задача' })]);
-    await waitFor(() => expect(listTasks).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(listTasks).toHaveBeenCalledWith('p2'));
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(screen.queryByText('Альфа-задача')).not.toBeInTheDocument();
     expect(screen.getByText('Бета-задача')).toBeInTheDocument();
@@ -879,6 +884,7 @@ describe('CR-03: races on project switch with deferred answers', () => {
       runTaskCommand,
     });
 
+    localStorage.clear();
     renderAt('/projects/p1/board', client);
     await screen.findByText('Альфа-задача');
 
@@ -889,9 +895,13 @@ describe('CR-03: races on project switch with deferred answers', () => {
     await user.selectOptions(menu, 'in_progress');
     await waitFor(() => expect(runTaskCommand).toHaveBeenCalledTimes(1));
 
-    // Пока команда в полёте — смена проекта.
-    await user.click(await screen.findByRole('button', { name: 'Альфа' }));
-    await user.click(screen.getByRole('button', { name: 'Бета' }));
+    // Пока команда в полёте — смена проекта: p2 открывается на обзоре,
+    // затем переходим на его доску.
+    await user.click(await screen.findByRole('link', { name: 'Бета' }));
+    await screen.findByTestId('project-overview');
+    await user.click(
+      await screen.findByRole('link', { name: ru['projectTab.tasks'] }),
+    );
     expect(await screen.findByText('Бета-задача')).toBeInTheDocument();
 
     // Команда p1 завершается: ни перечитки p1, ни карточек p1 на доске p2.

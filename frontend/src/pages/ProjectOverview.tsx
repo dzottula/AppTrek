@@ -1,19 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ApiError } from '../api/client';
+import { ApiError, managementChat } from '../api/client';
 import { describeApiError } from '../api/errors';
 import {
   TASK_STATES,
-  type Colleague,
-  type ProjectDocument,
-  type ProjectMember,
+  type PlanState,
   type Project,
-  type Participant,
   type Task,
 } from '../api/types';
 import { useApiClient } from '../auth/AuthProvider';
 import { useI18n } from '../i18n';
-import { ProjectManagement } from '../components/ProjectManagement';
 import type { TranslationKey } from '../i18n/ru';
 import { useEventReload } from '../app/useEventReload';
 import { useScopeGuard } from '../app/useScopeGuard';
@@ -23,17 +19,12 @@ import {
   type TaskCreatePayload,
 } from '../components/TaskCreateDialog';
 import {
-  Avatar,
   Button,
   EmptyState,
   ErrorState,
   LoadingState,
   Panel,
 } from '../shared/ui';
-import {
-  buildColleagueIndex,
-  portraitForParticipant,
-} from '../shared/ui/portraits';
 
 const STATE_LABEL: Record<Task['state'], TranslationKey> = {
   idea: 'board.column.idea',
@@ -42,29 +33,6 @@ const STATE_LABEL: Record<Task['state'], TranslationKey> = {
   in_review: 'board.column.inReview',
   done: 'board.column.done',
 };
-
-const DOC_PATTERNS: RegExp[] = [
-  /passp?ort|паспорт|устав|charter|project\.md/i,
-  /architec|архитект/i,
-  /decision|решени/i,
-];
-
-function standardDocs(documents: ProjectDocument[]): ProjectDocument[] {
-  const found: ProjectDocument[] = [];
-  for (const pattern of DOC_PATTERNS) {
-    const match = documents.find(
-      (doc) => pattern.test(doc.key) || pattern.test(doc.title),
-    );
-    if (match && !found.some((doc) => doc.id === match.id)) {
-      found.push(match);
-    }
-  }
-  return found.slice(0, 3);
-}
-
-function shortId(id: string): string {
-  return id.slice(0, 8);
-}
 
 export function ProjectOverview() {
   const { projectId: id } = useParams<{ projectId: string }>();
@@ -79,16 +47,10 @@ export function ProjectOverview() {
   const [tasks, setTasks] = useState<Task[] | null>(null);
   const [tasksError, setTasksError] = useState<string | null>(null);
 
-  const [members, setMembers] = useState<ProjectMember[] | null>(null);
-  const [membersError, setMembersError] = useState<string | null>(null);
-
-  const [documents, setDocuments] = useState<ProjectDocument[] | null>(null);
-  const [docsError, setDocsError] = useState<string | null>(null);
-
-  const [participants, setParticipants] = useState<Participant[] | null>(null);
-  // Коллеги — только контекст портретов в компактном составе; отказ не
-  // ломает страницу (резервный хэш) — инвариант «один коллега — один портрет».
-  const [colleagues, setColleagues] = useState<Colleague[]>([]);
+  // Прогресс утверждённого плана читается существующим API управления;
+  // отказ (нет прав или плана ещё нет) не ломает обзор.
+  const [plan, setPlan] = useState<PlanState | null>(null);
+  const [planLoaded, setPlanLoaded] = useState(false);
 
   const [formOpen, setFormOpen] = useState(false);
 
@@ -103,12 +65,8 @@ export function ProjectOverview() {
     setProjectError(null);
     setTasks(null);
     setTasksError(null);
-    setMembers(null);
-    setMembersError(null);
-    setDocuments(null);
-    setDocsError(null);
-    setParticipants(null);
-    setColleagues([]);
+    setPlan(null);
+    setPlanLoaded(false);
     setFormOpen(false);
   }, [id]);
 
@@ -120,20 +78,18 @@ export function ProjectOverview() {
     setLoading(true);
     setProjectError(null);
     setTasksError(null);
-    setMembersError(null);
-    setDocsError(null);
+    setPlanLoaded(false);
 
     const settled = await Promise.allSettled([
       client.getProject(id),
       client.listTasks(id),
-      client.listProjectMembers(id),
-      client.listDocuments(id),
+      managementChat.plans(id),
     ]);
     if (!isLive(scope, attempt, 'load')) {
       return;
     }
 
-    const [projectRes, tasksRes, membersRes, docsRes] = settled;
+    const [projectRes, tasksRes, planRes] = settled;
     if (projectRes.status === 'fulfilled') {
       setProject(projectRes.value);
     } else {
@@ -146,33 +102,9 @@ export function ProjectOverview() {
       setTasks(null);
       setTasksError(describeApiError(tasksRes.reason, t).message);
     }
-    if (membersRes.status === 'fulfilled') {
-      setMembers(membersRes.value);
-    } else {
-      setMembers(null);
-      setMembersError(describeApiError(membersRes.reason, t).message);
-    }
-    if (docsRes.status === 'fulfilled') {
-      setDocuments(docsRes.value);
-    } else {
-      setDocuments(null);
-      setDocsError(describeApiError(docsRes.reason, t).message);
-    }
+    setPlan(planRes.status === 'fulfilled' ? planRes.value : null);
+    setPlanLoaded(true);
     setLoading(false);
-
-    // Каталог участников может быть закрыт правами; коллеги — только контекст
-    // портретов, их отказ оставляет пустой список (резервный хэш).
-    const [participantsRes, colleaguesRes] = await Promise.allSettled([
-      client.listParticipants(),
-      client.listColleagues(),
-    ]);
-    if (!isLive(scope, attempt, 'load')) {
-      return;
-    }
-    setParticipants(
-      participantsRes.status === 'fulfilled' ? participantsRes.value : null,
-    );
-    setColleagues(colleaguesRes.status === 'fulfilled' ? colleaguesRes.value : []);
   }, [client, id, t, enter, isLive, scope]);
 
   const reloadTasks = useCallback(async () => {
@@ -195,6 +127,25 @@ export function ProjectOverview() {
     }
   }, [client, id, t, enter, isLive, scope]);
 
+  const reloadPlan = useCallback(async () => {
+    if (!id) {
+      return;
+    }
+    const attempt = enter(scope, 'plan');
+    try {
+      const loaded = await managementChat.plans(id);
+      if (isLive(scope, attempt, 'plan')) {
+        setPlan(loaded);
+        setPlanLoaded(true);
+      }
+    } catch {
+      if (isLive(scope, attempt, 'plan')) {
+        setPlan(null);
+        setPlanLoaded(true);
+      }
+    }
+  }, [id, enter, isLive, scope]);
+
   // The initial load is driven by the useCallback identity; per-block errors
   // are honest and do not hide each other.
   useEffect(() => {
@@ -211,6 +162,7 @@ export function ProjectOverview() {
       setProject(null);
       setProjectError(describeApiError(err, t).message);
     });
+    void reloadPlan();
   }, event => event.project_id === id && event.type === 'project.management_changed');
   useEventReload(() => void reloadTasks(), (event) => event.type.startsWith('task.'));
 
@@ -235,57 +187,50 @@ export function ProjectOverview() {
     navigate(`/tasks/${outcome.task.id}`);
   }
 
-  const nameFor = useCallback(
-    (participantId: string | null) => {
-      if (!participantId) {
-        return '—';
-      }
-      const found = participants?.find((entry) => entry.id === participantId);
-      return found ? found.display_name : shortId(participantId);
-    },
-    [participants],
-  );
-
-  // Индекс строится один раз, а не на каждый рендер строки списка.
-  const colleagueIndex = useMemo(() => buildColleagueIndex(colleagues), [colleagues]);
-
-  const portraitFor = useCallback(
-    (participantId: string | null) => {
-      if (!participantId) {
-        return undefined;
-      }
-      const participant = participants?.find((entry) => entry.id === participantId);
-      return participant
-        ? portraitForParticipant(participant, colleagueIndex)
-        : undefined;
-    },
-    [participants, colleagueIndex],
-  );
-
   const stageCounts = useMemo(() => {
     const counts = new Map<Task['state'], number>();
     TASK_STATES.forEach((state) => counts.set(state, 0));
     (tasks ?? []).forEach((task) => {
+      if (task.archived) {
+        return;
+      }
       counts.set(task.state, (counts.get(task.state) ?? 0) + 1);
     });
     return counts;
   }, [tasks]);
 
+  const totalTasks = useMemo(
+    () => (tasks ?? []).filter((task) => !task.archived).length,
+    [tasks],
+  );
+
   const attention = useMemo(() => {
-    const list = tasks ?? [];
-    const review = list.filter((task) => !task.archived && task.state === 'in_review');
+    const list = (tasks ?? []).filter((task) => !task.archived);
+    const review = list.filter((task) => task.state === 'in_review');
     const unassigned = list.filter(
-      (task) => !task.archived && task.state === 'planned' && !task.assignee_participant_id,
+      (task) => task.state === 'planned' && !task.assignee_participant_id,
     );
     return { review, unassigned };
   }, [tasks]);
 
-  const docs = useMemo(
-    () => (documents === null ? [] : standardDocs(documents)),
-    [documents],
-  );
-
-  const teamMembers = (members ?? []).slice(0, 6);
+  const planProgress = useMemo(() => {
+    const active = plan?.active;
+    if (!active) {
+      return null;
+    }
+    const stages = active.content.stages;
+    const completed = plan?.completed ?? {};
+    const stagesDone = stages.filter((stage) => Boolean(completed[stage.stage_id])).length;
+    const work = (plan?.stage_work ?? []).filter((item) => !item.archived);
+    const accepted = work.filter((item) => item.state === 'done').length;
+    return {
+      version: active.number,
+      stagesTotal: stages.length,
+      stagesDone,
+      tasksTotal: work.length,
+      tasksAccepted: accepted,
+    };
+  }, [plan]);
 
   if (loading && !project && projectError === null) {
     return <LoadingState label={t('po.loading')} />;
@@ -294,7 +239,6 @@ export function ProjectOverview() {
   if (!project) {
     return (
       <div className="stack">
-        <h1>{t('nav.projectOverview')}</h1>
         <ErrorState
           description={projectError ?? t('po.projectDenied')}
           onRetry={() => void load()}
@@ -305,28 +249,8 @@ export function ProjectOverview() {
   }
 
   return (
-    <div className="stack">
-      <div className="row-head">
-        <div className="row">
-          <Avatar name={project.name} size={76} />
-          <div>
-            <h1>{project.name}</h1>
-            <p className="muted">
-              <span className="chip">
-                {project.archived
-                  ? t('project.status.archived')
-                  : t('project.status.active')}
-              </span>{' '}
-              {project.description ?? ''}
-            </p>
-          </div>
-        </div>
-        <Button variant="primary" onClick={() => setFormOpen(true)}>
-          {t('po.newTask')}
-        </Button>
-      </div>
-
-      <TaskCreateDialog members={members ?? []} nameFor={nameFor}
+    <div className="stack overview-page" data-testid="project-overview">
+      <TaskCreateDialog members={[]} nameFor={() => '—'}
         open={formOpen}
         target="idea"
         onClose={() => setFormOpen(false)}
@@ -334,23 +258,87 @@ export function ProjectOverview() {
         onCreated={handleCreated}
       />
 
-      <div className="grid">
-        {TASK_STATES.map((state) => (
-          <Link
-            key={state}
-            className="panel metric click"
-            to={`/projects/${project.id}/board?stage=${state}`}
-            aria-label={`${t(STATE_LABEL[state])} · ${t('po.stageAria')}`}
-          >
-            <small>{t(STATE_LABEL[state])}</small>
-            <strong>{tasks === null ? '—' : stageCounts.get(state) ?? 0}</strong>
-          </Link>
-        ))}
-      </div>
-      {tasksError ? <ErrorState description={tasksError} /> : null}
+      <Panel
+        title={t('po.tasksTitle')}
+        actions={
+          <Button variant="primary" onClick={() => setFormOpen(true)}>
+            {t('po.newTask')}
+          </Button>
+        }
+      >
+        {tasksError ? <ErrorState description={tasksError} /> : null}
+        <div
+          className="task-bar"
+          aria-hidden="true"
+          data-testid="overview-task-bar"
+        >
+          {TASK_STATES.map((state) => {
+            const count = stageCounts.get(state) ?? 0;
+            if (!count) {
+              return null;
+            }
+            return (
+              <span
+                key={state}
+                className={`task-bar-seg state-${state}`}
+                style={{ flexGrow: count, flexBasis: 0 }}
+              />
+            );
+          })}
+        </div>
+        <div className="task-counts">
+          {TASK_STATES.map((state) => (
+            <Link
+              key={state}
+              className="metric click task-count"
+              to={`/projects/${project.id}/board?stage=${state}`}
+              aria-label={`${t(STATE_LABEL[state])} · ${t('po.stageAria')}`}
+            >
+              <small>{t(STATE_LABEL[state])}</small>
+              <strong>{tasks === null ? '—' : stageCounts.get(state) ?? 0}</strong>
+            </Link>
+          ))}
+        </div>
+        <p className="hint">
+          {t('po.tasksTotal')}: {tasks === null ? '—' : totalTasks}
+        </p>
+      </Panel>
 
       <div className="overview-columns">
         <div>
+          <Panel
+            title={t('po.planProgressTitle')}
+            actions={
+              <Link className="link" to={`/projects/${project.id}/plan`}>
+                {t('po.planOpen')}
+              </Link>
+            }
+          >
+            {!planLoaded ? (
+              <LoadingState label={t('common.loading')} />
+            ) : planProgress ? (
+              <div className="plan-progress" data-testid="overview-plan-progress">
+                <p>
+                  <strong>
+                    {t('po.planVersion')} v{planProgress.version}
+                  </strong>
+                </p>
+                <p>
+                  {t('po.planStages')}: {planProgress.stagesDone} /{' '}
+                  {planProgress.stagesTotal}
+                </p>
+                <p>
+                  {t('po.planTasks')}: {planProgress.tasksAccepted} /{' '}
+                  {planProgress.tasksTotal}
+                </p>
+              </div>
+            ) : !project.management ? (
+              <EmptyState description={t('po.planNotConnected')} />
+            ) : (
+              <EmptyState description={t('po.planNoApproved')} />
+            )}
+          </Panel>
+
           <Panel title={t('po.attentionTitle')}>
             {attention.review.length === 0 && attention.unassigned.length === 0 ? (
               tasksError ? (
@@ -384,96 +372,13 @@ export function ProjectOverview() {
             )}
             <p className="hint">{t('po.attentionNote')}</p>
           </Panel>
-
-          <Panel
-            title={t('po.pulseTitle')}
-            actions={
-              <div className="tabs" aria-hidden="true">
-                {(
-                  [
-                    'po.pulseFilterAll',
-                    'po.pulseFilterProposals',
-                    'po.pulseFilterResults',
-                    'po.pulseFilterImportant',
-                  ] as TranslationKey[]
-                ).map((key) => (
-                  <button key={key} type="button" disabled tabIndex={-1}>
-                    {t(key)}
-                  </button>
-                ))}
-              </div>
-            }
-          >
-            <div className="pulse-scroll" tabIndex={0} aria-label={t('po.pulseTitle')}>
-              <EmptyState description={t('po.pulseNotConnected')} />
-            </div>
-          </Panel>
         </div>
 
         <div>
-          <Panel title={t('po.planTitle')}>
-            {project.management ? <ProjectManagement project={project} /> :
-              <EmptyState description={t('po.planNotConnected')} />}
-          </Panel>
-
-          <Panel
-            title={t('nav.projectTeam')}
-            actions={
-              <Link className="link" to={`/projects/${project.id}/team`}>
-                {t('po.allTeam')}
-              </Link>
-            }
-          >
-            {membersError ? (
-              <ErrorState description={membersError} />
-            ) : members === null ? (
-              <LoadingState label={t('common.loading')} />
-            ) : teamMembers.length === 0 ? (
-              <EmptyState description={t('team.noMembers')} />
-            ) : (
-              <div className="compact-team">
-                {teamMembers.map((member) => (
-                  <div className="item row" key={member.participant_id}>
-                    <Avatar
-                      name={nameFor(member.participant_id)}
-                      size={30}
-                      portrait={portraitFor(member.participant_id)}
-                    />
-                    <div className="grow">
-                      {nameFor(member.participant_id)}
-                      <br />
-                      <small>
-                        {t(`team.role${member.role.charAt(0).toUpperCase()}${member.role.slice(1)}` as TranslationKey)}
-                        {member.archived ? ` · ${t('pt.archived')}` : ''}
-                      </small>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </Panel>
-
-          <Panel title={t('po.docsTitle')}>
-            {docsError ? (
-              <ErrorState description={docsError} />
-            ) : documents === null ? (
-              <LoadingState label={t('common.loading')} />
-            ) : docs.length === 0 ? (
-              <EmptyState description={t('po.docsEmpty')} />
-            ) : (
-              <ul className="event-list">
-                {docs.map((doc) => (
-                  <li className="event-item" key={doc.id}>
-                    <div className="event-head">
-                      {/* Прямая ссылка на сам документ, а не на список (CR-20). */}
-                      <Link className="link" to={`/documents/${doc.id}`}>
-                        {doc.title}
-                      </Link>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
+          <Panel title={t('po.pulseTitle')}>
+            <div className="pulse-scroll" tabIndex={0} aria-label={t('po.pulseTitle')}>
+              <EmptyState description={t('po.pulseNotConnected')} />
+            </div>
           </Panel>
         </div>
       </div>

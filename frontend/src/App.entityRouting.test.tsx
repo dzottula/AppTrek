@@ -217,7 +217,7 @@ describe('CR-02: the card opens over the original screen', () => {
     await user.click(screen.getByRole('link', { name: ru['nav.myWork'] }));
     await screen.findByTestId('my-work-list');
     expect(
-      await screen.findByRole('button', { name: /Alpha/ }),
+      await screen.findByRole('link', { name: /Alpha/ }),
     ).toBeInTheDocument();
   });
 
