@@ -190,4 +190,27 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    raise RuntimeError("Restore a verified backup to roll back task structure data.")
+    op.execute("LOCK TABLE direction, task, task_link, task_dependency IN ACCESS EXCLUSIVE MODE")
+    populated = op.get_bind().scalar(sa.text("""
+        SELECT EXISTS (SELECT 1 FROM direction)
+            OR EXISTS (SELECT 1 FROM task_link)
+            OR EXISTS (SELECT 1 FROM task WHERE direction_id IS NOT NULL OR parent_task_id IS NOT NULL)
+            OR EXISTS (
+                SELECT 1 FROM task_dependency
+                WHERE batch_id IS NULL OR created_by IS NOT NULL OR created_at IS NOT NULL
+            )
+    """))
+    if populated:
+        raise RuntimeError("Restore a verified backup to roll back task structure data.")
+    op.drop_column("task_dependency", "created_at")
+    op.drop_constraint("fk_task_dependency_created_by", "task_dependency", type_="foreignkey")
+    op.drop_column("task_dependency", "created_by")
+    op.alter_column("task_dependency", "batch_id", existing_type=UUID(as_uuid=True), nullable=False)
+
+    op.drop_table("task_link")
+    op.drop_constraint("ck_task_parent_not_self", "task", type_="check")
+    op.drop_constraint("fk_task_parent", "task", type_="foreignkey")
+    op.drop_column("task", "parent_task_id")
+    op.drop_constraint("fk_task_direction", "task", type_="foreignkey")
+    op.drop_column("task", "direction_id")
+    op.drop_table("direction")

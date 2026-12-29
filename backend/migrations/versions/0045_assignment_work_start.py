@@ -18,4 +18,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    raise RuntimeError("Restore a verified backup to roll back the work start records.")
+    op.execute("LOCK TABLE assignment IN ACCESS EXCLUSIVE MODE")
+    if op.get_bind().scalar(sa.text("SELECT 1 FROM assignment WHERE work_started_at IS NOT NULL LIMIT 1")):
+        raise RuntimeError("Restore a verified backup to roll back active work start records.")
+    op.drop_column("assignment", "work_started_at")
