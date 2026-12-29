@@ -34,7 +34,7 @@ from app.models.participant import Participant
 from app.models.project import Project
 from app.services.audit import record_audit
 from app.services import management, project_lead as lead
-from app.models.gateway import Colleague
+from app.models.gateway import Colleague, ColleagueRevision, ModelConfig
 from app.models.instance_settings import InstanceSettings
 from app.policy.engine import latest_policy
 from app.services.stops import check_stop
@@ -123,14 +123,36 @@ def list_project_members(
 ) -> dict:
     enforce_scope(principal, "projects:members:read")
     _require_project_member(db, principal, project_id)
+    current_revision = (
+        select(ColleagueRevision.id)
+        .where(ColleagueRevision.colleague_id == Colleague.id)
+        .order_by(ColleagueRevision.revision_number.desc())
+        .limit(1)
+        .correlate(Colleague)
+        .scalar_subquery()
+    )
     rows = db.execute(
-        select(Membership).where(
+        select(Membership, Colleague.kind, Colleague.external_model, ModelConfig.model_id)
+        .select_from(Membership)
+        .outerjoin(Colleague, Colleague.participant_id == Membership.participant_id)
+        .outerjoin(ColleagueRevision, ColleagueRevision.id == current_revision)
+        .outerjoin(ModelConfig, ModelConfig.id == ColleagueRevision.model_config_id)
+        .where(
             Membership.scope_kind == "project",
             Membership.scope_id == project_id,
             Membership.archived_at.is_(None),
-        ).order_by(Membership.created_at, Membership.participant_id)
-    ).scalars()
-    return {"members": [membership_dict(m) for m in rows]}
+        )
+        .order_by(Membership.created_at, Membership.participant_id)
+    )
+    members = []
+    for member, kind, external_model, model_id in rows:
+        name = external_model if kind == "external" else model_id
+        source = "declared" if kind == "external" else "configured"
+        members.append({
+            **membership_dict(member),
+            "model": {"name": name, "source": source} if name else None,
+        })
+    return {"members": members}
 
 
 @router.get("/projects/{project_id}/colleague-catalog")

@@ -200,3 +200,51 @@ def test_team_matrix_applies_roles_memberships_and_permissions_atomically(client
     assert client.put(path + "/team", headers=headers(csrf), json=swapped).status_code == 200
     assert get_team()[manager]["functions"] == ["architect", "coder"]
     assert get_team()[owner]["role"] == "owner"
+
+
+
+def test_project_member_models_use_current_revision_and_project_scope(client):
+    from test_dog01_colleague_lifecycle_integration import _login, MEMBER_EMAIL, MEMBER_PASSWORD
+
+    csrf, owner = _bootstrap(client)
+    pid = _create_project(client, csrf)["id"]
+    peer = _create_participant(client, csrf)
+    provider = _create_provider(client, csrf)
+    first = _create_config(client, csrf, provider["id"])
+    internal = _create_colleague(
+        client, csrf, kind="internal", handle="matrix-internal",
+        config_id=first["id"], persona="Internal colleague",
+    )
+    external = _create_colleague(
+        client, csrf, kind="external", handle="matrix-external",
+        external_model="external/test-model",
+    )
+    new_config = client.post("/api/v1/model-configs", headers=headers(csrf), json={
+        "provider_id": provider["id"], "model_id": "test/model-v2", "display_name": "A separate display name",
+        "cost_input_per_1k": 0.0, "cost_output_per_1k": 0.0,
+    })
+    assert new_config.status_code == 201, new_config.text
+    revision = client.post(
+        f"/api/v1/colleagues/{internal['id']}/revisions", headers=headers(csrf), json={
+            "model_config_id": new_config.json()["config"]["id"], "persona_text": "Updated colleague",
+        },
+    )
+    assert revision.status_code == 201, revision.text
+
+    path = f"/api/v1/projects/{pid}/members"
+    for card in (internal, external):
+        assert _add_member(
+            client, csrf, project_id=pid, participant_id=card["participant_id"],
+        ).status_code == 201
+    assert _add_member(client, csrf, project_id=pid, participant_id=peer, role="viewer").status_code == 201
+    _login(client, email=MEMBER_EMAIL, password=MEMBER_PASSWORD)
+    response = client.get(path)
+    assert response.status_code == 200, response.text
+    models = {member["participant_id"]: member["model"] for member in response.json()["members"]}
+    assert models == {
+        owner: None, peer: None,
+        internal["participant_id"]: {"name": "test/model-v2", "source": "configured"},
+        external["participant_id"]: {"name": "external/test-model", "source": "declared"},
+    }
+    client.cookies.clear()
+    assert client.get(path).status_code == 401
