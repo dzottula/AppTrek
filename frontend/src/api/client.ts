@@ -32,6 +32,11 @@ import type {
   Evidence,
   EvidenceCreateRequest,
   GitVerifyResult,
+  Idea,
+  IdeaCreateInput,
+  IdeaDecisionInput,
+  IdeaDetail,
+  IdeaMessage,
   SubmissionComparison,
   Invitation,
   InvitationAcceptRequest,
@@ -175,6 +180,15 @@ export interface AppTrekApiClient extends SystemApiClient {
   ) => Promise<ModelBudget>;
 
   listTasks: (projectId: string) => Promise<Task[]>;
+  listIdeas: (projectId: string) => Promise<{ ideas: Idea[]; total: number }>;
+  createIdea: (projectId: string, body: IdeaCreateInput, key: string) => Promise<{ idea: Idea }>;
+  getIdea: (ideaId: string) => Promise<IdeaDetail>;
+  updateIdea: (
+    ideaId: string,
+    body: { expected_version: number; title?: string; description?: string | null; category?: string | null },
+  ) => Promise<{ idea: Idea }>;
+  addIdeaMessage: (ideaId: string, body: { body: string }) => Promise<{ message: IdeaMessage }>;
+  decideIdea: (ideaId: string, body: IdeaDecisionInput) => Promise<{ idea: Idea }>;
   getTaskStructure: (projectId: string) => Promise<ProjectTaskStructure>;
   getProjectActivity: (projectId: string) => Promise<{ events: ProjectActivity[] }>;
   getTaskExecution: (taskId: string) => Promise<TaskExecution>;
@@ -755,6 +769,22 @@ export const apiClient: AppTrekApiClient = {
       ),
       'tasks',
     ),
+
+  listIdeas: (projectId) =>
+    request<{ ideas: Idea[]; total: number }>(`/api/v1/projects/${projectId}/ideas`),
+  createIdea: (projectId, body, key) =>
+    request<{ idea: Idea }>(`/api/v1/projects/${projectId}/ideas`, {
+      method: 'POST', body, headers: { 'Idempotency-Key': key },
+    }),
+  getIdea: (ideaId) => request<IdeaDetail>(`/api/v1/ideas/${ideaId}`),
+  updateIdea: (ideaId, body) =>
+    request<{ idea: Idea }>(`/api/v1/ideas/${ideaId}`, { method: 'PATCH', body }),
+  addIdeaMessage: (ideaId, body) =>
+    request<{ message: IdeaMessage }>(`/api/v1/ideas/${ideaId}/messages`, {
+      method: 'POST', body,
+    }),
+  decideIdea: (ideaId, body) =>
+    request<{ idea: Idea }>(`/api/v1/ideas/${ideaId}/decision`, { method: 'POST', body }),
 
   changeTeam: async (task, team) =>
     unwrap(await request<{ task: Task }>(`/api/v1/tasks/${task.id}`, {

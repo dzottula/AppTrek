@@ -9,6 +9,7 @@ export const PROJECT_SECTION_KEYS = [
   'strategy',
   'plan',
   'board',
+  'ideas',
   'knowledge',
   'team',
   'statistics',

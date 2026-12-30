@@ -3929,3 +3929,92 @@ summary {
   font-size: 12px;
 }
 
+
+/* PRJ-01.6: вкладка «Идеи» и поднавигация «Плана работ» */
+.plan-subnav {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.plan-subnav .project-tab {
+  font-size: 0.92rem;
+}
+.ideas-page .idea-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+}
+.ideas-toolbar {
+  align-items: center;
+  gap: 10px;
+}
+.idea-list {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 0;
+}
+.idea-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 10px 12px;
+  color: inherit;
+  cursor: pointer;
+}
+.idea-row:last-child {
+  border-bottom: 0;
+}
+.idea-row:hover,
+.idea-row:focus-visible {
+  background: var(--sel);
+}
+.idea-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.idea-row-side {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  white-space: nowrap;
+}
+.idea-status {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: 0.8rem;
+  background: var(--card);
+}
+.idea-status[data-state='accepted'] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.idea-status[data-state='rejected'] {
+  border-color: var(--danger, #b42318);
+  color: var(--danger, #b42318);
+}
+.idea-status[data-state='matured'] {
+  border-color: var(--warn, #b54708);
+  color: var(--warn, #b54708);
+}
+.idea-description {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.knowledge-tab .panel {
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 12px;
+}

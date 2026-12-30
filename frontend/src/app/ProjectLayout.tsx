@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { NavLink, Outlet, useLocation, useParams } from 'react-router-dom';
+import { Link, NavLink, Outlet, useLocation, useParams } from 'react-router-dom';
 import { useI18n } from '../i18n';
 import type { TranslationKey } from '../i18n/ru';
 import { Avatar, cx } from '../shared/ui';
@@ -10,20 +10,28 @@ import {
   type ProjectSection,
 } from './projectSections';
 
-/** Восемь полноразмерных вкладок карточки проекта (PRJ-01.2, прототип v1.5). */
+/**
+ * Пять основных полноразмерных вкладок карточки проекта (PRJ-01.6, концепция
+ * «Идеи» и прототип v1.6) и сохранённые дополнительные разделы проекта.
+ * «План работ» объединяет управленческий план и подсистему задач: отдельный
+ * раздел `board` остаётся устойчивым URL и открывается внутри вкладки.
+ */
 export const PROJECT_TABS: Array<{ key: ProjectSection; labelKey: TranslationKey }> = [
   { key: 'overview', labelKey: 'projectTab.overview' },
   { key: 'strategy', labelKey: 'projectTab.strategy' },
   { key: 'plan', labelKey: 'projectTab.plan' },
-  { key: 'board', labelKey: 'projectTab.tasks' },
+  { key: 'ideas', labelKey: 'projectTab.ideas' },
   { key: 'knowledge', labelKey: 'projectTab.knowledge' },
   { key: 'team', labelKey: 'projectTab.team' },
   { key: 'statistics', labelKey: 'projectTab.statistics' },
   { key: 'settings', labelKey: 'projectTab.settings' },
 ];
 
+/** Разделы, которые относятся к вкладке «План работ». */
+export const PLAN_WORKSPACE_SECTIONS: readonly string[] = ['plan', 'board'];
+
 /**
- * Единый каркас карточки проекта: компактная общая шапка и восемь вкладок
+ * Единый каркас карточки проекта: компактная общая шапка и вкладки
  * с устойчивыми URL. Каждая вкладка рендерится в Outlet на всё рабочее
  * пространство.
  */
@@ -43,6 +51,7 @@ export function ProjectLayout() {
   }, [projectId, section]);
 
   const project = projects.find((entry) => entry.id === projectId);
+  const inPlanWorkspace = section !== null && PLAN_WORKSPACE_SECTIONS.includes(section);
 
   return (
     <div className="project-layout" data-testid="project-layout">
@@ -70,16 +79,42 @@ export function ProjectLayout() {
           aria-label={t('projectTab.aria')}
           data-testid="project-tabs"
         >
-          {PROJECT_TABS.map((tab) => (
+          {PROJECT_TABS.map((tab) => {
+            const active =
+              tab.key === section ||
+              (tab.key === 'plan' && inPlanWorkspace);
+            return (
+              <Link
+                key={tab.key}
+                to={`/projects/${projectId}/${tab.key}`}
+                className={cx('project-tab', active && 'active')}
+                aria-current={active ? 'page' : undefined}
+              >
+                {t(tab.labelKey)}
+              </Link>
+            );
+          })}
+        </nav>
+        {inPlanWorkspace ? (
+          <nav
+            className="plan-subnav"
+            aria-label={t('plan.subnavAria')}
+            data-testid="plan-subnav"
+          >
             <NavLink
-              key={tab.key}
-              to={`/projects/${projectId}/${tab.key}`}
+              to={`/projects/${projectId}/plan`}
               className={({ isActive }) => cx('project-tab', isActive && 'active')}
             >
-              {t(tab.labelKey)}
+              {t('plan.subnavPlan')}
             </NavLink>
-          ))}
-        </nav>
+            <NavLink
+              to={`/projects/${projectId}/board`}
+              className={({ isActive }) => cx('project-tab', isActive && 'active')}
+            >
+              {t('plan.subnavTasks')}
+            </NavLink>
+          </nav>
+        ) : null}
       </header>
       <div className="project-workspace">
         <Outlet />

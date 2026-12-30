@@ -373,6 +373,65 @@ export interface ProjectActivity {
   direction_id?: string;
 }
 
+// --- PRJ-01.6: идеи проекта ------------------------------------------------
+
+export type IdeaStatus =
+  | 'new'
+  | 'discussing'
+  | 'matured'
+  | 'accepted'
+  | 'deferred'
+  | 'rejected';
+
+export interface Idea {
+  id: string;
+  project_id: string;
+  number: number;
+  title: string;
+  description: string | null;
+  category: string | null;
+  status: IdeaStatus;
+  author_id: string;
+  author_name?: string | null;
+  linked_task_id: string | null;
+  decision_note: string | null;
+  decided_by: string | null;
+  decided_by_name?: string | null;
+  decided_at: string | null;
+  created_at: string;
+  updated_at: string;
+  version: number;
+  messages_count?: number;
+}
+
+export interface IdeaMessage {
+  id: string;
+  idea_id: string;
+  author_id: string;
+  author_name?: string | null;
+  body: string;
+  created_at: string;
+}
+
+export interface IdeaDetail {
+  idea: Idea;
+  messages: IdeaMessage[];
+}
+
+export interface IdeaCreateInput {
+  title: string;
+  description?: string | null;
+  category?: string | null;
+}
+
+export interface IdeaDecisionInput {
+  expected_version: number;
+  status: Exclude<IdeaStatus, 'new'>;
+  note?: string | null;
+  linked_task_id?: string | null;
+}
+
+
 export interface TaskExecution {
   state: 'unassigned' | 'assigned' | 'awaiting_claim' | 'received' | 'running' |
     'blocked' | 'submitted' | 'reviewing' | 'changes_requested' | 'accepted';

@@ -6,6 +6,7 @@ import { useTaskStructure } from '../components/TaskTree';
 import { describeApiError } from '../api/errors';
 import {
   TASK_STATES,
+  type Idea,
   type PlanState,
   type Project,
   type Task,
@@ -55,6 +56,9 @@ export function ProjectOverview() {
   const [plan, setPlan] = useState<PlanState | null>(null);
   const [planLoaded, setPlanLoaded] = useState(false);
 
+  // PRJ-01.6: идеи, ожидающие рассмотрения, — событие для владельца.
+  const [ideas, setIdeas] = useState<Idea[] | null>(null);
+
   const [formOpen, setFormOpen] = useState(false);
 
   // Защита от гонок при смене проекта (CR-03): поздний ответ по старому
@@ -70,6 +74,7 @@ export function ProjectOverview() {
     setTasksError(null);
     setPlan(null);
     setPlanLoaded(false);
+    setIdeas(null);
     setFormOpen(false);
   }, [id]);
 
@@ -87,12 +92,13 @@ export function ProjectOverview() {
       client.getProject(id),
       client.listTasks(id),
       managementChat.plans(id),
+      client.listIdeas(id),
     ]);
     if (!isLive(scope, attempt, 'load')) {
       return;
     }
 
-    const [projectRes, tasksRes, planRes] = settled;
+    const [projectRes, tasksRes, planRes, ideasRes] = settled;
     if (projectRes.status === 'fulfilled') {
       setProject(projectRes.value);
     } else {
@@ -107,6 +113,7 @@ export function ProjectOverview() {
     }
     setPlan(planRes.status === 'fulfilled' ? planRes.value : null);
     setPlanLoaded(true);
+    setIdeas(ideasRes.status === 'fulfilled' ? ideasRes.value.ideas : null);
     setLoading(false);
   }, [client, id, t, enter, isLive, scope]);
 
@@ -168,6 +175,13 @@ export function ProjectOverview() {
     void reloadPlan();
   }, event => event.project_id === id && event.type === 'project.management_changed');
   useEventReload(() => void reloadTasks(), (event) => event.type.startsWith('task.'));
+  useEventReload(() => {
+    if (!id) return;
+    const attempt = enter(scope, 'ideas');
+    void client.listIdeas(id).then((result) => {
+      if (isLive(scope, attempt, 'ideas')) setIdeas(result.ideas);
+    }).catch(() => { /* идеи не критичны для обзора */ });
+  }, (event) => event.project_id === id && event.type.startsWith('idea.'));
 
   // Единый диалог создания задачи (CR-13). Создание выполняется в scope
   // страницы (CR-03); после подтверждения сервера открывается карточка
@@ -234,6 +248,30 @@ export function ProjectOverview() {
       tasksAccepted: accepted,
     };
   }, [plan]);
+
+  // Текущая цель проекта — ближайший незавершённый этап утверждённого плана.
+  const currentGoal = useMemo(() => {
+    const active = plan?.active;
+    if (!active) return null;
+    const completed = plan?.completed ?? {};
+    const stages = [...active.content.stages].sort((a, b) => a.order - b.order);
+    return stages.find((stage) => !completed[stage.stage_id]) ?? null;
+  }, [plan]);
+
+  const teamMembers = useMemo(
+    () => project?.lead_candidates ?? [],
+    [project],
+  );
+
+  const blockedTasks = useMemo(
+    () => (structure?.tasks ?? []).filter((task) => task.blocked && !task.archived),
+    [structure],
+  );
+
+  const maturedIdeas = useMemo(
+    () => (ideas ?? []).filter((item) => item.status === 'matured'),
+    [ideas],
+  );
 
   if (loading && !project && projectError === null) {
     return <LoadingState label={t('po.loading')} />;
@@ -343,7 +381,8 @@ export function ProjectOverview() {
           </Panel>
 
           <Panel title={t('po.attentionTitle')}>
-            {attention.review.length === 0 && attention.unassigned.length === 0 ? (
+            {attention.review.length === 0 && attention.unassigned.length === 0
+              && maturedIdeas.length === 0 ? (
               tasksError ? (
                 <ErrorState description={tasksError} />
               ) : (
@@ -371,12 +410,131 @@ export function ProjectOverview() {
                     </div>
                   </li>
                 ))}
+                {maturedIdeas.map((idea) => (
+                  <li className="event-item" key={idea.id}>
+                    <div className="event-head">
+                      <Link
+                        className="link"
+                        to={`/projects/${project.id}/ideas?idea=${idea.id}`}
+                      >
+                        IDEA-{String(idea.number).padStart(3, '0')} {idea.title}
+                      </Link>
+                      <span className="chip">{t('po.attentionIdea')}</span>
+                    </div>
+                  </li>
+                ))}
               </ul>
             )}
             {structure && <Link className="link" to={`/projects/${id}/board?blocked=1`}>
               {t('structure.blocked')} · {structure.tasks.filter(row => row.blocked).length}
             </Link>}
             <p className="hint">{t('po.attentionNote')}</p>
+          </Panel>
+
+          {blockedTasks.length > 0 ? (
+            <Panel title={t('po.blockedTitle')}>
+              <ul className="event-list" data-testid="overview-blocked">
+                {blockedTasks.map((task) => (
+                  <li className="event-item" key={task.id}>
+                    <div className="event-head">
+                      <Link className="link" to={`/tasks/${task.id}`}>
+                        #{task.number} {task.title}
+                      </Link>
+                      <span className="chip">{t('structure.blocked')}</span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </Panel>
+          ) : null}
+
+          <Panel
+            title={t('po.directionsTitle')}
+            actions={
+              <Link className="link" to={`/projects/${project.id}/board?view=tree`}>
+                {t('po.openTasks')}
+              </Link>
+            }
+          >
+            {(structure?.directions ?? []).filter((item) => item.state !== 'archived').length === 0 ? (
+              <EmptyState description={t('po.directionsEmpty')} />
+            ) : (
+              <ul className="event-list" data-testid="overview-directions">
+                {(structure?.directions ?? [])
+                  .filter((item) => item.state !== 'archived')
+                  .map((item) => (
+                    <li className="event-item" key={item.id}>
+                      <div className="event-head">
+                        <Link
+                          className="link"
+                          to={`/projects/${project.id}/board?view=tree&direction=${item.id}`}
+                        >
+                          {item.code} — {item.name}
+                        </Link>
+                        <span className="chip">
+                          {t('structure.progress')} {item.done}/{item.total}
+                        </span>
+                        {item.blocked > 0 ? (
+                          <span className="chip">
+                            {t('structure.blocked')} {item.blocked}
+                          </span>
+                        ) : null}
+                      </div>
+                    </li>
+                  ))}
+              </ul>
+            )}
+          </Panel>
+
+          <Panel
+            title={t('po.teamTitle')}
+            actions={
+              <Link className="link" to={`/projects/${project.id}/team`}>
+                {t('po.openTeam')}
+              </Link>
+            }
+          >
+            {teamMembers.length === 0 ? (
+              <EmptyState description={t('po.teamEmpty')} />
+            ) : (
+              <ul className="event-list" data-testid="overview-team">
+                {teamMembers.map((member) => (
+                  <li className="event-item" key={member.id}>
+                    <div className="event-head">
+                      <span>{member.name}</span>
+                      <span className="chip">
+                        {member.kind === 'human' ? t('pt.kindHuman') : t('pt.kindAi')}
+                      </span>
+                      {project.management?.lead_id === member.id ? (
+                        <span className="chip">{t('management.lead')}</span>
+                      ) : null}
+                      {project.management?.advisor_id === member.id ? (
+                        <span className="chip">{t('management.advisor')}</span>
+                      ) : null}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Panel>
+
+          <Panel title={t('po.goalTitle')}>
+            {currentGoal ? (
+              <div data-testid="overview-goal">
+                <p>
+                  <strong>{currentGoal.goal}</strong>
+                </p>
+                <p className="muted">
+                  {t('po.goalStage')} {currentGoal.order} · {t('po.goalOf')}{' '}
+                  {plan?.active?.content.stages.length ?? 0}
+                </p>
+                <Link className="link" to={`/projects/${project.id}/plan`}>
+                  {t('po.goalOpen')}
+                </Link>
+              </div>
+            ) : (
+              <EmptyState description={t('po.goalEmpty')} />
+            )}
           </Panel>
         </div>
 

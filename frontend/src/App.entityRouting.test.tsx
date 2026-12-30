@@ -186,11 +186,14 @@ describe('CR-02: the card opens over the original screen', () => {
     const drawer = await screen.findByTestId('entity-drawer');
     expect(drawer).toHaveAttribute('data-entity-kind', 'task');
 
-    // Осмысленный fallback: доска проекта задачи; адрес заменён разделом.
+    // Осмысленный fallback: доска проекта задачи внутри «Плана работ»;
+    // адрес заменён разделом, активны вкладка «План работ» и подвкладка «Задачи».
     await waitFor(() => {
-      const boardLink = document.querySelector('a[aria-current="page"]');
-      expect(boardLink).not.toBeNull();
-      expect(boardLink!.getAttribute('href')).toBe('/projects/p1/board');
+      const current = Array.from(
+        document.querySelectorAll('a[aria-current="page"]'),
+      ).map((link) => link.getAttribute('href'));
+      expect(current).toContain('/projects/p1/plan');
+      expect(current).toContain('/projects/p1/board');
       expect(screen.getAllByTestId('board').length).toBeGreaterThan(0);
     }, { timeout: 5000 });
 

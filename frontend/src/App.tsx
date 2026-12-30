@@ -42,6 +42,8 @@ import { Knowledge } from './pages/Knowledge';
 import { Login } from './pages/Login';
 import { MyWork } from './pages/MyWork';
 import { Profile } from './pages/Profile';
+import { ProjectIdeas } from './pages/ProjectIdeas';
+import { ProjectKnowledgeTab } from './pages/ProjectKnowledgeTab';
 import { ProjectLayout } from './app/ProjectLayout';
 import { lastProjectSection } from './app/projectSections';
 import { ProjectOverview } from './pages/ProjectOverview';
@@ -364,7 +366,8 @@ function PageRoutes({
         <Route path="strategy" element={<ProjectStrategy />} />
         <Route path="plan" element={<ProjectPlanTab />} />
         <Route path="board" element={<Board />} />
-        <Route path="knowledge" element={<DocumentsPage />} />
+        <Route path="ideas" element={<ProjectIdeas />} />
+        <Route path="knowledge" element={<ProjectKnowledgeTab />} />
         <Route path="pulse" element={<ProjectPulse />} />
         <Route path="discussions" element={<DiscussionsPage />} />
         <Route path="documents" element={<DocumentsPage />} />

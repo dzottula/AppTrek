@@ -45,7 +45,7 @@ function twoProjects(overrides: Partial<Parameters<typeof makeApi>[0]> = {}) {
 }
 
 describe('project card (PRJ-01.2)', () => {
-  it('shows the common header and eight tabs with stable URLs', async () => {
+  it('shows the common header and the primary tabs with stable URLs', async () => {
     renderAt('/projects/p1/overview', twoProjects());
 
     const tabs = await screen.findByTestId('project-tabs');
@@ -56,7 +56,7 @@ describe('project card (PRJ-01.2)', () => {
       '/projects/p1/overview',
       '/projects/p1/strategy',
       '/projects/p1/plan',
-      '/projects/p1/board',
+      '/projects/p1/ideas',
       '/projects/p1/knowledge',
       '/projects/p1/team',
       '/projects/p1/statistics',
@@ -80,7 +80,7 @@ describe('project card (PRJ-01.2)', () => {
         name: ru['projectTab.knowledge'],
       }),
     );
-    await screen.findByRole('heading', { name: ru['documents.title'] });
+    await screen.findByRole('heading', { name: ru['knowledgeTab.title'] });
     expect(JSON.parse(localStorage.getItem(PROJECT_SECTIONS_KEY) ?? '{}')).toMatchObject({
       p1: 'knowledge',
     });
@@ -89,12 +89,12 @@ describe('project card (PRJ-01.2)', () => {
     await user.click(screen.getByRole('link', { name: 'Бета' }));
     await screen.findByTestId('project-overview');
     expect(
-      screen.queryByRole('heading', { name: ru['documents.title'] }),
+      screen.queryByRole('heading', { name: ru['knowledgeTab.title'] }),
     ).not.toBeInTheDocument();
 
     // Возврат к p1 восстанавливает его последний раздел.
     await user.click(screen.getByRole('link', { name: 'Альфа' }));
-    await screen.findByRole('heading', { name: ru['documents.title'] });
+    await screen.findByRole('heading', { name: ru['knowledgeTab.title'] });
   });
 
   it('gives priority to the direct URL over the stored section', async () => {
@@ -131,13 +131,33 @@ describe('project card (PRJ-01.2)', () => {
     expect(await within(tab).findByTestId('chat-participant-lead')).toHaveTextContent(ru['strategy.notAssigned']);
   });
 
-  it('connects the Knowledge tab to the project documents and keeps the old documents URL', async () => {
+  it('prepares the full-size Knowledge container with the project id and keeps documents on their route', async () => {
     renderAt('/projects/p1/knowledge', twoProjects());
 
     expect(
-      await screen.findByRole('heading', { name: ru['documents.title'] }),
+      await screen.findByRole('heading', { name: ru['knowledgeTab.title'] }),
     ).toBeInTheDocument();
-    expect(document.querySelector('[data-testid="documents-page"]')).not.toBeNull();
+    const container = screen.getByTestId('project-knowledge-tab');
+    expect(container).toHaveAttribute('data-project-id', 'p1');
+    expect(within(container).getByText(ru['knowledgeTab.placeholder'])).toBeInTheDocument();
+    expect(screen.queryByTestId('documents-page')).toBeNull();
+  });
+
+  it('opens the Ideas tab with its empty state', async () => {
+    renderAt('/projects/p1/ideas', twoProjects());
+    expect(await screen.findByTestId('project-ideas')).toBeInTheDocument();
+    expect(await screen.findByText(ru['ideas.empty'])).toBeInTheDocument();
+    expect(screen.queryByTestId('plan-subnav')).toBeNull();
+  });
+
+  it('keeps the plan workspace sub-navigation on plan and board sections', async () => {
+    renderAt('/projects/p1/board', twoProjects());
+    const subnav = await screen.findByTestId('plan-subnav');
+    expect(within(subnav).getAllByRole('link').map((link) => link.getAttribute('href')))
+      .toEqual(['/projects/p1/plan', '/projects/p1/board']);
+    const tabs = screen.getByTestId('project-tabs');
+    expect(within(tabs).getByRole('link', { name: ru['projectTab.plan'] }))
+      .toHaveClass('active');
   });
 
   it('shows documents on the legacy documents route too', async () => {

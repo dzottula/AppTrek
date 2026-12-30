@@ -4,6 +4,7 @@ import { ApiError } from './api/client';
 import type {
   Colleague,
   ColleagueRevision,
+  Idea,
   Job,
   MeResponse,
   ModelBudget,
@@ -146,6 +147,30 @@ export function makeTask(overrides: Partial<Task> = {}): Task {
   };
 }
 
+export function makeIdea(overrides: Partial<Idea> = {}): Idea {
+  return {
+    id: 'idea1',
+    project_id: 'p1',
+    number: 1,
+    title: 'Idea one',
+    description: null,
+    category: null,
+    status: 'new',
+    author_id: testParticipant.id,
+    author_name: 'Owner',
+    linked_task_id: null,
+    decision_note: null,
+    decided_by: null,
+    decided_by_name: null,
+    decided_at: null,
+    created_at: '2026-01-01T00:00:00+00:00',
+    updated_at: '2026-01-01T00:00:00+00:00',
+    version: 1,
+    messages_count: 0,
+    ...overrides,
+  };
+}
+
 export function makeEvent(overrides: Partial<TaskEvent> = {}): TaskEvent {
   return {
     id: 'e1',
@@ -212,6 +237,17 @@ export function makeApi(
     getProjectBudget: vi.fn().mockResolvedValue(null),
     putProjectBudget: vi.fn().mockResolvedValue(makeProjectBudget()),
     listTasks: vi.fn().mockResolvedValue([]),
+    listIdeas: vi.fn().mockResolvedValue({ ideas: [], total: 0 }),
+    createIdea: vi.fn().mockResolvedValue({ idea: makeIdea() }),
+    getIdea: vi.fn().mockResolvedValue({ idea: makeIdea(), messages: [] }),
+    updateIdea: vi.fn().mockResolvedValue({ idea: makeIdea() }),
+    addIdeaMessage: vi.fn().mockResolvedValue({
+      message: {
+        id: 'm1', idea_id: 'idea1', author_id: testParticipant.id,
+        author_name: 'Owner', body: 'msg', created_at: '2026-01-01T00:00:00+00:00',
+      },
+    }),
+    decideIdea: vi.fn().mockResolvedValue({ idea: makeIdea({ status: 'accepted' }) }),
     getTaskStructure: vi.fn().mockResolvedValue({
       directions: [], tasks: [], plan: null, unassigned: { total: 0, done: 0, in_progress: 0, blocked: 0 },
     }),

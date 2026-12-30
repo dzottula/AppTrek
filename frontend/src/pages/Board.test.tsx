@@ -833,9 +833,8 @@ describe('CR-03: races on project switch with deferred answers', () => {
     // разделом (обзор), затем переходим на его доску.
     await user.click(await screen.findByRole('link', { name: 'Бета' }));
     await screen.findByTestId('project-overview');
-    await user.click(
-      await screen.findByRole('link', { name: ru['projectTab.tasks'] }),
-    );
+    await user.click(await screen.findByRole('link', { name: ru['projectTab.plan'] }));
+    await user.click(await screen.findByRole('link', { name: ru['plan.subnavTasks'] }));
 
     expect(await screen.findByText('Бета-задача')).toBeInTheDocument();
 
@@ -904,9 +903,8 @@ describe('CR-03: races on project switch with deferred answers', () => {
     // затем переходим на его доску.
     await user.click(await screen.findByRole('link', { name: 'Бета' }));
     await screen.findByTestId('project-overview');
-    await user.click(
-      await screen.findByRole('link', { name: ru['projectTab.tasks'] }),
-    );
+    await user.click(await screen.findByRole('link', { name: ru['projectTab.plan'] }));
+    await user.click(await screen.findByRole('link', { name: ru['plan.subnavTasks'] }));
     expect(await screen.findByText('Бета-задача')).toBeInTheDocument();
 
     // Команда p1 завершается: ни перечитки p1, ни карточек p1 на доске p2.
