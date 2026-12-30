@@ -1,0 +1,72 @@
+export type ChatLang = 'ru' | 'en';
+
+export interface ChatStrings {
+  placeholder: string;
+  send: string;
+  copy: string;
+  copied: string;
+  details: string;
+  fullscreen: string;
+  exitFullscreen: string;
+  jumpToLatest: string;
+  addressee: string;
+  addresseePrefix: string;
+  loadOlder: string;
+  emptyTitle: string;
+  today: string;
+  yesterday: string;
+  unassigned: string;
+  assign: string;
+  retry: string;
+  messageActions: string;
+  status: string;
+}
+
+const STRINGS: Record<ChatLang, ChatStrings> = {
+  ru: {
+    placeholder: 'Напишите сообщение…',
+    send: 'Отправить',
+    copy: 'Скопировать ответ',
+    copied: 'Скопировано',
+    details: 'Детали',
+    fullscreen: 'На весь экран',
+    exitFullscreen: 'Свернуть',
+    jumpToLatest: 'К последнему сообщению',
+    addressee: 'Кому адресовать сообщение',
+    addresseePrefix: 'Кому',
+    loadOlder: 'Загрузить предыдущие сообщения',
+    emptyTitle: 'Начните разговор',
+    today: 'Сегодня',
+    yesterday: 'Вчера',
+    unassigned: 'не назначен',
+    assign: 'Назначить',
+    retry: 'Повторить',
+    messageActions: 'Действия с сообщением',
+    status: 'Статус',
+  },
+  en: {
+    placeholder: 'Write a message…',
+    send: 'Send',
+    copy: 'Copy message',
+    copied: 'Copied',
+    details: 'Details',
+    fullscreen: 'Full screen',
+    exitFullscreen: 'Exit full screen',
+    jumpToLatest: 'Jump to latest',
+    addressee: 'Message recipient',
+    addresseePrefix: 'To',
+    loadOlder: 'Load earlier messages',
+    emptyTitle: 'Start the conversation',
+    today: 'Today',
+    yesterday: 'Yesterday',
+    unassigned: 'not assigned',
+    assign: 'Assign',
+    retry: 'Retry',
+    messageActions: 'Message actions',
+    status: 'Status',
+  },
+};
+
+export function chatStrings(lang: ChatLang): ChatStrings {
+  return STRINGS[lang];
+}
