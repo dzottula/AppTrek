@@ -227,16 +227,17 @@ def _draft_payload():
             "consultation_goal": "Check feasibility and risks.", "rationale": "The scope is bounded."}
 
 
-def _plan_project(client, csrf, owner):
+def _plan_project(client, csrf, owner, shared_roles=False):
     project = _create_project(client, csrf)
     provider = _create_provider(client, csrf)
     config = _create_config(client, csrf, provider["id"])
     manager = _create_colleague(client, csrf, config["id"], handle="manager")
-    advisor = _create_colleague(client, csrf, config["id"], handle="advisor")
+    advisor = manager if shared_roles else _create_colleague(client, csrf, config["id"], handle="advisor")
     manager_id, advisor_id = manager["participant_id"], advisor["participant_id"]
     path = "/api/v1/projects/" + project["id"]
     assert _add_member(client, csrf, project_id=project["id"], participant_id=manager_id).status_code == 201
-    assert _add_member(client, csrf, project_id=project["id"], participant_id=advisor_id).status_code == 201
+    if not shared_roles:
+        assert _add_member(client, csrf, project_id=project["id"], participant_id=advisor_id).status_code == 201
     result = client.put(path + "/lead", headers=headers(csrf), json={
         "previous": owner, "candidate": manager_id, "version": 1,
     })
@@ -251,12 +252,12 @@ def _plan_project(client, csrf, owner):
     return project["id"], path + "/management/channel", state["lead_version"]
 
 
-@pytest.mark.parametrize("clarify", [False, True])
+@pytest.mark.parametrize(("clarify", "shared_roles"), [(False, False), (True, False), (True, True)])
 def test_plan_proposal_runs_real_gateway_consultation_protocol(
-    client, csrf_and_owner, session_factory, settings, gateway, engine, clarify,
+    client, csrf_and_owner, session_factory, settings, gateway, engine, clarify, shared_roles,
 ):
     csrf, owner = csrf_and_owner
-    pid, channel, lead_version = _plan_project(client, csrf, owner)
+    pid, channel, lead_version = _plan_project(client, csrf, owner, shared_roles=shared_roles)
     start = client.post(channel + "/plan-proposals", headers=headers(csrf), json={
         "request": "Plan the first project increment.", "lead_version": lead_version,
     })

@@ -1099,3 +1099,29 @@ it('подтверждает замену без потери других ро�
     }),
   }));
 });
+
+
+it.each([false, true])('warns about matching models without blocking the assignment (shared colleague: %s)', async (shared) => {
+  const user = userEvent.setup();
+  const model = { name: 'test/model', source: 'configured' };
+  const project = makeProject({ id: 'p1', role: 'owner', management: {
+    lead_id: humanPeer.id, advisor_id: null, lead_version: 2, advisor_version: 0,
+    policy_version: 1, mode: 'a1', effective_autonomy: 'a1', can_configure: true, blockers: [],
+  } });
+  const client = teamClient({
+    getProject: vi.fn().mockResolvedValue(project),
+    listProjectMembers: vi.fn().mockResolvedValue([
+      ownerMember, { ...memberMember, model }, { ...projectMember(aiCandidate.id), model },
+    ]),
+  });
+  renderAt('/projects/p1/team', client);
+  await user.click(await screen.findByRole('button', { name: ru['staff.insertRow'] }));
+  await user.selectOptions(lastRoleSelect(), 'advisor');
+  const advisor = shared ? humanPeer.id : aiCandidate.id;
+  await user.selectOptions(lastColleagueSelect(), advisor);
+  expect(screen.getByText(ru['staff.sameManagementModel'])).toBeVisible();
+  await user.click(screen.getByRole('button', { name: ru['common.save'] }));
+  expect(client.saveProjectTeam).toHaveBeenCalledWith('p1', expect.objectContaining({
+    lead_id: humanPeer.id, advisor_id: advisor,
+  }));
+});

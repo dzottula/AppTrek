@@ -77,8 +77,6 @@ def configure(db: Session, project: Project, actor: Participant, change):
             or change.advisor_version != project.advisor_version
             or change.policy_version != (policy.version if policy else 0)):
         lead.deny("stale_management_settings", 409)
-    if change.advisor_id is not None and change.advisor_id == project.lead_id:
-        lead.deny("management_role_conflict", 409)
     if change.advisor_id != project.advisor_id:
         if change.advisor_id is not None:
             lead.eligible(db, project.id, change.advisor_id)

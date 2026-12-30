@@ -106,6 +106,11 @@ export function ProjectMatrix({
   }));
   const leadId = rows.find(row => row.role === 'lead')?.person || null;
   const advisorId = rows.find(row => row.role === 'advisor')?.person || null;
+  const modelFor = (id: string | null) => id
+    ? members.find(member => member.participant_id === id)?.model?.name.trim()
+    : undefined;
+  const leadModel = modelFor(leadId);
+  const sameModel = !!leadModel && leadModel === modelFor(advisorId);
   const changed = leadId !== base.lead_id || advisorId !== base.advisor_id
     || Object.entries(updatedMembers).some(([id, member]) => {
       const previous = base.expected[id];
@@ -197,11 +202,10 @@ export function ProjectMatrix({
                 <option value="" disabled>—</option>
                 {roleOptions.map(role => <option key={role} value={role}
                   disabled={rows.some(entry => entry.id !== row.id && entry.role === role &&
-                    (role === 'advisor' || (!!row.person && entry.person === row.person))) ||
-                    (role === 'advisor' && !!row.person && row.person === leadId)}>
+                    (role === 'advisor' || (!!row.person && entry.person === row.person)))}>
                   {t(roleLabels[role])}{role === 'advisor' && (rows.some(entry => entry.id !== row.id && entry.role === 'advisor')
                     ? ' · ' + t('staff.advisorOccupied')
-                    : row.person && row.person === leadId ? ' · ' + t('staff.advisorIsLead') : '')}
+                    : '')}
                 </option>)}
               </select>}</td>
               <td>{editableRow ? <div className="matrix-person">
@@ -221,7 +225,7 @@ export function ProjectMatrix({
                     disabled={!!unavailable(id) || !!candidates.find(p => p.id === id)?.disabled
                       || (!row.role && id === owner?.participant_id)
                       || (!!row.role && rows.some(entry => entry.id !== row.id && entry.person === id &&
-                        (entry.role === row.role || (management && (entry.role === 'lead' || entry.role === 'advisor')))))}>
+                        entry.role === row.role))}>
                     {candidates.find(p => p.id === id)?.label ?? name(id)}
                   </option>)}
                   {inviteContent && isInserted && !row.person &&
@@ -238,6 +242,7 @@ export function ProjectMatrix({
         </tbody>
       </table>
     </div>
+    {sameModel && <p className="hint" role="status">{t('staff.sameManagementModel')}</p>}
     {error && <p role="alert">{error}</p>}
     {editable && <div className="matrix-actions">
       <IconButton label={t('staff.insertRow')} disabled={busy} onClick={() => setDraft({
