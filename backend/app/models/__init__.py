@@ -52,6 +52,12 @@ from app.models.gateway import (
     ModelRun,
 )
 from app.models.human_account import HumanAccount
+from app.models.idea import (
+    ARCHIVED_IDEA_STATUSES,
+    IDEA_STATUSES,
+    Idea,
+    IdeaMessage,
+)
 from app.models.instance_settings import STOP_SCOPES, InstanceSettings
 from app.models.invitation import Invitation
 from app.models.membership import Membership
@@ -133,6 +139,10 @@ __all__ = [
     "GIT_FACT_KINDS",
     "GitFact",
     "HumanAccount",
+    "Idea",
+    "IdeaMessage",
+    "IDEA_STATUSES",
+    "ARCHIVED_IDEA_STATUSES",
     "IdempotencyKey",
     "ModelBudget",
     "ModelConfig",

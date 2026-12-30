@@ -11,6 +11,7 @@ from app.api.v1 import (
     events,
     gateway,
     harness,
+    ideas,
     instance,
     invitations,
     jobs,
@@ -38,6 +39,7 @@ api_router.include_router(management.router, tags=["projects"])
 api_router.include_router(management_chat.router, tags=["projects"])
 api_router.include_router(strategy_chat.router, tags=["projects"])
 api_router.include_router(tasks.router, tags=["tasks"])
+api_router.include_router(ideas.router, tags=["ideas"])
 api_router.include_router(task_structure.router, tags=["tasks"])
 api_router.include_router(discussions.router, tags=["discussions"])
 api_router.include_router(votes.router, tags=["votes"])
