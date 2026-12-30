@@ -275,13 +275,17 @@ describe('AppTrekChat', () => {
   });
 
   it('2. groups consecutive messages and adds day separators', () => {
-    const dayOne = new Date(2026, 11, 29, 12, 0).toISOString();
-    const dayTwo = new Date(2026, 11, 30, 10, 0).toISOString();
+    const today = new Date();
+    today.setHours(10, 0, 0, 0);
+    const yesterday = new Date(today);
+    yesterday.setDate(today.getDate() - 1);
+    const dayOne = yesterday.toISOString();
+    const dayTwo = today.toISOString();
     renderChat({
       model: baseModel({
         messages: [
           { id: 'a1', author: colleague, body: 'Первое', createdAt: dayOne },
-          { id: 'a2', author: colleague, body: 'Второе', createdAt: new Date(2026, 11, 29, 12, 1).toISOString() },
+          { id: 'a2', author: colleague, body: 'Второе', createdAt: new Date(yesterday.getTime() + 60000).toISOString() },
           { id: 'a3', author: colleague, body: 'На следующий день', createdAt: dayTwo },
         ],
       }),
