@@ -6,6 +6,28 @@ import { ThemeProvider } from '../../theme/ThemeProvider';
 import { AppTrekChat, shouldSendOnKeyDown } from './AppTrekChat';
 import type { AppTrekChatProps, ChatModel } from './types';
 
+// Vitest по умолчанию не подключает CSS (css: false), поэтому `?raw`/`?inline`
+// приходят пустыми: читаем chat.css с диска. @types/node в проект не входит
+// (новых зависимостей не вводим), поэтому модуль объявляем локально и берём
+// динамическим import по переменной — как в themeInit.test.ts.
+interface FsModule {
+  readFileSync(path: string, encoding: 'utf8'): string;
+}
+
+const fsSpecifier: string = 'node:fs';
+const { readFileSync } = (await import(/* @vite-ignore */ fsSpecifier)) as FsModule;
+
+/** Путь к chat.css относительно этого файла (src/shared/chat). */
+function chatCssSource(): string {
+  const url = import.meta.url;
+  let filePath = url.startsWith('file://') ? url.slice('file://'.length) : url;
+  if (/^\/[A-Za-z]:\//.test(filePath)) {
+    filePath = filePath.slice(1);
+  }
+  const dir = filePath.replace(/[\\/][^\\/]*$/, '');
+  return readFileSync(`${dir}/chat.css`, 'utf8');
+}
+
 function renderChat(props: AppTrekChatProps) {
   const utils = render(
     <I18nProvider>
@@ -379,5 +401,31 @@ describe('AppTrekChat', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Скопировать ответ' }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     act(() => unmount());
+  });
+
+  it('78. гасит собственную обводку поля чата, сохраняя акцентную рамку композера', () => {
+    renderChat({
+      model: baseModel({ composer: { value: '', onChange: vi.fn(), onSend: vi.fn(), canSend: false, pending: false, label: 'Сообщение' } }),
+    });
+    const input = screen.getByTestId('chat-input');
+    expect(input).toHaveClass('apptrek-chat__input');
+    expect(input.closest('.apptrek-chat__composer')).not.toBeNull();
+
+    // В JSDOM стили из chat.css не применяются: читаем сами правила и сверяем,
+    // что обводку поля гасит селектор специфичнее глобального :focus-visible
+    // (класс + псевдокласс против `:focus-visible` и `.ds :focus-visible`).
+    const css = chatCssSource().replace(/\/\*[\s\S]*?\*\//g, '');
+    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+    const outlineNone = rules.filter((match) => /outline\s*:\s*none/.test(match[2]));
+    const fieldRule = outlineNone.filter((match) => match[1].includes('.apptrek-chat__input:focus-visible'));
+    expect(fieldRule.length).toBeGreaterThan(0);
+    // Гасится и :focus на всякий случай — оба селектора в одном правиле.
+    expect(fieldRule.some((match) => match[1].includes('.apptrek-chat__input:focus,'))).toBe(true);
+
+    // Акцентная рамка композера остаётся на :focus-within, обводка гасится
+    // только у поля — не у кнопок (селектор без `button`/`:where`).
+    expect(css).toMatch(/\.apptrek-chat__composer:focus-within\s*\{[^}]*border-color\s*:\s*var\(--accent\)/);
+    const broad = outlineNone.filter((match) => !/\.apptrek-chat__input/.test(match[1]));
+    expect(broad).toHaveLength(0);
   });
 });

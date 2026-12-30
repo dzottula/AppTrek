@@ -564,6 +564,16 @@ body.apptrek-chat-modal {
   overflow-y: auto;
 }
 
+/* Фокус поля показывает акцентная рамка композера (:focus-within), а не
+   собственная обводка textarea: глобальные :focus-visible из app.css и
+   `.ds :focus-visible` из design-system.css иначе дают вторую рамку.
+   Правило специфичнее обоих (класс + псевдокласс) и гасит только поле,
+   кнопки сохраняют свой :focus-visible. */
+.apptrek-chat__input:focus,
+.apptrek-chat__input:focus-visible {
+  outline: none;
+}
+
 .apptrek-chat__input::placeholder {
   color: var(--muted);
 }
