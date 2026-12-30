@@ -908,6 +908,98 @@ describe('AppTrekChat', () => {
     }
   });
 
+  it('88. Escape при открытом меню адресатов в полноэкранном режиме закрывает только меню', async () => {
+    const onAddresseeChange = vi.fn();
+    const user = userEvent.setup();
+    const { root } = renderChat({
+      model: baseModel({
+        addressees: [
+          { id: 'lead', label: 'Менеджер проекта', available: true },
+          { id: 'all', label: 'Всем', available: true },
+        ],
+        addresseeId: 'lead',
+        onAddresseeChange,
+        composer: {
+          value: 'Привет',
+          onChange: () => undefined,
+          onSend: () => undefined,
+          canSend: true,
+        },
+      }),
+    });
+
+    await user.click(screen.getByTestId('chat-fullscreen'));
+    expect(root).toHaveClass('apptrek-chat--fullscreen');
+    expect(root).toHaveAttribute('role', 'dialog');
+
+    const toggle = screen.getByRole('button', { name: /Кому/ });
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('group', { name: 'Кому адресовать сообщение' })).toBeInTheDocument();
+
+    // Первое нажатие: меню закрывается, полноэкранный режим остаётся, фокус на кнопке-переключателе.
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('group', { name: 'Кому адресовать сообщение' })).toBeNull();
+    expect(root).toHaveClass('apptrek-chat--fullscreen');
+    expect(root).toHaveAttribute('role', 'dialog');
+    expect(toggle).toHaveFocus();
+
+    // Второе нажатие: выходим из полноэкранного режима.
+    await user.keyboard('{Escape}');
+    expect(root).not.toHaveClass('apptrek-chat--fullscreen');
+    expect(root).toHaveAttribute('role', 'region');
+    expect(document.body).not.toHaveClass('apptrek-chat-modal');
+  });
+
+  it('89. Escape без открытого меню сразу закрывает полноэкранный режим', async () => {
+    const user = userEvent.setup();
+    const { root } = renderChat({
+      model: baseModel({
+        addressees: [{ id: 'lead', label: 'Менеджер проекта', available: true }],
+        addresseeId: 'lead',
+        composer: {
+          value: '',
+          onChange: () => undefined,
+          onSend: () => undefined,
+          canSend: false,
+        },
+      }),
+    });
+    await user.click(screen.getByTestId('chat-fullscreen'));
+    expect(root).toHaveClass('apptrek-chat--fullscreen');
+
+    await user.keyboard('{Escape}');
+    expect(root).not.toHaveClass('apptrek-chat--fullscreen');
+    expect(root).toHaveAttribute('role', 'region');
+  });
+
+  it('90. Escape закрывает меню адресатов вне полноэкранного режима и возвращает фокус', async () => {
+    const user = userEvent.setup();
+    renderChat({
+      model: baseModel({
+        addressees: [
+          { id: 'lead', label: 'Менеджер проекта', available: true },
+          { id: 'all', label: 'Всем', available: true },
+        ],
+        addresseeId: 'lead',
+        composer: {
+          value: '',
+          onChange: () => undefined,
+          onSend: () => undefined,
+          canSend: false,
+        },
+      }),
+    });
+    const toggle = screen.getByRole('button', { name: /Кому/ });
+    await user.click(toggle);
+    const menu = screen.getByRole('group', { name: 'Кому адресовать сообщение' });
+    expect(within(menu).getByRole('button', { name: /Менеджер проекта/ })).toHaveFocus();
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('group', { name: 'Кому адресовать сообщение' })).toBeNull();
+    expect(toggle).toHaveFocus();
+  });
+
   it('78. гасит собственную обводку поля чата селектором сильнее `.ds :focus-visible`', () => {
     renderChat({
       model: baseModel({ composer: { value: '', onChange: vi.fn(), onSend: vi.fn(), canSend: false, pending: false, label: 'Сообщение' } }),

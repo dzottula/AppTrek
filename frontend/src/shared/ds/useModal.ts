@@ -10,6 +10,20 @@ const FOCUSABLE = [
 ].join(', ');
 
 /**
+ * Метка «Escape уже обработан верхним слоем». Вложенные слои (меню адресатов
+ * поверх полноэкранного чата и т. п.) ставят её в фазе захвата; модальная
+ * панель, увидев метку, не закрывается в этом же нажатии.
+ */
+const ESCAPE_HANDLED = '__apptrekEscapeHandled';
+
+type EscapeHandledEvent = KeyboardEvent & { __apptrekEscapeHandled?: boolean };
+
+/** Помечает Escape обработанным верхним слоем (для вложенных меню/попапов). */
+export function markEscapeHandled(event: KeyboardEvent): void {
+  (event as EscapeHandledEvent)[ESCAPE_HANDLED] = true;
+}
+
+/**
  * Общее поведение модальных панелей (Dialog/Drawer): при открытии запоминается
  * элемент, бывший в фокусе, фокус переносится внутрь, Tab циклически ходит по
  * панели, Escape закрывает, при закрытии фокус возвращается на место.
@@ -39,6 +53,12 @@ export function useModal(
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        // Верхний слой (меню адресатов и т. п.) уже закрылся по этому
+        // нажатию: оставляем модальную панель открытой — следующий Escape
+        // закроет её.
+        if ((event as EscapeHandledEvent)[ESCAPE_HANDLED] || event.defaultPrevented) {
+          return;
+        }
         event.stopPropagation();
         onCloseRef.current();
         return;
@@ -69,9 +89,11 @@ export function useModal(
       }
     };
 
-    document.addEventListener('keydown', handleKeyDown, true);
+    // Фаза всплытия: вложенные меню (они вешают Escape в фазе захвата и
+    // регистрируются позже) обрабатывают нажатие раньше и помечают событие.
+    document.addEventListener('keydown', handleKeyDown);
     return () => {
-      document.removeEventListener('keydown', handleKeyDown, true);
+      document.removeEventListener('keydown', handleKeyDown);
       restoreRef.current?.focus();
       restoreRef.current = null;
     };

@@ -11,7 +11,7 @@ import {
 } from 'react';
 import { useI18n } from '../../i18n';
 import { Avatar, Button, IconButton } from '../ds';
-import { useModal } from '../ds/useModal';
+import { useModal, markEscapeHandled } from '../ds/useModal';
 import { cx } from '../ui/cx';
 import {
   IconArrowDown,
@@ -505,17 +505,24 @@ function AddresseePicker({ addressees, current, s, disabled, onChange }: Address
         setOpen(false);
       }
     };
+    // Фаза захвата: меню адресатов — верхний слой поверх полноэкранного режима
+    // чата. Первое нажатие Escape закрывает только меню (фокус возвращается на
+    // кнопку выбора адресата); событие помечается обработанным, поэтому
+    // useModal/полноэкранный режим не закроется в этом же нажатии.
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation();
-        close(true);
+      if (event.key !== 'Escape' || event.defaultPrevented) {
+        return;
       }
+      event.preventDefault();
+      event.stopPropagation();
+      markEscapeHandled(event);
+      close(true);
     };
     document.addEventListener('pointerdown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('keydown', handleKeyDown, true);
     return () => {
       document.removeEventListener('pointerdown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('keydown', handleKeyDown, true);
     };
   }, [open, close]);
 
