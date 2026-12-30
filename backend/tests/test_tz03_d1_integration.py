@@ -1079,9 +1079,17 @@ def test_context_grants_pin_one_revision_and_isolate_projects(client, claimed_wo
     detail = f"/api/v1/harness/assignments/{assignment}"
 
     def upload(pid, key, content):
-        response = client.post(
+        listed = client.get(
             f"/api/v1/projects/{pid}/documents", headers=headers,
-            json={"key": key, "title": key, "content": content},
+        ).json()["documents"]
+        payload = {"key": key, "title": key, "content": content}
+        current = next((d for d in listed if d["key"] == key), None)
+        if current is not None:
+            # KNOW-01.2: overwriting an existing document requires proof of
+            # the seen state (expected_row_version).
+            payload["expected_row_version"] = current["row_version"]
+        response = client.post(
+            f"/api/v1/projects/{pid}/documents", headers=headers, json=payload,
         )
         assert response.status_code == 201, response.text
         return response.json()["document"]["latest"]["id"]

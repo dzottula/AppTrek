@@ -392,7 +392,12 @@ def test_upload_deduplicates_enforces_size_and_is_project_scoped(
 
     duplicate = client.post(
         f"/api/v1/projects/{first['id']}/documents",
-        json={"key": "notes/design.md", "title": "Design", "content": "hello"},
+        json={
+            "key": "notes/design.md",
+            "title": "Design",
+            "content": "hello",
+            "expected_row_version": 1,
+        },
         headers={"X-CSRF-Token": csrf},
     )
     assert duplicate.json()["changed"] is False
