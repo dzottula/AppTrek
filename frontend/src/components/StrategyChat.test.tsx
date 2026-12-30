@@ -200,6 +200,70 @@ describe('Стратегическая сессия (PRJ-01.4)', () => {
     await waitFor(() => expect(getStrategyChannel).toHaveBeenCalledWith('p1', 5));
   });
 
+  it('не теряет выпавшие из свежей страницы сообщения после «Загрузить ещё»', async () => {
+    const user = userEvent.setup();
+    // Сервер нумерует сообщения подряд; id привязан к сообщению и не меняется.
+    const message = (n: number) => ({
+      id: `m${n}`,
+      number: n,
+      author_participant_id: testParticipant.id,
+      author_name: 'Owner',
+      author_role: 'owner' as const,
+      body: `Сообщение ${n}`,
+      created_at: '2026-12-29T10:00:00Z',
+    });
+    const pageOf = (from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, i) => message(from + i));
+    const channelWith = (messages: ReturnType<typeof pageOf>, before: number | null) =>
+      channel({ messages, before });
+    const numbers = (nodes: HTMLElement[]) => nodes
+      .map(node => Number((node.getAttribute('data-message-id') ?? '').replace(/^m/, '')));
+
+    // Первый опрос — страница 101…150 (before 101). «Загрузить ещё» — 51…100.
+    // После прихода двух ответов свежая страница сдвигается до 103…152:
+    // 101 и 102 выпадают из неё и должны перейти в older.
+    let shifted = false;
+    const getStrategyChannel = vi.fn()
+      .mockImplementation((_projectId: string, before?: number) => {
+        if (before === 101) return Promise.resolve(channelWith(pageOf(51, 100), 51));
+        if (before === 51) return Promise.resolve(channelWith(pageOf(1, 50), null));
+        return Promise.resolve(channelWith(
+          shifted ? pageOf(103, 152) : pageOf(101, 150),
+          shifted ? 103 : 101,
+        ));
+      });
+    renderAt('/projects/p1/strategy', clientWith({ getStrategyChannel }));
+    const chat = await screen.findByTestId('strategy-chat');
+    await within(chat).findByText('Сообщение 101');
+    await within(chat).findByText('Сообщение 150');
+
+    // «Загрузить ещё»: подгружается 51…100, в ленте 51…150.
+    await user.click(within(chat).getByTestId('chat-older'));
+    await waitFor(() => expect(getStrategyChannel).toHaveBeenCalledWith('p1', 101));
+    await within(chat).findByText('Сообщение 51');
+    expect(within(chat).getByTestId('chat-message-m150')).toBeInTheDocument();
+
+    // Новые ответы сдвигают свежую страницу: 101 и 102 не должны пропасть.
+    shifted = true;
+    await waitFor(() => expect(within(chat).getByTestId('chat-message-m152')).toBeInTheDocument(), { timeout: 8000 });
+    const ids = within(chat).getAllByTestId(/^chat-message-m/).map(node => node.getAttribute('data-message-id'));
+    // Лента непрерывна: 51…152, по одному узлу на id (дедупликация).
+    expect(ids).toHaveLength(102);
+    expect(new Set(ids).size).toBe(102);
+    expect(numbers(within(chat).getAllByTestId(/^chat-message-m/)))
+      .toEqual(Array.from({ length: 102 }, (_, i) => 51 + i));
+
+    // Повторный «Загрузить ещё» использует курсор 51 и отдаёт 1…50.
+    await user.click(within(chat).getByTestId('chat-older'));
+    await waitFor(() => expect(getStrategyChannel).toHaveBeenCalledWith('p1', 51));
+    await within(chat).findByText('Сообщение 1');
+    const full = within(chat).getAllByTestId(/^chat-message-m/).map(node => node.getAttribute('data-message-id'));
+    expect(full).toHaveLength(152);
+    expect(new Set(full).size).toBe(152);
+    expect(numbers(within(chat).getAllByTestId(/^chat-message-m/)))
+      .toEqual(Array.from({ length: 152 }, (_, i) => 1 + i));
+  });
+
   it('показывает технические сведения последнего ответа', async () => {
     const used: StrategyTurn = {
       id: 'run3', target: 'lead', generation: 'g3', status: 'completed',
