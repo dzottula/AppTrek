@@ -1,7 +1,7 @@
 """KNOW-02.2 knowledge foundation: catalog fields and document links.
 
-Revision ID: 0048_knowledge_foundation
-Revises: 0047_idea_decisions
+Revision ID: 0049_knowledge_foundation
+Revises: 0048_shared_management_roles
 Create Date: 2026-12-31
 
 Extends the existing project document subsystem (no second subsystem):
@@ -19,8 +19,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0048_knowledge_foundation"
-down_revision: str | None = "0047_idea_decisions"
+revision: str = "0049_knowledge_foundation"
+down_revision: str | None = "0048_shared_management_roles"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

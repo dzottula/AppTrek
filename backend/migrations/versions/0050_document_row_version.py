@@ -1,7 +1,7 @@
 """KNOW-02.2: document state version for optimistic concurrency control.
 
-Revision ID: 0049_document_row_version
-Revises: 0048_knowledge_foundation
+Revision ID: 0050_document_row_version
+Revises: 0049_knowledge_foundation
 Create Date: 2026-12-31
 
 Adds ``document.row_version``: a state version independent of the content
@@ -16,8 +16,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0049_document_row_version"
-down_revision: str | None = "0048_knowledge_foundation"
+revision: str = "0050_document_row_version"
+down_revision: str | None = "0049_knowledge_foundation"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
