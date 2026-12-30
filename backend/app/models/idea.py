@@ -109,3 +109,41 @@ class IdeaMessage(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+
+
+class IdeaDecision(Base):
+    """Append-only history of consideration outcomes of an idea.
+
+    Every recorded outcome (including an explicit return to discussion) adds a
+    row, so a previous decision — status, reason, linked task, author and time
+    — is preserved even after the idea is reopened and decided again.
+    """
+
+    __tablename__ = "idea_decision"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('matured', 'accepted', 'deferred', 'rejected', 'discussing')",
+            name="ck_idea_decision_status",
+        ),
+        Index("ix_idea_decision_idea", "idea_id", "decided_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    idea_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("idea.id", ondelete="CASCADE"), nullable=False
+    )
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    linked_task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("task.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    decided_by: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("participant.id", ondelete="RESTRICT"), nullable=False
+    )
+    decided_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )

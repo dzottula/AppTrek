@@ -13,7 +13,7 @@ from collections import defaultdict
 from sqlalchemy import func, select, text
 
 from app.core.errors import DomainError
-from app.models.idea import ARCHIVED_IDEA_STATUSES, Idea, IdeaMessage
+from app.models.idea import ARCHIVED_IDEA_STATUSES, Idea, IdeaDecision, IdeaMessage
 from app.models.participant import Participant
 from app.models.project import Project
 from app.models.task import Task
@@ -36,8 +36,21 @@ def _forbidden(message: str) -> DomainError:
     return DomainError(status_code=403, reason_code="insufficient_role", message=message)
 
 
-def _idea_row(db, idea_id) -> Idea:
-    idea = db.get(Idea, idea_id)
+def _idea_row(db, idea_id, lock: bool = False) -> Idea:
+    """Load an idea; ``lock=True`` takes the row lock and refreshes its state.
+
+    The locked read (``SELECT ... FOR UPDATE`` with ``populate_existing``) is
+    the serialization point for updates, comments and decisions: the version
+    check and the mutation happen on the current committed row, so two
+    concurrent writers cannot both pass an ``expected_version`` check.
+    """
+    if lock:
+        idea = db.scalar(
+            select(Idea).where(Idea.id == idea_id).with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    else:
+        idea = db.get(Idea, idea_id)
     if idea is None:
         raise _not_found()
     return idea
@@ -87,6 +100,20 @@ def message_view(item: IdeaMessage, names: dict | None = None) -> dict:
         "author_name": names.get(item.author_id),
         "body": item.body,
         "created_at": item.created_at.isoformat(),
+    }
+
+
+def decision_view(item: IdeaDecision, names: dict | None = None) -> dict:
+    names = names or {}
+    return {
+        "id": str(item.id),
+        "idea_id": str(item.idea_id),
+        "status": item.status,
+        "note": item.note,
+        "linked_task_id": str(item.linked_task_id) if item.linked_task_id else None,
+        "decided_by": str(item.decided_by),
+        "decided_by_name": names.get(item.decided_by),
+        "decided_at": item.decided_at.isoformat(),
     }
 
 
@@ -162,10 +189,10 @@ def list_ideas(db, project_id) -> dict:
             .group_by(IdeaMessage.idea_id)
         ):
             counts[idea_id] = count
+    names = _names(db, [item.author_id for item in rows]
+                   + [item.decided_by for item in rows])
     return {
-        "ideas": [idea_view(item, counts.get(item.id, 0),
-                            _names(db, [item.author_id, item.decided_by]))
-                  for item in rows],
+        "ideas": [idea_view(item, counts.get(item.id, 0), names) for item in rows],
         "total": len(rows),
     }
 
@@ -176,11 +203,17 @@ def get_idea(db, idea_id) -> dict:
         select(IdeaMessage).where(IdeaMessage.idea_id == idea.id)
         .order_by(IdeaMessage.created_at, IdeaMessage.id)
     ))
+    decisions = list(db.scalars(
+        select(IdeaDecision).where(IdeaDecision.idea_id == idea.id)
+        .order_by(IdeaDecision.decided_at, IdeaDecision.id)
+    ))
     names = _names(db, [idea.author_id, idea.decided_by]
-                   + [item.author_id for item in messages])
+                   + [item.author_id for item in messages]
+                   + [item.decided_by for item in decisions])
     return {
         "idea": idea_view(idea, len(messages), names),
         "messages": [message_view(item, names) for item in messages],
+        "decisions": [decision_view(item, names) for item in decisions],
     }
 
 
@@ -220,6 +253,12 @@ def update_idea(db, *, actor, idea_id, expected_version, values, now, request_id
         raise _conflict("project is archived")
     if not _can_edit(db, actor, project, idea):
         raise _forbidden("only the author, project owner or lead may edit the idea")
+    idea = _idea_row(db, idea_id, lock=True)
+    if idea.status == "accepted":
+        raise DomainError(
+            status_code=409, reason_code="idea_accepted_readonly",
+            message="an accepted idea can be edited only after returning it to consideration",
+        )
     if idea.version != expected_version:
         raise tasks._stale_version()
     for field, value in values.items():
@@ -240,6 +279,9 @@ def add_message(db, *, actor, idea_id, body, now, request_id, ip) -> IdeaMessage
             project_id=project.id, idea_id=idea.id, request_id=request_id, ip=ip)
     if project.status == "archived":
         raise _conflict("project is archived")
+    # Блокировка строки сериализует первый комментарий с решениями: переход
+    # «Новая» → «Обсуждается» и инкремент версии видны следующему писателю.
+    idea = _idea_row(db, idea_id, lock=True)
     item = IdeaMessage(
         id=uuid.uuid4(), idea_id=idea.id, author_id=actor.id, body=body, created_at=now,
     )
@@ -249,6 +291,9 @@ def add_message(db, *, actor, idea_id, body, now, request_id, ip) -> IdeaMessage
         idea.status = "discussing"
         idea.version += 1
         idea.updated_at = now
+        _journal(db, actor_id=actor.id, project_id=project.id, idea_id=idea.id,
+                 action="idea.started_discussion", event_type="idea.updated", now=now,
+                 details={"request_id": request_id, "ip": ip})
     db.flush()
     _journal(db, actor_id=actor.id, project_id=project.id, idea_id=idea.id,
              action="idea.commented", event_type="idea.commented", now=now,
@@ -270,6 +315,7 @@ def decide_idea(db, *, actor, idea_id, expected_version, status, note, linked_ta
     if status not in DECISION_STATUSES:
         raise DomainError(status_code=422, reason_code="invalid_idea_status",
                           message="unsupported idea decision status")
+    idea = _idea_row(db, idea_id, lock=True)
     if idea.version != expected_version:
         raise tasks._stale_version()
     note = (note or "").strip() or None
@@ -293,6 +339,12 @@ def decide_idea(db, *, actor, idea_id, expected_version, status, note, linked_ta
     idea.decided_at = now
     idea.version += 1
     idea.updated_at = now
+    # Каждое решение остаётся в append-only истории вместе со своим основанием
+    # и связью задачи, даже после возврата идеи на рассмотрение.
+    db.add(IdeaDecision(
+        id=uuid.uuid4(), idea_id=idea.id, status=status, note=note,
+        linked_task_id=idea.linked_task_id, decided_by=actor.id, decided_at=now,
+    ))
     db.flush()
     _journal(db, actor_id=actor.id, project_id=project.id, idea_id=idea.id,
              action="idea.decided", event_type="idea.decided", now=now,

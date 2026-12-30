@@ -56,6 +56,7 @@ from app.models.idea import (
     ARCHIVED_IDEA_STATUSES,
     IDEA_STATUSES,
     Idea,
+    IdeaDecision,
     IdeaMessage,
 )
 from app.models.instance_settings import STOP_SCOPES, InstanceSettings
@@ -140,6 +141,7 @@ __all__ = [
     "GitFact",
     "HumanAccount",
     "Idea",
+    "IdeaDecision",
     "IdeaMessage",
     "IDEA_STATUSES",
     "ARCHIVED_IDEA_STATUSES",

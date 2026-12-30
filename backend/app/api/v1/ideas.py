@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from sqlalchemy.orm import Session
 
 from app.api import idempotency as idem
@@ -37,6 +37,14 @@ class IdeaUpdate(BaseModel):
     title: Title | None = None
     description: str | None = Field(default=None, max_length=20000)
     category: Category | None = None
+
+    @model_validator(mode="after")
+    def _title_not_null(self):
+        # Поле title необязательно, но явная передача null запрещена:
+        # название — обязательное поле и очистить его через PATCH нельзя.
+        if "title" in self.model_fields_set and self.title is None:
+            raise ValueError("title must be a non-empty string")
+        return self
 
 
 class IdeaMessageCreate(BaseModel):
