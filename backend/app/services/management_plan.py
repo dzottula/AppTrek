@@ -444,7 +444,7 @@ def start(db: Session, *, project: Project, discussion, initiator_id, prompt_tex
     from app.services.audit import record_audit
     from app.services.plan_versions import base, latest_feedback
 
-    if project.lead_id is None or project.advisor_id is None or project.lead_id == project.advisor_id:
+    if project.lead_id is None or project.advisor_id is None:
         deny("management_roles_unavailable")
     progress, parent = base(db, project.id)
     base_version = parent.number if parent else 0

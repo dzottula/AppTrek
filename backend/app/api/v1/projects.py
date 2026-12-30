@@ -250,8 +250,6 @@ def save_project_team(
         pid for pid, member in active.items() if member.role == "owner"
     }:
         lead.deny("management_owner_required")
-    if body.lead_id is not None and body.lead_id == body.advisor_id:
-        lead.deny("management_role_conflict", 409)
 
     lead_changed = project.lead_id != body.lead_id
     advisor_changed = project.advisor_id != body.advisor_id
@@ -625,8 +623,6 @@ def transfer_lead(project_id: uuid.UUID, body: RoleChange, request: Request,
         lead.deny("stale_assignment", 409)
     if body.candidate == body.previous:
         lead.deny("invalid_candidate", 409)
-    if body.candidate == project.advisor_id:
-        lead.deny("management_role_conflict", 409)
     lead.set_assignment(db, project, lead.eligible(db, project_id, body.candidate).id)
     management.notify_change(db, project)
     record_audit(db, action="lead.transfer", result="allow", actor_participant_id=principal.participant_id,

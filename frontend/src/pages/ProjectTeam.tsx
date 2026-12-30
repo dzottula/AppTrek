@@ -49,7 +49,6 @@ const PROJECT_ROLE_LABEL: Record<string, TranslationKey> = {
   viewer: 'team.roleViewer',
 };
 
-const ASSIGNABLE_ROLES = ['admin', 'member', 'viewer'] as const;
 const INVITABLE_ROLES = ['admin', 'member', 'viewer'] as const;
 type KindFilter = 'all' | 'human' | 'ai';
 
@@ -133,9 +132,6 @@ export function ProjectTeam() {
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
   const [query, setQuery] = useState('');
 
-  const [newParticipantId, setNewParticipantId] = useState('');
-  const [newRole, setNewRole] = useState<(typeof ASSIGNABLE_ROLES)[number]>('member');
-  const [addMode, setAddMode] = useState<'existing' | 'invite'>('existing');
   const [showArchived, setShowArchived] = useState(false);
   const [manageError, setManageError] = useState<string | null>(null);
 
@@ -441,9 +437,7 @@ export function ProjectTeam() {
       }).filter(candidate => candidate.colleague?.status !== 'archived');
   }, [participants, members, colleagues, colleagueOf, t]);
 
-  const selectedCandidate = candidates.find(
-    (candidate) => candidate.participant.id === newParticipantId,
-  );
+  const candidateError = catalogError ?? colleaguesError;
 
   // Причина недоступности участника-коллеги для ролей и функций проекта.
   const unavailableReason = useCallback(
@@ -590,45 +584,13 @@ export function ProjectTeam() {
             : participant ? portraitForParticipant(participant, colleagues ?? []) : undefined;
         }}
         editable={canManage && !project.archived} refresh={reloadAfterAction}
-        addContent={stage => (
+        catalogFeedback={<>
+          {candidateError && <ErrorState description={candidateError}
+            onRetry={() => void loadParticipants()} retryLabel={t('common.retry')} />}
+          {participants !== null && candidates.length === 0 && <p className="hint">{t('staff.noCandidates')}</p>}
+        </>}
+        inviteContent={(
           <div className="stack">
-            <Tabs tabs={[
-              {id: 'existing', label: t('team.participant')},
-              {id: 'invite', label: t('team.invite')},
-            ]} active={addMode} ariaLabel={t('staff.addColleague')}
-              onChange={mode => setAddMode(mode as typeof addMode)} />
-            {addMode === 'existing' ? <>
-              {(catalogError || colleaguesError) && <ErrorState description={(catalogError ?? colleaguesError)!}
-                onRetry={() => void loadParticipants()} retryLabel={t('common.retry')} />}
-              {participants !== null && candidates.length === 0 && <p className="hint">{t('staff.noCandidates')}</p>}
-              <form className="form" onSubmit={event => {
-                event.preventDefault();
-                if (selectedCandidate && !selectedCandidate.disabled) {
-                  stage(newParticipantId, newRole);
-                  setNewParticipantId('');
-                }
-              }}>
-                <FormField label={t('team.participant')} htmlFor="team-add-participant">
-                  <select id="team-add-participant" value={newParticipantId}
-                    onChange={event => setNewParticipantId(event.target.value)}>
-                    <option value="">{t('team.selectParticipant')}</option>
-                    {candidates.map(candidate => <option key={candidate.participant.id}
-                      value={candidate.participant.id} disabled={candidate.disabled}>{candidate.label}</option>)}
-                  </select>
-                </FormField>
-                <FormField label={t('staff.permissions')} htmlFor="team-add-role">
-                  <select id="team-add-role" value={newRole}
-                    onChange={event => setNewRole(event.target.value as typeof newRole)}>
-                    {ASSIGNABLE_ROLES.map(role => <option key={role} value={role}>
-                      {t(PROJECT_ROLE_LABEL[role])}
-                    </option>)}
-                  </select>
-                </FormField>
-                <Button type="submit" variant="primary" disabled={!selectedCandidate || selectedCandidate.disabled}>
-                  {t('team.add')}
-                </Button>
-              </form>
-            </> : <>
             <form className="form" onSubmit={onInvite}>
               <FormField label={t('team.inviteEmail')} htmlFor="team-invite-email">
                 <input
@@ -675,7 +637,6 @@ export function ProjectTeam() {
                 </Button>
               </div>
             ) : null}
-            </>}
           </div>
         )} />}
       <ProjectLeadActions key={'lead-actions:' + project.id} project={project} rows={rows} refresh={loadProject} />

@@ -44,7 +44,6 @@ def test_advisor(client, engine, kind):
         who = card["participant_id"]
     assert client.put(url, headers=headers(csrf), json=change(who)).status_code == 409
     assert _add_member(client, csrf, project_id=pid, participant_id=who).status_code == 201
-    assert client.put(url, headers=headers(csrf), json=change(owner)).status_code == 409
     assert client.put(url, headers=headers(csrf), json=change(who, "a0")).status_code == 422
     assert client.put(url, headers={"X-CSRF-Token": csrf}, json=change(who)).status_code == 422
     assert client.put(url, json=change(who)).status_code == 403
@@ -58,9 +57,6 @@ def test_advisor(client, engine, kind):
     assert client.put(url, headers=h, json=change(who)).json() == state
     assert client.put(url, headers=h, json=change(None)).status_code == 409
     assert client.put(url, headers=headers(csrf), json=change(None)).status_code == 409
-    assert client.put(path + "/lead", headers=h, json={
-        "previous": owner, "candidate": who, "version": 1,
-    }).status_code == 409
     assert client.delete(path + "/members/" + who, headers=h).status_code == 409
     assert _add_member(client, csrf, project_id=pid, participant_id=who, role="viewer").status_code == 409
     if kind != "human":
