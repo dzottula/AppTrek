@@ -807,16 +807,19 @@ export function AppTrekChat({
     prevFeedRef.current = { ids, height: prev.height, anchorTop: null };
   }, [model.messages]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    // В StrictMode (dev) эффект выполняется mount → cleanup → mount: без
+    // возврата true здесь mountedRef навсегда остался бы false, и отклик
+    // копирования не появился бы.
+    mountedRef.current = true;
+    return () => {
       mountedRef.current = false;
       if (copiedTimer.current !== null) {
         clearTimeout(copiedTimer.current);
         copiedTimer.current = null;
       }
-    },
-    [],
-  );
+    };
+  }, []);
 
   const handleScroll = () => {
     const el = bodyRef.current;

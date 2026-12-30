@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { StrictMode } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { I18nProvider } from '../../i18n';
@@ -35,6 +36,20 @@ function renderChat(props: AppTrekChatProps) {
         <AppTrekChat testId="chat" {...props} />
       </ThemeProvider>
     </I18nProvider>,
+  );
+  return { ...utils, root: screen.getByTestId('chat') };
+}
+
+/** Тот же чат, но внутри StrictMode — как в dev-сборке (src/main.tsx). */
+function renderChatStrict(props: AppTrekChatProps) {
+  const utils = render(
+    <StrictMode>
+      <I18nProvider>
+        <ThemeProvider>
+          <AppTrekChat testId="chat" {...props} />
+        </ThemeProvider>
+      </I18nProvider>
+    </StrictMode>,
   );
   return { ...utils, root: screen.getByTestId('chat') };
 }
@@ -1066,5 +1081,105 @@ describe('AppTrekChat', () => {
     const broad = rules.filter((rule) => /outline\s*:\s*none/.test(rule.body)
       && rule.selectors.some((sel) => !/\.apptrek-chat__input/.test(sel)));
     expect(broad).toHaveLength(0);
+  });
+
+  it('StrictMode: execCommand-путь копирования показывает «Скопировано» и в aria-label кнопки', async () => {
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    const execCommand = vi.fn(() => true);
+    const originalExec = document.execCommand;
+    Object.defineProperty(document, 'execCommand', { value: execCommand, configurable: true });
+    try {
+      renderChatStrict({
+        model: baseModel({ messages: [{ id: 's1', author: colleague, body: 'Текст под StrictMode' }] }),
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Скопировать ответ' }));
+      await waitFor(() =>
+        expect(screen.getByTestId('chat-copy-status')).toHaveTextContent('Скопировано'),
+      );
+      expect(screen.getByRole('button', { name: 'Скопировано' })).toBeInTheDocument();
+      expect(execCommand).toHaveBeenCalledWith('copy');
+      await waitFor(
+        () => expect(screen.getByRole('button', { name: 'Скопировать ответ' })).toBeInTheDocument(),
+        { timeout: 4000 },
+      );
+    } finally {
+      Object.defineProperty(document, 'execCommand', { value: originalExec, configurable: true });
+    }
+  });
+
+  it('StrictMode: отказ обоих путей копирования показывает «Не удалось скопировать»', async () => {
+    const writeText = vi.fn(() => Promise.reject(new Error('NotAllowedError')));
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const execCommand = vi.fn(() => false);
+    const originalExec = document.execCommand;
+    Object.defineProperty(document, 'execCommand', { value: execCommand, configurable: true });
+    try {
+      renderChatStrict({
+        model: baseModel({ messages: [{ id: 's2', author: colleague, body: 'Не скопируется под StrictMode' }] }),
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Скопировать ответ' }));
+      await waitFor(() =>
+        expect(screen.getByTestId('chat-copy-status')).toHaveTextContent('Не удалось скопировать'),
+      );
+      expect(screen.getByRole('button', { name: 'Не удалось скопировать' })).toBeInTheDocument();
+      expect(writeText).toHaveBeenCalledWith('Не скопируется под StrictMode');
+      expect(execCommand).toHaveBeenCalledWith('copy');
+      await waitFor(
+        () => expect(screen.getByRole('button', { name: 'Скопировать ответ' })).toBeInTheDocument(),
+        { timeout: 4000 },
+      );
+      expect(screen.queryByTestId('chat-copy-status')).toBeNull();
+    } finally {
+      Object.defineProperty(document, 'execCommand', { value: originalExec, configurable: true });
+    }
+  });
+
+  it('StrictMode не ломает ленту: append при чтении истории не двигает scrollTop, prepend сохраняет якорь', async () => {
+    const harness = installScrollHarness({ clientHeight: 300, rowHeight: 100 });
+    try {
+      const initial = [messageAt('sm1', 0, 400), messageAt('sm2', 1, 400), messageAt('sm3', 2, 400)];
+      const { rerender } = renderChatStrict({ model: baseModel({ messages: initial }) });
+      const body = screen.getByTestId('chat').querySelector('.apptrek-chat__body') as HTMLDivElement;
+
+      // Читаем историю (далеко от нижнего края) — пришедшее снизу сообщение не сдвигает прокрутку.
+      body.scrollTop = 200;
+      fireEvent.scroll(body);
+      await act(async () => {});
+      const readingTop = body.scrollTop;
+      rerender(
+        <StrictMode>
+          <I18nProvider>
+            <ThemeProvider>
+              <AppTrekChat testId="chat" model={baseModel({ messages: [...initial, messageAt('sm4', 3, 400)] })} />
+            </ThemeProvider>
+          </I18nProvider>
+        </StrictMode>,
+      );
+      await act(async () => {});
+      expect(body.scrollTop).toBe(readingTop);
+      expect(document.querySelectorAll('.apptrek-chat__jump')).toHaveLength(1);
+
+      // Подгрузка истории сверху: прежнее первое сообщение остаётся на месте экрана.
+      const beforeAnchor = elementViewportTop(body, 'sm1');
+      const beforeHeight = body.scrollHeight;
+      const older = [messageAt('sm0', -1, 400)];
+      rerender(
+        <StrictMode>
+          <I18nProvider>
+            <ThemeProvider>
+              <AppTrekChat
+                testId="chat"
+                model={baseModel({ messages: [...older, ...initial, messageAt('sm4', 3, 400)] })}
+              />
+            </ThemeProvider>
+          </I18nProvider>
+        </StrictMode>,
+      );
+      await act(async () => {});
+      expect(elementViewportTop(body, 'sm1')).toBe(beforeAnchor);
+      expect(body.scrollTop).toBe(readingTop + (body.scrollHeight - beforeHeight));
+    } finally {
+      harness.restore();
+    }
   });
 });
