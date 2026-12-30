@@ -46,6 +46,65 @@ const CONTINUED_WINDOW_MS = 5 * 60 * 1000;
 const COPIED_TIMEOUT_MS = 1600;
 const STICK_THRESHOLD_PX = 80;
 
+export type CopyState = 'copied' | 'error';
+
+/**
+ * Запасной путь копирования без Clipboard API: в небезопасном контексте
+ * (`http://<IP-в-локальной-сети>`) `navigator.clipboard` отсутствует.
+ * Временная readonly-textarea вне потока раскладки, `select()` + `execCommand('copy')`,
+ * затем удаление и возврат прежнего фокуса. Возвращает `true`, только если
+ * команда реально сработала.
+ */
+function copyViaExecCommand(text: string): boolean {
+  if (typeof document === 'undefined' || typeof document.execCommand !== 'function') {
+    return false;
+  }
+  const previousFocus =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.readOnly = true;
+  area.setAttribute('aria-hidden', 'true');
+  area.setAttribute('tabindex', '-1');
+  area.style.position = 'fixed';
+  area.style.top = '0';
+  area.style.left = '0';
+  area.style.width = '1px';
+  area.style.height = '1px';
+  area.style.padding = '0';
+  area.style.border = 'none';
+  area.style.opacity = '0';
+  area.style.pointerEvents = 'none';
+  document.body.appendChild(area);
+  let ok = false;
+  try {
+    area.focus({ preventScroll: true });
+    area.select();
+    area.setSelectionRange(0, text.length);
+    ok = document.execCommand('copy') === true;
+  } catch {
+    ok = false;
+  } finally {
+    area.remove();
+    previousFocus?.focus({ preventScroll: true });
+  }
+  return ok;
+}
+
+/** Сначала Clipboard API, при отсутствии или отказе — запасной путь. Никогда не бросает. */
+export async function copyChatText(text: string): Promise<boolean> {
+  const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
+  if (clipboard && typeof clipboard.writeText === 'function') {
+    try {
+      await clipboard.writeText(text);
+      return true;
+    } catch {
+      // Отказ (небезопасный контекст, нет разрешения) — пробуем запасной путь.
+    }
+  }
+  return copyViaExecCommand(text);
+}
+
 /** Enter без модификаторов отправляет сообщение; Shift+Enter — перенос строки. */
 export function shouldSendOnKeyDown(
   event: Pick<
@@ -193,7 +252,7 @@ interface MessageProps {
   lastInGroup: boolean;
   lang: ChatLang;
   s: ChatStrings;
-  copied: boolean;
+  copyState: CopyState | null;
   onCopy: (message: ChatMessageItem) => void;
   messageActions?: ChatMessageAction[];
 }
@@ -205,7 +264,7 @@ function ChatMessageView({
   lastInGroup,
   lang,
   s,
-  copied,
+  copyState,
   onCopy,
   messageActions,
 }: MessageProps) {
@@ -215,13 +274,15 @@ function ChatMessageView({
 
   const copyButton = (
     <IconButton
-      className="apptrek-chat-copy"
-      label={copied ? s.copied : s.copy}
+      className={cx('apptrek-chat-copy', copyState === 'error' && 'apptrek-chat-copy--error')}
+      label={
+        copyState === 'copied' ? s.copied : copyState === 'error' ? s.copyFailed : s.copy
+      }
       size="sm"
       variant="ghost"
       onClick={() => onCopy(message)}
     >
-      {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+      {copyState === 'copied' ? <IconCheck size={14} /> : <IconCopy size={14} />}
     </IconButton>
   );
 
@@ -582,8 +643,9 @@ export function AppTrekChat({
   const prevCountRef = useRef(0);
   const prevHeightRef = useRef(0);
   const [atBottom, setAtBottom] = useState(true);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copyState, setCopyState] = useState<{ id: string; state: CopyState } | null>(null);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
 
   const toggleFull = useCallback(() => setFull(!full), [full, setFull]);
 
@@ -628,8 +690,10 @@ export function AppTrekChat({
 
   useEffect(
     () => () => {
+      mountedRef.current = false;
       if (copiedTimer.current !== null) {
         clearTimeout(copiedTimer.current);
+        copiedTimer.current = null;
       }
     },
     [],
@@ -655,22 +719,27 @@ export function AppTrekChat({
   };
 
   const handleCopy = (message: ChatMessageItem) => {
-    const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
-    if (!clipboard || typeof clipboard.writeText !== 'function') {
-      return;
+    if (copiedTimer.current !== null) {
+      clearTimeout(copiedTimer.current);
+      copiedTimer.current = null;
     }
-    void Promise.resolve(clipboard.writeText(message.body)).then(
-      () => {
-        setCopiedId(message.id);
-        if (copiedTimer.current !== null) {
-          clearTimeout(copiedTimer.current);
-        }
-        copiedTimer.current = setTimeout(() => {
-          setCopiedId(null);
-          copiedTimer.current = null;
-        }, COPIED_TIMEOUT_MS);
-      },
-      () => undefined,
+    const finish = (state: CopyState) => {
+      // Компонент мог размонтироваться, пока шло копирование.
+      if (!mountedRef.current) {
+        return;
+      }
+      setCopyState({ id: message.id, state });
+      if (copiedTimer.current !== null) {
+        clearTimeout(copiedTimer.current);
+      }
+      copiedTimer.current = setTimeout(() => {
+        setCopyState(null);
+        copiedTimer.current = null;
+      }, COPIED_TIMEOUT_MS);
+    };
+    void copyChatText(message.body).then(
+      (ok) => finish(ok ? 'copied' : 'error'),
+      () => finish('error'),
     );
   };
 
@@ -779,6 +848,17 @@ export function AppTrekChat({
         </div>
       ) : null}
 
+      {copyState ? (
+        <span
+          className="apptrek-chat__sr"
+          role="status"
+          aria-live="polite"
+          data-testid="chat-copy-status"
+        >
+          {copyState.state === 'error' ? s.copyFailed : s.copied}
+        </span>
+      ) : null}
+
       <div className="apptrek-chat__body" ref={bodyRef} onScroll={handleScroll}>
         <div className="apptrek-chat__thread">
           {hasLoadError && isEmpty ? (
@@ -838,7 +918,9 @@ export function AppTrekChat({
                     lastInGroup={row.lastInGroup}
                     lang={lang}
                     s={s}
-                    copied={copiedId === message.id}
+                    copyState={
+                      copyState && copyState.id === message.id ? copyState.state : null
+                    }
                     onCopy={handleCopy}
                     messageActions={model.messageActions}
                   />

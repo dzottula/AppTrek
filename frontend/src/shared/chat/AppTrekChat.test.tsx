@@ -403,6 +403,134 @@ describe('AppTrekChat', () => {
     act(() => unmount());
   });
 
+  it('79. без Clipboard API копирует запасным путём (execCommand) и сообщает «Скопировано»', async () => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: undefined,
+      configurable: true,
+    });
+    let selected = '';
+    let fallbackEl: HTMLTextAreaElement | null = null;
+    const execCommand = vi.fn((command: string) => {
+      // Запасная textarea — последняя в body и вне потока (скрыта).
+      const areas = Array.from(document.body.querySelectorAll('textarea')).filter(
+        (area) => !area.classList.contains('apptrek-chat__input'),
+      );
+      const fallback = areas[areas.length - 1] as HTMLTextAreaElement | undefined;
+      if (fallback) {
+        fallbackEl = fallback;
+        selected = fallback.value;
+        expect(fallback.readOnly).toBe(true);
+        expect(fallback.style.opacity).toBe('0');
+        expect(fallback.style.position).toBe('fixed');
+      }
+      return command === 'copy';
+    });
+    const originalExec = document.execCommand;
+    Object.defineProperty(document, 'execCommand', { value: execCommand, configurable: true });
+    try {
+      renderChat({
+        model: baseModel({ messages: [{ id: 'h1', author: colleague, body: 'Тело по HTTP' }] }),
+      });
+      const copyBtn = screen.getByRole('button', { name: 'Скопировать ответ' });
+      fireEvent.click(copyBtn);
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Скопировано' })).toBeInTheDocument(),
+      );
+      expect(execCommand).toHaveBeenCalledWith('copy');
+      expect(selected).toBe('Тело по HTTP');
+      // Временная textarea удалена из документа.
+      expect(fallbackEl).not.toBeNull();
+      expect(fallbackEl!.isConnected).toBe(false);
+      // По таймеру состояние возвращается к исходному.
+      await waitFor(
+        () => expect(screen.getByRole('button', { name: 'Скопировать ответ' })).toBeInTheDocument(),
+        { timeout: 4000 },
+      );
+    } finally {
+      Object.defineProperty(document, 'execCommand', { value: originalExec, configurable: true });
+    }
+  });
+
+  it('80. отклонённый writeText уходит в запасной путь и заканчивается «Скопировано»', async () => {
+    const writeText = vi.fn(() => Promise.reject(new Error('NotAllowedError')));
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    const execCommand = vi.fn(() => true);
+    const originalExec = document.execCommand;
+    Object.defineProperty(document, 'execCommand', { value: execCommand, configurable: true });
+    try {
+      renderChat({
+        model: baseModel({ messages: [{ id: 'h2', author: colleague, body: 'Отклонённый буфер' }] }),
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Скопировать ответ' }));
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Скопировано' })).toBeInTheDocument(),
+      );
+      expect(writeText).toHaveBeenCalledWith('Отклонённый буфер');
+      expect(execCommand).toHaveBeenCalledWith('copy');
+    } finally {
+      Object.defineProperty(document, 'execCommand', { value: originalExec, configurable: true });
+    }
+  });
+
+  it('81. при отказе и Clipboard API, и execCommand — видимая ошибка и сброс по таймеру', async () => {
+    const writeText = vi.fn(() => Promise.reject(new Error('NotAllowedError')));
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    const execCommand = vi.fn(() => false);
+    const originalExec = document.execCommand;
+    Object.defineProperty(document, 'execCommand', { value: execCommand, configurable: true });
+    try {
+      renderChat({
+        model: baseModel({ messages: [{ id: 'h3', author: colleague, body: 'Не скопируется' }] }),
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Скопировать ответ' }));
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Не удалось скопировать' })).toBeInTheDocument(),
+      );
+      // Ошибка доступна: озвучивается через role=status.
+      expect(screen.getByRole('status')).toHaveTextContent('Не удалось скопировать');
+      // Никакого молчания: кнопка вернулась к исходному имени по таймеру.
+      await waitFor(
+        () => expect(screen.getByRole('button', { name: 'Скопировать ответ' })).toBeInTheDocument(),
+        { timeout: 4000 },
+      );
+      expect(screen.queryByRole('status')).toBeNull();
+    } finally {
+      Object.defineProperty(document, 'execCommand', { value: originalExec, configurable: true });
+    }
+  });
+
+  it('82. успешный writeText не трогает запасной путь (регрессия)', async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    const execCommand = vi.fn(() => {
+      throw new Error('запасной путь не должен вызываться');
+    });
+    const originalExec = document.execCommand;
+    Object.defineProperty(document, 'execCommand', { value: execCommand, configurable: true });
+    try {
+      renderChat({
+        model: baseModel({ messages: [{ id: 'h4', author: colleague, body: 'Обычный буфер' }] }),
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Скопировать ответ' }));
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Скопировано' })).toBeInTheDocument(),
+      );
+      expect(writeText).toHaveBeenCalledWith('Обычный буфер');
+      expect(execCommand).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(document, 'execCommand', { value: originalExec, configurable: true });
+    }
+  });
+
   it('78. гасит собственную обводку поля чата селектором сильнее `.ds :focus-visible`', () => {
     renderChat({
       model: baseModel({ composer: { value: '', onChange: vi.fn(), onSend: vi.fn(), canSend: false, pending: false, label: 'Сообщение' } }),

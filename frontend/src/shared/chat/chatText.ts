@@ -5,6 +5,8 @@ export interface ChatStrings {
   send: string;
   copy: string;
   copied: string;
+  /** Копирование не удалось: и Clipboard API, и запасной путь недоступны. */
+  copyFailed: string;
   details: string;
   fullscreen: string;
   exitFullscreen: string;
@@ -28,6 +30,7 @@ const STRINGS: Record<ChatLang, ChatStrings> = {
     send: 'Отправить',
     copy: 'Скопировать ответ',
     copied: 'Скопировано',
+    copyFailed: 'Не удалось скопировать',
     details: 'Детали',
     fullscreen: 'На весь экран',
     exitFullscreen: 'Свернуть',
@@ -49,6 +52,7 @@ const STRINGS: Record<ChatLang, ChatStrings> = {
     send: 'Send',
     copy: 'Copy message',
     copied: 'Copied',
+    copyFailed: 'Could not copy',
     details: 'Details',
     fullscreen: 'Full screen',
     exitFullscreen: 'Exit full screen',
