@@ -178,6 +178,13 @@ function IdeaCard({
   const [decisionNote, setDecisionNote] = useState('');
   const [linkTaskId, setLinkTaskId] = useState('');
   const [decisionError, setDecisionError] = useState('');
+  const me = useAuth().session?.participant.id;
+  const [editing, setEditing] = useState(false);
+  const [editTitle, setEditTitle] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [editCategory, setEditCategory] = useState('');
+  const [editPending, setEditPending] = useState(false);
+  const [editError, setEditError] = useState('');
   const { enter, isLive } = useScopeGuard();
   const scope = `idea:${ideaId}`;
 
@@ -254,6 +261,43 @@ function IdeaCard({
     }
   }
 
+  function startEdit() {
+    if (!detail) return;
+    setEditTitle(detail.idea.title);
+    setEditDescription(detail.idea.description ?? '');
+    setEditCategory(detail.idea.category ?? '');
+    setEditError('');
+    setEditing(true);
+  }
+
+  async function submitEdit() {
+    if (!detail || editPending || !editTitle.trim()) return;
+    setEditPending(true);
+    setEditError('');
+    try {
+      await client.updateIdea(ideaId, {
+        expected_version: detail.idea.version,
+        title: editTitle.trim(),
+        description: editDescription.trim() || null,
+        category: editCategory.trim() || null,
+      });
+      setEditing(false);
+      await load();
+      onChanged();
+    } catch (err) {
+      // Конфликт версий: обновляем карточку и просим проверить правку повторно.
+      if (err instanceof ApiError && err.reason_code === 'stale_version') {
+        setEditError(t('ideas.editConflict'));
+        await load();
+        setEditing(true);
+      } else {
+        setEditError(describeApiError(err, t).message);
+      }
+    } finally {
+      setEditPending(false);
+    }
+  }
+
   if (loading && !detail && !error) {
     return <LoadingState label={t('common.loading')} />;
   }
@@ -272,8 +316,9 @@ function IdeaCard({
     );
   }
   const idea = detail.idea;
-  const needsNote = idea === null ? false
-    : (decisionStatus === 'deferred' || decisionStatus === 'rejected');
+  // Полномочия правки: автор, владелец/администратор или руководитель проекта.
+  const canEdit = canWrite && (idea.author_id === me || canDecide);
+  const needsNote = decisionStatus === 'deferred' || decisionStatus === 'rejected';
   return (
     <div className="stack idea-card" data-testid="idea-card">
       <div className="row between wrap">
@@ -282,14 +327,79 @@ function IdeaCard({
       </div>
       <Panel
         title={`${ideaCode(idea.number)} · ${idea.title}`}
+        actions={
+          canEdit && !editing && idea.status !== 'accepted' ? (
+            <Button onClick={startEdit}>{t('ideas.edit')}</Button>
+          ) : undefined
+        }
       >
-        <p className="muted">
-          {idea.author_name ?? idea.author_id.slice(0, 8)} · {formatDate(idea.created_at, lang)}
-          {idea.category ? ` · ${idea.category}` : ''}
-        </p>
-        {idea.description ? (
-          <p className="idea-description">{idea.description}</p>
-        ) : null}
+        {editing ? (
+          <form
+            className="stack"
+            data-testid="idea-edit-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void submitEdit();
+            }}
+          >
+            <label>
+              {t('ideas.fieldTitle')}
+              <input
+                value={editTitle}
+                required
+                maxLength={300}
+                onChange={(event) => setEditTitle(event.target.value)}
+              />
+            </label>
+            <label>
+              {t('ideas.fieldDescription')}
+              <textarea
+                rows={4}
+                maxLength={20000}
+                value={editDescription}
+                onChange={(event) => setEditDescription(event.target.value)}
+              />
+            </label>
+            <label>
+              {t('ideas.fieldCategory')}
+              <input
+                value={editCategory}
+                maxLength={64}
+                onChange={(event) => setEditCategory(event.target.value)}
+              />
+            </label>
+            {editError ? <p role="alert">{editError}</p> : null}
+            <div className="row">
+              <Button type="submit" variant="primary" disabled={editPending || !editTitle.trim()}>
+                {t('ideas.saveEdit')}
+              </Button>
+              <Button
+                type="button"
+                onClick={() => {
+                  setEditing(false);
+                  setEditError('');
+                }}
+              >
+                {t('ideas.cancelEdit')}
+              </Button>
+            </div>
+          </form>
+        ) : (
+          <>
+            <p className="muted">
+              {idea.author_name ?? idea.author_id.slice(0, 8)} · {formatDate(idea.created_at, lang)}
+              {idea.category ? ` · ${idea.category}` : ''}
+            </p>
+            {idea.description ? (
+              <p className="idea-description">{idea.description}</p>
+            ) : null}
+            {canEdit && idea.status === 'accepted' ? (
+              <p className="hint" data-testid="idea-accepted-locked">
+                {t('ideas.acceptedLocked')}
+              </p>
+            ) : null}
+          </>
+        )}
         {idea.decision_note ? (
           <p className="hint">
             {t('ideas.decisionNote')}: {idea.decision_note}
@@ -409,6 +519,34 @@ function IdeaCard({
           </form>
         </Panel>
       ) : null}
+
+      <Panel title={t('ideas.history')}>
+        {(detail.decisions ?? []).length === 0 ? (
+          <EmptyState description={t('ideas.historyEmpty')} />
+        ) : (
+          <ul className="event-list" data-testid="idea-decisions">
+            {(detail.decisions ?? []).map((item) => (
+              <li className="event-item" key={item.id}>
+                <div className="event-head">
+                  <Badge tone={IDEA_TONE[item.status] ?? 'neutral'}>
+                    {t(IDEA_STATUS_LABEL[item.status] ?? 'ideas.status.discussing')}
+                  </Badge>
+                  <small className="muted">
+                    {item.decided_by_name ?? item.decided_by.slice(0, 8)} ·{' '}
+                    {formatDate(item.decided_at, lang)}
+                  </small>
+                  {item.linked_task_id ? (
+                    <Link className="link" to={`/tasks/${item.linked_task_id}`}>
+                      {t('ideas.linkedTask')}
+                    </Link>
+                  ) : null}
+                </div>
+                {item.note ? <p>{item.note}</p> : null}
+              </li>
+            ))}
+          </ul>
+        )}
+      </Panel>
     </div>
   );
 }

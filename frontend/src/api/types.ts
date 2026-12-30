@@ -413,9 +413,21 @@ export interface IdeaMessage {
   created_at: string;
 }
 
+export interface IdeaDecision {
+  id: string;
+  idea_id: string;
+  status: Exclude<IdeaStatus, 'new'>;
+  note: string | null;
+  linked_task_id: string | null;
+  decided_by: string;
+  decided_by_name?: string | null;
+  decided_at: string;
+}
+
 export interface IdeaDetail {
   idea: Idea;
   messages: IdeaMessage[];
+  decisions: IdeaDecision[];
 }
 
 export interface IdeaCreateInput {

@@ -3,6 +3,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { App } from '../App';
+import { ApiError } from '../api/client';
 import { I18nProvider } from '../i18n';
 import { ThemeProvider } from '../theme/ThemeProvider';
 import { ru } from '../i18n/ru';
@@ -175,5 +176,135 @@ describe('project ideas tab (PRJ-01.6)', () => {
     renderAt('/projects/p1/ideas', viewerClient);
     await screen.findByTestId('idea-list');
     expect(screen.queryByRole('button', { name: ru['ideas.new'] })).toBeNull();
+  });
+});
+
+describe('project ideas editing and history (PRJ-01.6 review)', () => {
+  it('lets the author edit an idea with expected_version', async () => {
+    const user = userEvent.setup();
+    const idea = makeIdea({ id: 'i1', number: 1, title: 'Старое название', version: 3 });
+    const memberProject = makeProject({ id: 'p1', name: 'Альфа', role: 'member' });
+    const updated = makeIdea({ id: 'i1', number: 1, title: 'Новое название', version: 4 });
+    const client = ideasClient({
+      getProject: vi.fn().mockResolvedValue(memberProject),
+      listIdeas: vi.fn().mockResolvedValue({ ideas: [idea], total: 1 }),
+      getIdea: vi
+        .fn()
+        .mockResolvedValueOnce({ idea, messages: [], decisions: [] })
+        .mockResolvedValue({ idea: updated, messages: [], decisions: [] }),
+      updateIdea: vi.fn().mockResolvedValue({ idea: updated }),
+    });
+    renderAt('/projects/p1/ideas?idea=i1', client);
+
+    await user.click(await screen.findByRole('button', { name: ru['ideas.edit'] }));
+    const form = screen.getByTestId('idea-edit-form');
+    const title = within(form).getByLabelText(ru['ideas.fieldTitle']);
+    await user.clear(title);
+    await user.type(title, 'Новое название');
+    await user.click(within(form).getByRole('button', { name: ru['ideas.saveEdit'] }));
+
+    expect(client.updateIdea).toHaveBeenCalledWith('i1', {
+      expected_version: 3,
+      title: 'Новое название',
+      description: null,
+      category: null,
+    });
+    await waitFor(() => expect(screen.queryByTestId('idea-edit-form')).toBeNull());
+    expect(await screen.findByText(/Новое название/)).toBeInTheDocument();
+  });
+
+  it('hides editing from a non-author member and locks content of an accepted idea', async () => {
+    const idea = makeIdea({ id: 'i1', number: 1, author_id: 'other-author', status: 'discussing' });
+    const memberProject = makeProject({ id: 'p1', name: 'Альфа', role: 'member' });
+    const memberClient = ideasClient({
+      getProject: vi.fn().mockResolvedValue(memberProject),
+      listIdeas: vi.fn().mockResolvedValue({ ideas: [idea], total: 1 }),
+      getIdea: vi.fn().mockResolvedValue({ idea, messages: [], decisions: [] }),
+    });
+    const first = renderAt('/projects/p1/ideas?idea=i1', memberClient);
+    const card = await screen.findByTestId('idea-card');
+    expect(within(card).getByLabelText(ru['ideas.comment'])).toBeInTheDocument();
+    expect(within(card).queryByRole('button', { name: ru['ideas.edit'] })).toBeNull();
+    first.unmount();
+
+    const accepted = makeIdea({ id: 'i2', number: 2, status: 'accepted', linked_task_id: 't7' });
+    const acceptedClient = ideasClient({
+      getProject: vi.fn().mockResolvedValue(ownerProject),
+      listIdeas: vi.fn().mockResolvedValue({ ideas: [accepted], total: 1 }),
+      getIdea: vi.fn().mockResolvedValue({ idea: accepted, messages: [], decisions: [] }),
+    });
+    renderAt('/projects/p1/ideas?idea=i2', acceptedClient);
+    const lockedCard = await screen.findByTestId('idea-card');
+    expect(await within(lockedCard).findByTestId('idea-accepted-locked'))
+      .toHaveTextContent(ru['ideas.acceptedLocked']);
+    expect(within(lockedCard).queryByRole('button', { name: ru['ideas.edit'] })).toBeNull();
+  });
+
+  it('shows a version conflict on save, refreshes the idea and allows retry', async () => {
+    const user = userEvent.setup();
+    const idea = makeIdea({ id: 'i1', number: 1, title: 'Исходное', version: 2 });
+    const fresh = makeIdea({ id: 'i1', number: 1, title: 'Чужая правка', version: 3 });
+    const client = ideasClient({
+      getProject: vi.fn().mockResolvedValue(ownerProject),
+      listIdeas: vi.fn().mockResolvedValue({ ideas: [idea], total: 1 }),
+      getIdea: vi
+        .fn()
+        .mockResolvedValueOnce({ idea, messages: [], decisions: [] })
+        .mockResolvedValue({ idea: fresh, messages: [], decisions: [] }),
+      updateIdea: vi
+        .fn()
+        .mockRejectedValueOnce(new ApiError(409, 'stale_version', 'stale'))
+        .mockResolvedValue({ idea: { ...fresh, title: 'Моя правка', version: 4 } }),
+    });
+    renderAt('/projects/p1/ideas?idea=i1', client);
+
+    await user.click(await screen.findByRole('button', { name: ru['ideas.edit'] }));
+    const form = screen.getByTestId('idea-edit-form');
+    const title = within(form).getByLabelText(ru['ideas.fieldTitle']);
+    await user.clear(title);
+    await user.type(title, 'Моя правка');
+    await user.click(within(form).getByRole('button', { name: ru['ideas.saveEdit'] }));
+
+    expect(await within(form).findByRole('alert')).toHaveTextContent(ru['ideas.editConflict']);
+    await waitFor(() => expect(client.getIdea).toHaveBeenCalledTimes(2));
+
+    // Повторная попытка уходит уже с актуальной версией строки.
+    await user.click(within(screen.getByTestId('idea-edit-form')).getByRole('button', {
+      name: ru['ideas.saveEdit'],
+    }));
+    await waitFor(() => expect(client.updateIdea).toHaveBeenCalledTimes(2));
+    expect((client.updateIdea as ReturnType<typeof vi.fn>).mock.calls[1][1])
+      .toMatchObject({ expected_version: 3, title: 'Моя правка' });
+  });
+
+  it('renders the append-only decision history', async () => {
+    const idea = makeIdea({ id: 'i1', number: 1, status: 'discussing' });
+    const client = ideasClient({
+      listIdeas: vi.fn().mockResolvedValue({ ideas: [idea], total: 1 }),
+      getIdea: vi.fn().mockResolvedValue({
+        idea,
+        messages: [],
+        decisions: [
+          {
+            id: 'd1', idea_id: 'i1', status: 'accepted', note: 'Берём в план',
+            linked_task_id: 't7', decided_by: 'u1', decided_by_name: 'Владелец',
+            decided_at: '2026-01-02T00:00:00+00:00',
+          },
+          {
+            id: 'd2', idea_id: 'i1', status: 'discussing', note: 'Вернули на доработку',
+            linked_task_id: null, decided_by: 'u1', decided_by_name: 'Владелец',
+            decided_at: '2026-01-03T00:00:00+00:00',
+          },
+        ],
+      }),
+    });
+    renderAt('/projects/p1/ideas?idea=i1', client);
+
+    const history = await screen.findByTestId('idea-decisions');
+    expect(within(history).getByText(ru['ideas.status.accepted'])).toBeInTheDocument();
+    expect(within(history).getByText(ru['ideas.status.discussing'])).toBeInTheDocument();
+    expect(within(history).getByText('Берём в план')).toBeInTheDocument();
+    expect(within(history).getByText('Вернули на доработку')).toBeInTheDocument();
+    expect(within(history).getByRole('link')).toHaveAttribute('href', '/tasks/t7');
   });
 });

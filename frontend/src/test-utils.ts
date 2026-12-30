@@ -239,7 +239,7 @@ export function makeApi(
     listTasks: vi.fn().mockResolvedValue([]),
     listIdeas: vi.fn().mockResolvedValue({ ideas: [], total: 0 }),
     createIdea: vi.fn().mockResolvedValue({ idea: makeIdea() }),
-    getIdea: vi.fn().mockResolvedValue({ idea: makeIdea(), messages: [] }),
+    getIdea: vi.fn().mockResolvedValue({ idea: makeIdea(), messages: [], decisions: [] }),
     updateIdea: vi.fn().mockResolvedValue({ idea: makeIdea() }),
     addIdeaMessage: vi.fn().mockResolvedValue({
       message: {
