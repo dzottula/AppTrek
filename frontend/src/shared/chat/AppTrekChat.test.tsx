@@ -403,29 +403,71 @@ describe('AppTrekChat', () => {
     act(() => unmount());
   });
 
-  it('78. гасит собственную обводку поля чата, сохраняя акцентную рамку композера', () => {
+  it('78. гасит собственную обводку поля чата селектором сильнее `.ds :focus-visible`', () => {
     renderChat({
       model: baseModel({ composer: { value: '', onChange: vi.fn(), onSend: vi.fn(), canSend: false, pending: false, label: 'Сообщение' } }),
     });
     const input = screen.getByTestId('chat-input');
     expect(input).toHaveClass('apptrek-chat__input');
     expect(input.closest('.apptrek-chat__composer')).not.toBeNull();
+    // Разметка: поле лежит внутри корня чата с классом `.ds` — именно по нему
+    // работает префикс `.ds `. Если `.ds` с корня уберут, тест упадёт.
+    expect(input.closest('.ds')).not.toBeNull();
+    expect(screen.getByTestId('chat')).toHaveClass('ds');
 
-    // В JSDOM стили из chat.css не применяются: читаем сами правила и сверяем,
-    // что обводку поля гасит селектор специфичнее глобального :focus-visible
-    // (класс + псевдокласс против `:focus-visible` и `.ds :focus-visible`).
+    // В JSDOM стили из chat.css не применяются, поэтому считаем специфичность
+    // по тексту правил — так же, как её считает браузер.
     const css = chatCssSource().replace(/\/\*[\s\S]*?\*\//g, '');
-    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
-    const outlineNone = rules.filter((match) => /outline\s*:\s*none/.test(match[2]));
-    const fieldRule = outlineNone.filter((match) => match[1].includes('.apptrek-chat__input:focus-visible'));
-    expect(fieldRule.length).toBeGreaterThan(0);
-    // Гасится и :focus на всякий случай — оба селектора в одном правиле.
-    expect(fieldRule.some((match) => match[1].includes('.apptrek-chat__input:focus,'))).toBe(true);
+    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .map((match) => ({ selectors: match[1].split(',').map((s) => s.trim()), body: match[2] }));
 
-    // Акцентная рамка композера остаётся на :focus-within, обводка гасится
-    // только у поля — не у кнопок (селектор без `button`/`:where`).
+    // Специфичность (a,b,c): классы+псевдоклассы+атрибуты → b, элементы → c.
+    const specificity = (selector: string): [number, number, number] => {
+      const b = (selector.match(/\[[^\]]*\]/g)?.length ?? 0)
+        + (selector.match(/[.:#][\w-]+/g)?.length ?? 0);
+      const c = selector
+        .replace(/\[[^\]]*\]/g, ' ')
+        .replace(/[.:#][\w-]+/g, ' ')
+        .split(/\s+|>/).filter((part) => part && part !== '*').length;
+      return [0, b, c];
+    };
+    const outranks = (selector: string, baseline: string): boolean => {
+      const [a1, b1, c1] = specificity(selector);
+      const [a2, b2, c2] = specificity(baseline);
+      if (a1 !== a2) return a1 > a2;
+      if (b1 !== b2) return b1 > b2;
+      return c1 > c2;
+    };
+
+    // Базовая линия — самое сильное чужое правило, красящее фокус:
+    // `.ds :focus-visible` из design-system.css (0,2,0). Простое
+    // `.apptrek-chat__input:focus-visible` тоже (0,2,0) и проигрывает ему
+    // порядком подключения — именно поэтому нужен префикс `.ds`.
+    const baseline = '.ds :focus-visible';
+    const fieldRule = rules.find((rule) => rule.selectors
+      .some((sel) => /outline\s*:\s*none/.test(rule.body) && sel.includes('.apptrek-chat__input:focus-visible')));
+    expect(fieldRule).toBeDefined();
+    const focusVisibleSelector = fieldRule!.selectors
+      .find((sel) => sel.includes('.apptrek-chat__input:focus-visible'))!;
+    expect(outranks(focusVisibleSelector, baseline)).toBe(true);
+    expect(specificity(focusVisibleSelector)).toEqual([0, 3, 0]);
+    expect(specificity(baseline)).toEqual([0, 2, 0]);
+
+    // :focus — на всякий случай, тоже с префиксом `.ds` и выше базовой линии.
+    const focusSelector = fieldRule!.selectors
+      .find((sel) => sel.endsWith('.apptrek-chat__input:focus'));
+    expect(focusSelector).toBeDefined();
+    expect(outranks(focusSelector!, baseline)).toBe(true);
+    // На корне чата должен реально матчиться именно префикс `.ds`.
+    expect(specificity('.ds .apptrek-chat__input:focus-visible')).toEqual(
+      specificity(focusVisibleSelector),
+    );
+
+    // Акцентная рамка композера остаётся на :focus-within.
     expect(css).toMatch(/\.apptrek-chat__composer:focus-within\s*\{[^}]*border-color\s*:\s*var\(--accent\)/);
-    const broad = outlineNone.filter((match) => !/\.apptrek-chat__input/.test(match[1]));
+    // Ни одно правило chat.css не гасит обводку для всего чата/кнопок.
+    const broad = rules.filter((rule) => /outline\s*:\s*none/.test(rule.body)
+      && rule.selectors.some((sel) => !/\.apptrek-chat__input/.test(sel)));
     expect(broad).toHaveLength(0);
   });
 });

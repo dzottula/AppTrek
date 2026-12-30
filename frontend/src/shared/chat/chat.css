@@ -565,12 +565,15 @@ body.apptrek-chat-modal {
 }
 
 /* Фокус поля показывает акцентная рамка композера (:focus-within), а не
-   собственная обводка textarea: глобальные :focus-visible из app.css и
-   `.ds :focus-visible` из design-system.css иначе дают вторую рамку.
-   Правило специфичнее обоих (класс + псевдокласс) и гасит только поле,
-   кнопки сохраняют свой :focus-visible. */
-.apptrek-chat__input:focus,
-.apptrek-chat__input:focus-visible {
+   собственная обводка textarea. Глобальное `:focus-visible` из app.css и
+   `.ds :focus-visible` из design-system.css (0,2,0) перебивают простое
+   `.apptrek-chat__input:focus-visible` (тоже 0,2,0) порядком подключения:
+   в сборке design-system.css идёт после chat.css. Поэтому префикс `.ds`
+   (он на корне чата, AppTrekChat.tsx) поднимает правило до (0,3,0) — выше
+   обоих, без !important. Гасится только поле: кнопки сохраняют свой
+   :focus-visible. */
+.ds .apptrek-chat__input:focus,
+.ds .apptrek-chat__input:focus-visible {
   outline: none;
 }
 
