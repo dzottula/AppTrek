@@ -80,6 +80,8 @@ export const en: Record<TranslationKey, string> = {
   'staff.removeRow': 'Remove row',
   'staff.removeRowTitle': 'Remove this row?',
   'staff.removeRowText': 'Assignment changes take effect when you save the matrix.',
+  'staff.advisorOccupied': 'role already in matrix',
+  'staff.advisorIsLead': 'selected colleague is the project manager',
   'staff.insertRow': 'Add row',
   'staff.inviteOption': 'Invite a new participant…',
   'staff.showArchived': 'Show archived',

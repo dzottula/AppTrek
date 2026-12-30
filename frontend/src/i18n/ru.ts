@@ -78,6 +78,8 @@ export const ru = {
   'staff.removeRow': 'Удалить строку',
   'staff.removeRowTitle': 'Удалить строку?',
   'staff.removeRowText': 'Изменение назначений применится при сохранении матрицы.',
+  'staff.advisorOccupied': 'роль уже есть в матрице',
+  'staff.advisorIsLead': 'выбран менеджер проекта',
   'staff.insertRow': 'Добавить строку',
   'staff.inviteOption': 'Пригласить нового участника…',
   'staff.showArchived': 'Показать архивных',

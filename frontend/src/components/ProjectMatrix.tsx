@@ -11,7 +11,7 @@ import './staffing.css';
 const projectFunctions = ['architect', 'coder', 'reviewer'] as const;
 type ProjectFunction = typeof projectFunctions[number];
 type Role = ProjectFunction | 'lead' | 'advisor';
-type Row = { id: string; role: Role | ''; person: string };
+type Row = { id: string; role: Role | ''; person: string; pendingPower?: Power };
 type Power = Exclude<MatrixMember['role'], 'owner'>;
 const inviteOption = '__invite__';
 const roleLabels = {
@@ -95,17 +95,10 @@ export function ProjectMatrix({
   const canAssignManagement = canEdit && project.role === 'owner' && !!state?.can_configure;
   const roleOptions: readonly Role[] = canAssignManagement ? [...projectFunctions, 'advisor'] : projectFunctions;
   const owner = members.find(m => m.role === 'owner');
-  const assigned = new Set(draftRows.map(row => row.person));
   const options = [...new Set([...Object.keys(powers), ...candidates.map(p => p.id)])]
     .filter(id => !archived.has(id));
   const inserted = draftRows.filter(row => row.id.startsWith('draft-'));
-  const rows: Row[] = [
-    ...draftRows.filter(row => !row.id.startsWith('draft-')),
-    ...Object.keys(powers)
-      .filter(id => id !== owner?.participant_id && !assigned.has(id) && !archived.has(id))
-      .map(person => ({ id: 'member:' + person, role: '' as const, person })),
-    ...inserted,
-  ];
+  const rows = draftRows;
 
   const updatedMembers = Object.fromEntries(Object.entries(powers).map(([id, role]) => {
     const previous = base.expected[id]?.functions ?? [];
@@ -133,15 +126,15 @@ export function ProjectMatrix({
   function changePerson(rowId: string, person: string) {
     const row = rows.find(entry => entry.id === rowId);
     if (!row) return;
-    updateRows(withUpdatedRow({ ...row, person }), row.person, person);
+    updateRows(withUpdatedRow({ ...row, person, pendingPower: undefined }), row.person, person, row.pendingPower);
   }
 
-  function updateRows(updated: Row[], previous: string, person = '') {
+  function updateRows(updated: Row[], previous: string, person = '', pendingPower: Power = 'member') {
     const nextPowers = { ...powers };
     if (previous && !base.expected[previous] && !updated.some(row => row.person === previous)) {
       delete nextPowers[previous];
     }
-    if (person && !nextPowers[person]) nextPowers[person] = 'member';
+    if (person && !nextPowers[person]) nextPowers[person] = pendingPower;
     setDraft({ ...working, rows: updated, powers: nextPowers });
   }
 
@@ -162,13 +155,18 @@ export function ProjectMatrix({
     }
   }
 
-  function permissions(id: string, index: number) {
-    const role = powers[id];
-    if (!role) return '—';
+  function permissions(row: Row, index: number) {
+    const id = row.person;
+    const role = id ? powers[id] : row.pendingPower ?? 'member';
+    if (!role || (!id && row.role === 'lead')) return '—';
     if (role === 'owner') return t('team.roleOwner');
     return <select aria-label={t('staff.permissions') + ' ' + name(id) + ' ' + (index + 1)}
       disabled={!canEdit || !!unavailable(id)} value={role}
-      onChange={event => setDraft({ ...working, powers: { ...powers, [id]: event.target.value as Power } })}>
+      onChange={event => {
+        const power = event.target.value as Power;
+        setDraft(id ? { ...working, powers: { ...powers, [id]: power } }
+          : { ...working, rows: withUpdatedRow({ ...row, pendingPower: power }) });
+      }}>
       {Object.entries(access).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
     </select>;
   }
@@ -201,7 +199,9 @@ export function ProjectMatrix({
                   disabled={rows.some(entry => entry.id !== row.id && entry.role === role &&
                     (role === 'advisor' || (!!row.person && entry.person === row.person))) ||
                     (role === 'advisor' && !!row.person && row.person === leadId)}>
-                  {t(roleLabels[role])}
+                  {t(roleLabels[role])}{role === 'advisor' && (rows.some(entry => entry.id !== row.id && entry.role === 'advisor')
+                    ? ' · ' + t('staff.advisorOccupied')
+                    : row.person && row.person === leadId ? ' · ' + t('staff.advisorIsLead') : '')}
                 </option>)}
               </select>}</td>
               <td>{editableRow ? <div className="matrix-person">
@@ -229,7 +229,7 @@ export function ProjectMatrix({
                 </select>
               </div> : row.person ? person(row.person) : '—'}</td>
               <td><div className="matrix-permissions">
-                {permissions(row.person, index)}
+                {permissions(row, index)}
                 {canRemoveRow && <IconButton className="matrix-remove" label={t('staff.removeRow') + ' · ' + (index + 1)}
                   onClick={() => setRemoval(row)}><IconClose /></IconButton>}
               </div></td>

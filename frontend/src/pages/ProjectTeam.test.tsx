@@ -701,12 +701,12 @@ describe('project team management', () => {
     await user.click(screen.getByRole('button', { name: ru['staff.insertRow'] }));
     expect(lastRoleSelect()).toBeEnabled();
     expect(lastColleagueSelect()).toBeEnabled();
-    await user.selectOptions(lastColleagueSelect(), aiCandidate.id);
-    await user.selectOptions(lastRoleSelect(), 'coder');
     await user.selectOptions(
       within(lastMatrixRow()).getByRole('combobox', { name: /^Полномочия / }),
       'admin',
     );
+    await user.selectOptions(lastColleagueSelect(), aiCandidate.id);
+    await user.selectOptions(lastRoleSelect(), 'coder');
 
     expect(saveProjectTeam).not.toHaveBeenCalled();
     await user.click(screen.getByRole('button', { name: ru['common.save'] }));
