@@ -506,7 +506,22 @@ def document_revision_dict(revision) -> dict:
     }
 
 
-def document_dict(document, latest=None) -> dict:
+def document_revision_detail_dict(revision) -> dict:
+    """Revision summary plus the full content, for a specific version view."""
+
+    data = document_revision_dict(revision)
+    data["content"] = revision.content
+    return data
+
+
+def document_link_dict(link) -> dict:
+    return {
+        "to_document_id": str(link.to_document_id),
+        "created_at": _iso(link.created_at),
+    }
+
+
+def document_dict(document, latest=None, links=None) -> dict:
     return {
         "id": str(document.id),
         "project_id": str(document.project_id),
@@ -517,11 +532,22 @@ def document_dict(document, latest=None) -> dict:
         "dependency_keys": list(document.dependency_keys or []),
         "import_batch": document.import_batch,
         "path": document.path,
+        # KNOW-01 catalog fields.
+        "category": document.category,
+        "status": document.status,
+        "summary": document.summary,
+        "tags": list(document.tags or []),
+        # State version for optimistic concurrency control (KNOW-01.2).
+        "row_version": document.row_version,
         "sha256": latest.sha256 if latest else None,
         "created_by": str(document.created_by),
         "created_at": _iso(document.created_at),
+        "updated_at": _iso(document.updated_at),
         "latest": document_revision_dict(latest) if latest else None,
         "content": latest.content if latest else None,
+        "links": [document_link_dict(link) for link in links]
+        if links is not None
+        else None,
     }
 
 

@@ -661,6 +661,54 @@ class DocumentUploadRequest(BaseModel):
     key: Annotated[str, Field(min_length=1, max_length=255)]
     title: Annotated[str, Field(min_length=1, max_length=500)]
     content: str
+    # KNOW-01 catalog fields; omitted values keep the defaults.
+    category: Literal["main", "concept", "decision", "reference"] = "main"
+    summary: Annotated[str | None, Field(max_length=2000)] = None
+    tags: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=100)]],
+        Field(max_length=50),
+    ] = []
+    # KNOW-01.2: mandatory when the document already exists, so a re-upload
+    # proves it saw the current state before overwriting anything.
+    expected_row_version: Annotated[int | None, Field(ge=1)] = None
+
+
+class DocumentStatusRequest(BaseModel):
+    """KNOW-01.1: approve/archive must confirm the seen state version."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expected_row_version: Annotated[int, Field(ge=1)]
+
+
+class DocumentUpdateRequest(BaseModel):
+    """KNOW-01 catalog edit; every field is optional and unchanged if omitted.
+
+    An explicit null is only meaningful for ``summary`` (clears it); the
+    service rejects nulls for the other fields. ``content`` edits append a
+    revision. ``expected_row_version`` is mandatory (KNOW-01.1, KNOW-01.2):
+    the write is rejected when the caller's view of the state version is
+    stale, for metadata and content alike.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: Annotated[str | None, Field(min_length=1, max_length=500)] = None
+    summary: Annotated[str | None, Field(max_length=2000)] = None
+    category: Literal["main", "concept", "decision", "reference"] | None = None
+    tags: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=100)]],
+        Field(max_length=50),
+    ] | None = None
+    links: Annotated[list[uuid.UUID], Field(max_length=200)] | None = None
+    content: str | None = None
+    expected_row_version: Annotated[int, Field(ge=1)]
+
+
+class DocumentRestoreRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_row_version: Annotated[int, Field(ge=1)]
 
 
 # --- Verified GitHub adapter (ТЗ-03 stage 3) ---------------------------

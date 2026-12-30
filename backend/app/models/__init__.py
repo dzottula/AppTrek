@@ -33,8 +33,11 @@ from app.models.colleague_runtime import (
     TaskProposal,
 )
 from app.models.document import (
+    DOCUMENT_CATEGORIES,
     DOCUMENT_SOURCE_KINDS,
+    DOCUMENT_STATUSES,
     Document,
+    DocumentLink,
     DocumentRevision,
 )
 from app.models.gateway import (
@@ -133,7 +136,10 @@ __all__ = [
     "DIRECTION_STATES",
     "Discussion",
     "DOCUMENT_SOURCE_KINDS",
+    "DOCUMENT_CATEGORIES",
+    "DOCUMENT_STATUSES",
     "Document",
+    "DocumentLink",
     "DocumentRevision",
     "Evidence",
     "FORMALITY_LEVELS",
