@@ -34,11 +34,11 @@ const project = makeProject({
 });
 
 describe('План работ: область задач (PRJ-01.4)', () => {
-  it('показывает направление, иерархию и статусы с переходами в карточки', async () => {
+  it('показывает иерархию, статус, приоритет и исполнителя с переходами в карточки', async () => {
     const tasks = [
       makeTask({ id: 't1', project_id: 'p1', number: 2, title: 'Собрать стратегию', state: 'in_progress',
         priority: 'high', assignee_participant_id: 'lead1' }),
-      makeTask({ id: 't2', project_id: 'p1', number: 1, title: 'Черновик целей', state: 'idea' }),
+      makeTask({ id: 't2', project_id: 'p1', number: 1, title: 'Черновик целей', state: 'idea', priority: 'normal' }),
     ];
     renderAt('/projects/p1/plan', makeApi({
       listProjects: vi.fn().mockResolvedValue([project]),
@@ -67,6 +67,10 @@ describe('План работ: область задач (PRJ-01.4)', () => {
     expect(within(panel).getByText(ru['board.column.inProgress'])).toBeInTheDocument();
     expect(within(panel).getByText(ru['board.column.idea'])).toBeInTheDocument();
     expect(rows[1]).toHaveStyle({ paddingInlineStart: '0.9rem' });
+    expect(within(rows[0] as HTMLElement).getByText(ru['staff.high'])).toBeInTheDocument();
+    expect(within(rows[0] as HTMLElement).getByText(`${ru['staff.assignment']} · Виктор`)).toBeInTheDocument();
+    expect(within(rows[1] as HTMLElement).getByText(ru['staff.normal'])).toBeInTheDocument();
+    expect(within(rows[1] as HTMLElement).getByText(`${ru['staff.assignment']} · ${ru['plan.unassigned']}`)).toBeInTheDocument();
   });
 
   it('показывает честное пустое состояние, когда задач нет', async () => {

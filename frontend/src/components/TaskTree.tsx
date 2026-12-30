@@ -9,6 +9,7 @@ import { useScopeGuard } from '../app/useScopeGuard';
 import { useI18n } from '../i18n';
 import type { TranslationKey } from '../i18n/ru';
 import { Button, Dialog, EmptyState } from '../shared/ui';
+import { priorities } from './Staffing';
 
 export const TASK_STATE_LABEL: Record<TaskState, TranslationKey> = {
   idea: 'board.column.idea',
@@ -77,6 +78,7 @@ interface TreeProps {
   reveal?: boolean;
   selected?: string | null;
   compact?: boolean;
+  assigneeNames?: ReadonlyMap<string, string>;
   onFocus?: (direction: string) => void;
   onCreate?: (direction: string) => void;
   onEditDirection?: (direction: Direction) => void;
@@ -84,7 +86,7 @@ interface TreeProps {
 
 export function TaskTree({
   projectId, rootLabel, data, visible, direction, activeOnly, reveal, selected,
-  compact = false, onFocus, onCreate, onEditDirection,
+  compact = false, assigneeNames, onFocus, onCreate, onEditDirection,
 }: TreeProps) {
   const { t } = useI18n();
   const participant = useAuth().session?.participant.id ?? '';
@@ -204,6 +206,13 @@ export function TaskTree({
                 to={`/tasks/${task.id}`}>#{task.number} {task.title}</Link>
               <span className={`state-badge state-${task.state}`}>{t(TASK_STATE_LABEL[task.state])}</span>
               {task.blocked && <span className="chip">{t('structure.blocked')}</span>}
+              {compact && assigneeNames && <small className="muted task-tree-details">
+                <span>{t(priorities[task.priority ?? 'normal'])}</span>
+                {' · '}
+                <span>{t('staff.assignment')} · {task.assignee_participant_id
+                  ? assigneeNames.get(task.assignee_participant_id) ?? task.assignee_participant_id.slice(0, 8)
+                  : t('plan.unassigned')}</span>
+              </small>}
               {!compact && onCreate && <Link className="link task-tree-actions"
                 to={`/tasks/${task.id}?tab=links`} aria-label={`${t('task.tabLinks')} #${task.number}`}>⋯</Link>}
             </li>;

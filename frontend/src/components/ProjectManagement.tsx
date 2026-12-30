@@ -75,7 +75,7 @@ function Roles({ project, state, refresh }: Props & { state: ManagementState }) 
         {state.advisor_id === me && state.lead_id !== me && project.role !== 'owner' &&
           <AdvisorConsultation projectId={project.id} />}
       </div>
-      <ProjectPlanTasks key={project.id} projectId={project.id} />
+      <ProjectPlanTasks key={project.id} projectId={project.id} candidates={candidates} />
     </div>;
   }
 

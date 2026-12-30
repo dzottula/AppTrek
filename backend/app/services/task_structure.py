@@ -299,6 +299,8 @@ def project_structure(db, project_id, actor_id):
             {
                 "id": str(item.id), "number": item.number, "title": item.title,
                 "state": item.state, "archived": item.archived_at is not None,
+                "priority": item.priority,
+                "assignee_participant_id": str(item.assignee_participant_id) if item.assignee_participant_id else None,
                 "direction_id": str(item.direction_id) if item.direction_id else None,
                 "parent_task_id": str(item.parent_task_id) if item.parent_task_id else None,
                 "blocked": item.id in blocked, "dependencies": dependencies[item.id],

@@ -333,6 +333,8 @@ export interface TaskStructureRow {
   title: string;
   state: TaskState;
   archived: boolean;
+  priority: Priority;
+  assignee_participant_id: string | null;
   direction_id: string | null;
   parent_task_id: string | null;
   blocked: boolean;
