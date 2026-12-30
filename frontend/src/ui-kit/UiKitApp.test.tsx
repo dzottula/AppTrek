@@ -41,4 +41,25 @@ describe('UiKitApp (dev-стенд)', () => {
     const table = screen.getByRole('table');
     expect(table).toHaveAttribute('aria-label', 'Таблица задач проекта');
   });
+
+  it('демо-экран «Чат» показывает коллективный, персональный и компактный режимы', () => {
+    renderKit('/ui-kit/chat');
+    expect(
+      screen.getByRole('heading', { name: 'Коллективный режим', level: 2 }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'Персональный режим', level: 2 }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'Компактный режим', level: 2 }),
+    ).toBeInTheDocument();
+    const collective = screen.getByRole('region', { name: 'Коллективный чат (демо)' });
+    const personal = screen.getByRole('region', { name: 'Персональный чат (демо)' });
+    const compact = screen.getByRole('region', { name: 'Компактный чат (демо)' });
+    expect(collective).toBeInTheDocument();
+    expect(personal).toBeInTheDocument();
+    expect(compact).toBeInTheDocument();
+    expect(collective.querySelector('[data-testid="chat-fullscreen"]')).not.toBeNull();
+    expect(compact.querySelector('[data-testid="chat-fullscreen"]')).toBeNull();
+  });
 });
