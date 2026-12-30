@@ -1,6 +1,7 @@
 import { TaskStaffing } from '../../../components/Staffing';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
+import { TaskRelations } from '../../../components/TaskRelations';
 import { describeApiError } from '../../../api/errors';
 import {
   type ApprovalDecision,
@@ -13,6 +14,7 @@ import {
   type Task,
   type TaskCommand,
   type TaskEvent,
+  type TaskExecution,
 } from '../../../api/types';
 import { useApiClient, useAuth } from '../../../auth/AuthProvider';
 import { ErrorBanner } from '../../../components/ErrorBanner';
@@ -128,6 +130,12 @@ export function TaskPanel({ taskId }: { taskId: string }) {
 
   const [task, setTask] = useState<Task | null>(null);
   const [events, setEvents] = useState<TaskEvent[]>([]);
+  const [execution, setExecution] = useState<TaskExecution>();
+  const [executionError, setExecutionError] = useState(false);
+  const [resolveBlocker, setResolveBlocker] = useState<string>();
+  const [blockerComment, setBlockerComment] = useState('');
+  const [blockerError, setBlockerError] = useState('');
+  const [closingBlocker, setClosingBlocker] = useState(false);
   const [revisions, setRevisions] = useState<SpecRevision[]>([]);
   const [submissions, setSubmissions] = useState<Submission[]>([]);
   const [policy, setPolicy] = useState<Record<string, PolicyEntry>>({});
@@ -140,7 +148,9 @@ export function TaskPanel({ taskId }: { taskId: string }) {
   const [projectRole, setProjectRole] = useState('');
   const [projectName, setProjectName] = useState<string | null>(null);
 
-  const [tab, setTab] = useState('overview');
+  const [params] = useSearchParams();
+  const openLinks = params.get('tab') === 'links';
+  const [tab, setTab] = useState(openLinks ? 'links' : 'overview');
 
   // Диалоги — единственное место форм (CR-11): постоянных административных
   // форм на карточке нет, операции открываются явным действием.
@@ -221,12 +231,18 @@ export function TaskPanel({ taskId }: { taskId: string }) {
   useEffect(() => {
     setTask(null);
     setEvents([]);
+    setExecution(undefined);
+    setExecutionError(false);
+    setResolveBlocker(undefined);
+    setBlockerComment('');
+    setBlockerError('');
+    setClosingBlocker(false);
     setRevisions([]);
     setSubmissions([]);
     setPolicy({});
     setLoadError(null);
     setProjectName(null);
-    setTab('overview');
+    setTab(openLinks ? 'links' : 'overview');
     setSpecDialogOpen(false);
     setSpecBody('');
     setSpecError(null);
@@ -310,6 +326,11 @@ export function TaskPanel({ taskId }: { taskId: string }) {
   // чтобы перезагрузка по SSE не прятала подтверждение.
   const reload = useCallback(async () => {
     const attempt = enter(scope);
+    void client.getTaskExecution(taskId).then(result => {
+      if (isLive(scope, attempt)) { setExecution(result); setExecutionError(false); }
+    }).catch(() => {
+      if (isLive(scope, attempt)) setExecutionError(true);
+    });
     const [loadedTask, loadedEvents, loadedRevisions, loadedSubmissions] =
       await Promise.all([
         client.getTask(taskId),
@@ -392,7 +413,7 @@ export function TaskPanel({ taskId }: { taskId: string }) {
       });
     },
     (event) =>
-      event.type.startsWith('task.') &&
+      /^(task|assignment)\./.test(event.type) &&
       (event.aggregate_id === taskId ||
         event.payload?.task_id === taskId ||
         event.aggregate_id === task?.project_id),
@@ -772,6 +793,18 @@ export function TaskPanel({ taskId }: { taskId: string }) {
   if (!task) {
     return (
       <div className="stack">
+        {execution && !executionError && (execution.blocked_by.length > 0 || execution.blockers.length > 0) &&
+          <div className="notice" role="status">
+            {execution.blocked_by.length > 0 && <p>{t('mgbatch.blockedBy')} {execution.blocked_by.map(id =>
+              <Link className="link" key={id} to={`/tasks/${id}`}>{id.slice(0, 8)} </Link>)}</p>}
+            {execution.blockers.map(blocker => <div key={blocker.id} className="row wrap">
+              <p>{blocker.reason}</p>
+              {execution.assignment_id && ['owner', 'admin'].includes(projectRole) && <button className="button"
+                type="button" onClick={() => {
+                  setResolveBlocker(blocker.id); setBlockerError(''); setBlockerComment('');
+                }}>{t('structure.resolveBlocker')}</button>}
+            </div>)}
+          </div>}
         <ErrorBanner message={loadError} />
       </div>
     );
@@ -1171,26 +1204,21 @@ export function TaskPanel({ taskId }: { taskId: string }) {
     </>
   );
 
-  const runsTab = <EmptyState description={t('task.runsNotConnected')} />;
+  const runsTab = <section className="card stack">
+    <h3>{t('structure.execution')}</h3>
+    {executionError ? <p role="alert">{t('structure.executionUnavailable')}</p>
+      : !execution ? <LoadingState label={t('common.loading')} />
+      : execution.runs.length === 0 ? <EmptyState description={t('structure.noRuns')} />
+      : <ul className="event-list">{execution.runs.map(run => <li className="event-item" key={run.id}>
+        <strong>{run.kind === 'external' ? t('structure.externalRun') : t('structure.manualRun')}</strong>
+        <div className="muted">{new Date(run.started_at).toLocaleString()}
+          {run.finished_at && ` · ${new Date(run.finished_at).toLocaleString()}`}{run.outcome && ` · ${run.outcome}`}</div>
+      </li>)}</ul>}
+  </section>;
 
-  const linksTab = (
-    <section className="card">
-      <h3>{t('task.tabLinks')}</h3>
-      <ul className="spec-list">
-        <li className="spec-item">
-          <Link className="link" to={`/projects/${task.project_id}/board`}>
-            {t('task.linksBoard')}
-          </Link>
-        </li>
-        <li className="spec-item">
-          <Link className="link" to={`/projects/${task.project_id}/documents`}>
-            {t('task.linksDocuments')}
-          </Link>
-        </li>
-      </ul>
-      <p className="hint">{t('task.linksNote')}</p>
-    </section>
-  );
+  const linksTab = <TaskRelations key={task.id} task={task} members={members ?? []}
+    canWrite={!task.archived && ['owner', 'admin', 'member'].includes(projectRole)}
+    nameFor={nameFor} reload={reload} />;
 
   return (
     <div className="stack taskpanel">
@@ -1201,6 +1229,7 @@ export function TaskPanel({ taskId }: { taskId: string }) {
         <h2>{task.title}</h2>
         <div className="chips">
           <StateBadge state={task.state} />
+          {execution && !executionError && <span className="chip">{t(`structure.execution.${execution.state}`)}</span>}
           <span className={`chip risk-${task.risk}`}>
             {t('task.risk')}: {t(`risk.${task.risk}` as TranslationKey)}
           </span>
@@ -1226,6 +1255,18 @@ export function TaskPanel({ taskId }: { taskId: string }) {
         {/* Голосование за задачи больше не отдельный параллельный механизм
             на карточке (CR-10): история голосов сохраняется на сервере, а
             канонический UX голосований/Пульса утверждается отдельно. */}
+        {execution && !executionError && (execution.blocked_by.length > 0 || execution.blockers.length > 0) &&
+          <div className="notice" role="status">
+            {execution.blocked_by.length > 0 && <p>{t('mgbatch.blockedBy')} {execution.blocked_by.map(id =>
+              <Link className="link" key={id} to={`/tasks/${id}`}>{id.slice(0, 8)} </Link>)}</p>}
+            {execution.blockers.map(blocker => <div key={blocker.id} className="row wrap">
+              <p>{blocker.reason}</p>
+              {execution.assignment_id && ['owner', 'admin'].includes(projectRole) && <button className="button"
+                type="button" onClick={() => {
+                  setResolveBlocker(blocker.id); setBlockerError(''); setBlockerComment('');
+                }}>{t('structure.resolveBlocker')}</button>}
+            </div>)}
+          </div>}
         <ErrorBanner message={loadError} />
       </div>
 
@@ -1241,6 +1282,34 @@ export function TaskPanel({ taskId }: { taskId: string }) {
       {tab === 'results' ? resultsTab : null}
       {tab === 'runs' ? runsTab : null}
       {tab === 'links' ? linksTab : null}
+
+      <Dialog open={!!resolveBlocker} onClose={() => setResolveBlocker(undefined)}
+        title={t('structure.resolveBlocker')}>
+        <form className="form" onSubmit={async event => {
+          event.preventDefault();
+          if (!resolveBlocker || !execution?.assignment_id || !blockerComment.trim() || closingBlocker) return;
+          setClosingBlocker(true);
+          setBlockerError('');
+          try {
+            await client.resolveAssignmentBlocker(task.project_id, execution.assignment_id, resolveBlocker, blockerComment.trim());
+            if (scopeMatches(scope)) {
+              setResolveBlocker(undefined);
+              await reload();
+            }
+          } catch (error) {
+            if (scopeMatches(scope)) setBlockerError(describeApiError(error, t).message);
+          } finally {
+            if (scopeMatches(scope)) setClosingBlocker(false);
+          }
+        }}>
+          <label>{t('structure.blockerResolution')} <textarea value={blockerComment} required maxLength={20000}
+            onChange={event => setBlockerComment(event.target.value)} /></label>
+          {blockerError && <p role="alert">{blockerError}</p>}
+          <button type="submit" className="button primary" disabled={closingBlocker || !blockerComment.trim()}>
+            {t('structure.resolveBlocker')}
+          </button>
+        </form>
+      </Dialog>
 
       {/* Диалоги предметных действий (CR-11). */}
 

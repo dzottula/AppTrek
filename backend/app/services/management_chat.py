@@ -23,6 +23,9 @@ from app.services.stops import check_stop
 JOB_KIND = "management_turn"
 ACTIVE = ("queued", "running")
 PRIVATE_EVENT = "management.channel_changed"
+STRATEGY_KIND = "strategy"
+STRATEGY_TARGETS = ("lead", "advisor")
+STRATEGY_TITLES = {"management": "Project management", "strategy": "Project strategy"}
 
 
 def deny(code, status=409):
@@ -56,27 +59,28 @@ def access(db, project_id, actor_id, *, lock=False, owner=False):
     return project, is_owner
 
 
-def channel(db, project_id):
+def channel(db, project_id, kind="management"):
     return db.scalar(select(Discussion).where(
-        Discussion.project_id == project_id, Discussion.kind == "management"))
+        Discussion.project_id == project_id, Discussion.kind == kind))
 
 
-def open_channel(db, project, actor_id):
-    discussion = channel(db, project.id)
+def open_channel(db, project, actor_id, kind="management"):
+    discussion = channel(db, project.id, kind)
     if discussion is None:
         if project.status != "active":
             deny("inactive_project")
-        discussion = Discussion(project_id=project.id, kind="management",
-                                title="Project management", created_by=actor_id)
+        discussion = Discussion(project_id=project.id, kind=kind,
+                                title=STRATEGY_TITLES.get(kind, "Project management"),
+                                created_by=actor_id)
         db.add(discussion)
         db.flush()
     return discussion
 
 
-def append(db, discussion, author, body):
+def append(db, discussion, author, body, meta=None, action="management.message"):
     message = runtime._append_message(db, discussion_id=discussion.id, author_id=author,
-                                      body=body, meta={}, now=utcnow())
-    record_audit(db, action="management.message", result="allow", actor_participant_id=author,
+                                      body=body, meta=meta or {}, now=utcnow())
+    record_audit(db, action=action, result="allow", actor_participant_id=author,
                  project_id=discussion.project_id, target_type="discussion", target_id=str(discussion.id))
     notify(db, discussion.project_id)
     return message
@@ -101,6 +105,12 @@ def current_run(db, discussion):
     ).order_by(ColleagueRun.created_at.desc()).limit(1))
 
 
+def active_runs(db, discussion):
+    return list(db.scalars(select(ColleagueRun).where(
+        ColleagueRun.discussion_id == discussion.id, ColleagueRun.status.in_(ACTIVE)
+    ).order_by(ColleagueRun.created_at, ColleagueRun.id)))
+
+
 def schedule(db, project, discussion, message, settings):
     colleague = db.scalar(select(Colleague).where(Colleague.participant_id == project.lead_id))
     run = ColleagueRun(project_id=project.id, discussion_id=discussion.id,
@@ -121,7 +131,73 @@ def schedule(db, project, discussion, message, settings):
     return run
 
 
+def strategy_actor_id(project, target):
+    return project.lead_id if target == "lead" else project.advisor_id
+
+
+def expected_actor(project, run):
+    """Participant whose answer the run is expected to produce."""
+    if run.strategy_target == "advisor":
+        return project.advisor_id
+    return project.lead_id
+
+
+def schedule_strategy(db, project, discussion, message, settings, target):
+    """Address one strategy message to the project lead or technical advisor."""
+    participant_id = strategy_actor_id(project, target)
+    colleague = (db.scalar(select(Colleague).where(Colleague.participant_id == participant_id))
+                 if participant_id else None)
+    run = ColleagueRun(project_id=project.id, discussion_id=discussion.id,
+                       trigger_message_id=message.id, lead_version=project.lead_version,
+                       advisor_version=project.advisor_version, strategy_target=target,
+                       colleague_id=colleague.id if colleague else None)
+    db.add(run)
+    db.flush()
+    participant = db.get(Participant, participant_id) if participant_id else None
+    if participant is None or participant.archived_at is not None or participant.stopped:
+        run.status, run.error_code = "blocked", "participant_unavailable"
+    elif participant.kind == "human":
+        run.status, run.error_code = "blocked", "human_participant"
+    elif colleague is None:
+        run.status, run.error_code = "blocked", "delivery_unavailable"
+    elif colleague.kind == "internal" and colleague.status == "active":
+        queue(db, run, settings)
+    else:
+        run.status, run.error_code = "blocked", "delivery_unavailable"
+    return run
+
+
+def _check_strategy_turn(db, project, run):
+    thread = db.get(Discussion, run.discussion_id)
+    if (thread is None or thread.kind != STRATEGY_KIND or thread.project_id != project.id
+            or run.strategy_target not in STRATEGY_TARGETS):
+        deny("stale_strategy_turn")
+    if run.strategy_target == "lead":
+        expected, version = project.lead_id, run.lead_version
+    else:
+        expected, version = project.advisor_id, run.advisor_version
+    current = project.lead_version if run.strategy_target == "lead" else project.advisor_version
+    if expected is None or version != current:
+        deny("stale_assignment")
+    if project.status != "active":
+        deny("inactive_project")
+    trigger = db.get(Message, run.trigger_message_id)
+    if (trigger is None or trigger.hidden_at or trigger.moderated_at
+            or trigger.author_participant_id != project.owner_participant_id):
+        deny("stale_owner_request")
+    for actor in (trigger.author_participant_id, expected):
+        member = active_membership(db, participant_id=actor, scope_kind="project", scope_id=project.id)
+        if member is None or member.role == "viewer":
+            deny("not_a_member")
+        stop = check_stop(db, project_id=project.id, participant_id=actor, lock=True)
+        if stop:
+            deny(stop)
+    return trigger
+
+
 def check_turn(db, project, run):
+    if run.strategy_target:
+        return _check_strategy_turn(db, project, run)
     if run.management_consultation_id is not None:
         row = db.get(ManagementConsultation, run.management_consultation_id, populate_existing=True)
         target = db.get(Colleague, run.colleague_id) if run.colleague_id else None
@@ -184,7 +260,7 @@ def _delivery(db, project, run, settings):
     trigger = check_turn(db, project, run)
     colleague = db.get(Colleague, run.colleague_id, populate_existing=True)
     expected_participant = (db.get(ManagementConsultation, run.management_consultation_id).expected_actor_id
-                            if run.management_consultation_id else project.lead_id)
+                            if run.management_consultation_id else expected_actor(project, run))
     if (colleague is None or colleague.status != "active" or colleague.kind != "internal"
             or colleague.participant_id != expected_participant):
         deny("delivery_unavailable")
@@ -297,7 +373,7 @@ def handle_job(db: Session, job, *, settings):
                     run.response_message_id = result.id
             else:
                 result = append(db, db.get(Discussion, run.discussion_id),
-                                project.lead_id, recorded.management_answer)
+                                expected_actor(project, run), recorded.management_answer)
                 run.response_message_id = result.id
             run.steps = 1
             run.status, run.error_code = "completed", None

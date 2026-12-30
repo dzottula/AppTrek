@@ -15,3 +15,4 @@
   `LICENSE` copied from upstream.
 - Runtime: bundled scripts use the Python 3 standard library only, no network access;
   catalogs are local CSV files under `data/`.
+- Локальные правки: блок приоритета AppTrek в SKILL.md обновлён под дизайн-систему 2.0 (29.12.2026).

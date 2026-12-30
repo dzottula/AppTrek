@@ -68,6 +68,51 @@ export interface ManagementChannel {
   consultation?: ManagementConsultation | null;
 }
 
+export type StrategyTarget = 'lead' | 'advisor';
+
+export interface StrategyParticipant {
+  target: StrategyTarget;
+  participant_id: string | null;
+  name: string | null;
+  kind?: string | null;
+  available: boolean;
+  reason: string | null;
+}
+
+export interface StrategyMessage {
+  id: string;
+  author_participant_id: string;
+  author_name: string | null;
+  author_role: 'owner' | 'lead' | 'advisor' | 'member';
+  body: string;
+  created_at: string | null;
+  meta?: Record<string, unknown>;
+}
+
+export interface StrategyTurn {
+  id: string;
+  target: StrategyTarget;
+  generation: string | null;
+  status: 'queued' | 'running' | 'waiting_for_lead' | 'blocked' | 'completed';
+  reason: string | null;
+  can_resume: boolean;
+  usage: NonNullable<ManagementChannel['turn']>['usage'];
+}
+
+export interface StrategyChannel {
+  id: string | null;
+  owner: boolean;
+  active: boolean;
+  lead_version: number;
+  advisor_version: number;
+  lead_id: string | null;
+  advisor_id: string | null;
+  participants: { lead: StrategyParticipant; advisor: StrategyParticipant };
+  messages: StrategyMessage[];
+  before: number | null;
+  turns: StrategyTurn[];
+}
+
 export interface PlanStage {
   stage_id: string;
   order: number;
@@ -115,7 +160,9 @@ export interface TaskBatch {
   proposal: {
     items: { ref: string; title: string; op: string; task_ref: string | null; stage_ref: string;
       requirements: string[]; expected_results: string[];
-      criteria: { key: string; title: string; required: boolean }[]; depends_on: string[] }[];
+      criteria: { key: string; title: string; required: boolean }[]; depends_on: string[];
+      direction_ref?: string | null; parent_ref?: string | null; continuation_of?: string | null }[];
+    directions?: { ref: string; code: string; name: string; description?: string | null; origin_task_ref?: string | null }[];
     conflicts: Record<string, { reason: string; matches: string[]; task_matches: string[] }>;
   } | null;
   result: { created?: number; items?: { ref: string; task_id: string; operation: string }[] } | null;
@@ -227,6 +274,8 @@ export interface StaffingFields {
 
 export interface Task extends StaffingFields {
   team_revision?: number;
+  direction_id?: string | null;
+  parent_task_id?: string | null;
   id: string;
   project_id: string;
   number: number;
@@ -247,11 +296,91 @@ export interface Task extends StaffingFields {
 }
 
 export interface TaskCreateRequest extends StaffingFields {
+  direction_id?: string | null;
+  parent_task_id?: string | null;
+  linked_task_id?: string;
+  link_kind?: 'related' | 'continuation';
   title: string;
   description?: string | null;
   risk: RiskLevel;
   autonomy: AutonomyLevel;
   formality: FormalityLevel;
+}
+
+export type DirectionState = 'active' | 'paused' | 'archived';
+export type TaskLinkKind = 'related' | 'continuation' | 'dependency';
+
+export interface WorkCounts {
+  total: number;
+  done: number;
+  in_progress: number;
+  blocked: number;
+}
+
+export interface Direction extends WorkCounts {
+  id: string;
+  code: string;
+  name: string;
+  description: string | null;
+  state: DirectionState;
+  origin_task_id: string | null;
+  version: number;
+}
+
+export interface TaskStructureRow {
+  id: string;
+  number: number;
+  title: string;
+  state: TaskState;
+  archived: boolean;
+  priority: Priority;
+  assignee_participant_id: string | null;
+  direction_id: string | null;
+  parent_task_id: string | null;
+  blocked: boolean;
+  dependencies: string[];
+  dependents: string[];
+  links: { kind: Exclude<TaskLinkKind, 'dependency'>; task_id: string; incoming: boolean }[];
+  stages: { id: string; title: string }[];
+}
+
+export interface ProjectTaskStructure {
+  directions: Direction[];
+  unassigned: WorkCounts;
+  tasks: TaskStructureRow[];
+  plan: { total: number; completed: number } | null;
+}
+
+export interface TaskPlacement {
+  direction_id: string | null;
+  parent_task_id: string | null;
+  move_subtree?: boolean;
+}
+
+export interface DirectionInput {
+  code: string;
+  name: string;
+  description: string | null;
+  origin_task_id?: string;
+}
+
+export interface ProjectActivity {
+  id: string;
+  kind: string;
+  at: string;
+  actor: string | null;
+  task_id?: string;
+  direction_id?: string;
+}
+
+export interface TaskExecution {
+  state: 'unassigned' | 'assigned' | 'awaiting_claim' | 'received' | 'running' |
+    'blocked' | 'submitted' | 'reviewing' | 'changes_requested' | 'accepted';
+  assignment_id: string | null;
+  blockers: { id: string; reason: string }[];
+  blocked_by: string[];
+  claimed_at: string | null;
+  runs: { id: string; kind: string; started_at: string; finished_at: string | null; outcome: string | null }[];
 }
 
 export interface TaskCommandRequest {

@@ -598,6 +598,7 @@ def release_if_expired(
         return False
     assignment.claim_spec_revision_id = None
     assignment.claimed_at = None
+    assignment.work_started_at = None
     assignment.lease_expires_at = None
     assignment.claim_token_id = None
     assignment.last_activity_at = now
@@ -847,6 +848,7 @@ def assignment_summary(
         ),
         "lease_expires_at": _iso(assignment.lease_expires_at),
         "last_activity_at": _iso(assignment.last_activity_at),
+        "work_started_at": _iso(assignment.work_started_at),
         "released_at": _iso(assignment.released_at),
         "task": {
             "id": str(task.id),
@@ -1147,6 +1149,7 @@ def claim_assignment(
 
     assignment.claim_spec_revision_id = pin
     assignment.claimed_at = now
+    assignment.work_started_at = None
     assignment.lease_expires_at = now + _lease_ttl(settings)
     assignment.last_activity_at = now
     assignment.claim_token_id = principal.token.id
@@ -1216,6 +1219,7 @@ def finish_preflight(
     if report.spec_revision_id != spec.id or report.manifest_sha256 != digest:
         raise _error(409, "manifest_mismatch", "preflight did not match authorized inputs")
     assignment.claimed_at = assignment.lease_expires_at = None
+    assignment.work_started_at = None
     assignment.claim_token_id = assignment.claim_spec_revision_id = None
     assignment.last_activity_at = now
     assignment.version += 1
@@ -1237,6 +1241,7 @@ def renew_assignment(
     principal: HarnessPrincipal,
     assignment_id: uuid.UUID,
     expected_version: int,
+    work_started: bool = False,
     now: datetime,
     settings: Settings,
     request_id: str | None = None,
@@ -1252,6 +1257,22 @@ def renew_assignment(
     if assignment.version != expected_version:
         raise _stale_version()
     _require_claim_spec(db, assignment)
+    from app.services.task_dependencies import blocking_predecessors
+
+    if work_started and (task.state != "in_progress" or blocking_predecessors(db, task, lock=True)):
+        raise _error(409, "work_start_unavailable", "task must be in progress with completed predecessors")
+    if work_started and assignment.work_started_at is None:
+        assignment.work_started_at = now
+        record_audit(
+            db, action="assignment.work_started", result="allow",
+            actor_participant_id=principal.token.participant_id, target_type="assignment",
+            target_id=str(assignment.id), project_id=task.project_id, request_id=request_id, ip=ip,
+        )
+        record_event(
+            db, aggregate_type="assignment", aggregate_id=assignment.id,
+            event_type="assignment.work_started", project_id=task.project_id,
+            payload={"task_id": str(task.id)}, now=now,
+        )
     _touch_lease(assignment, now=now, settings=settings)
     record_audit(
         db, action="assignment.renew", result="allow",
@@ -1449,6 +1470,8 @@ def submit_assignment(
         on_behalf_of=assignment.participant_id,
         repository_snapshot=principal.token.repository_snapshot,
         spec_revision_id=spec.id if spec is not None else None,
+        external_run=True,
+        run_started_at=assignment.work_started_at,
         request_id=request_id,
         ip=ip,
     )
@@ -1462,6 +1485,7 @@ def submit_assignment(
         request_id=request_id,
         ip=ip,
     )
+    assignment.work_started_at = None
     _touch_lease(assignment, now=now, settings=settings)
     record_audit(
         db,

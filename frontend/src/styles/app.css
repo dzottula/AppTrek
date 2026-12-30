@@ -3705,3 +3705,227 @@ summary {
 .pm-model-table td[data-testid^='config-state-'] {
   min-width: 150px;
 }
+
+
+/* PRJ-01.2: каркас карточки проекта, вкладки, обзор и список проектов */
+.side-projects {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 10px;
+  min-height: 0;
+}
+.side-label {
+  padding: 0 8px 4px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.side-projects nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 42vh;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.project-link {
+  gap: 8px;
+}
+.project-initial {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--sel);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  flex: none;
+}
+.project-link.active .project-initial {
+  background: var(--accent);
+  color: var(--on);
+}
+.project-archive {
+  color: var(--muted);
+}
+.project-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.project-header {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.project-header h1 {
+  margin: 0;
+}
+.project-tabs {
+  display: flex;
+  gap: 18px;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.project-tab {
+  padding: 8px 0 10px;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.project-tab:hover,
+.project-tab:focus-visible {
+  color: var(--ink);
+}
+.project-tab.active {
+  border-bottom-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.project-workspace {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.task-bar {
+  display: flex;
+  gap: 3px;
+  height: 8px;
+  margin: 6px 0 14px;
+  border-radius: 5px;
+  overflow: hidden;
+}
+.task-bar-seg {
+  display: block;
+  border-radius: 2px;
+}
+.task-bar-seg.state-idea {
+  background: #82939c;
+}
+.task-bar-seg.state-planned {
+  background: #91a3bd;
+}
+.task-bar-seg.state-in_progress {
+  background: var(--info);
+}
+.task-bar-seg.state-in_review {
+  background: var(--warn);
+}
+.task-bar-seg.state-done {
+  background: var(--green);
+}
+.task-counts {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+.task-count {
+  padding: 6px 4px;
+  border: 0;
+  background: transparent;
+}
+@media (max-width: 700px) {
+  .task-counts {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .project-tabs {
+    gap: 12px;
+  }
+}
+
+.task-tree { min-width: 0; }
+.task-tree-group { padding-block: 0.45rem; }
+.task-tree-group + .task-tree-group { border-top: 1px solid var(--border); }
+.task-tree-group-head { gap: 0.55rem; }
+.task-tree-group-head > .link { font-weight: 600; text-align: start; }
+.task-tree-rows { list-style: none; margin: 0; padding: 0; }
+.task-tree-rows li {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  padding-block: 0.3rem;
+}
+.task-tree-toggle { flex: 0 0 1.2rem; }
+.task-tree-title { overflow-wrap: anywhere; min-width: 0; }
+.task-tree-selected { outline: 1px solid currentColor; outline-offset: -1px; border-radius: 0.35rem; }
+.task-tree-path { overflow-wrap: anywhere; margin-block: 0.5rem; }
+.task-tree-compact .task-tree-title { flex: 1 1 5rem; }
+.task-tree-compact .state-badge { font-size: 0.73rem; white-space: normal; }
+.task-tree-details {
+  flex: 0 0 calc(100% - 1.6rem);
+  margin-inline-start: 1.6rem;
+  overflow-wrap: anywhere;
+}
+.task-tree-actions { margin-inline-start: auto; }
+.task-list-direction { display: block; opacity: 0.8; }
+.board-direction > summary { cursor: pointer; margin-block-end: 0.55rem; }
+.task-relation-pair { display: contents; }
+.task-relation-pair ul { list-style: none; padding: 0; margin: 0; }
+.task-relation-pair li .button { margin-inline-start: 0.35rem; }
+.plan-tree-column { min-width: 0; }
+
+/* === PRJ-01.4: рабочая область «План» и стратегическая сессия ============= */
+.plan-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(16rem, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.plan-column,
+.chat-column {
+  min-width: 0;
+}
+@media (max-width: 1100px) {
+  .plan-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.chat-workspace {
+  margin-bottom: 0;
+  min-height: 480px;
+  max-height: 78vh;
+  position: sticky;
+  top: 12px;
+}
+.chat-workspace .chat-scroll {
+  max-height: none;
+}
+.chat-workspace .item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.plan-task-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.plan-task {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+}
+.plan-task-title {
+  font-weight: 600;
+}
+.plan-task-assignee {
+  margin-left: auto;
+  font-size: 12px;
+}
+

@@ -591,7 +591,7 @@ def _batch_item(stage, ref, title, *, deps=None):
             "depends_on": deps or [], "risk": "low", "complexity": 1, "formality": "l1"}
 
 
-def _batch_proposal(client, csrf, channel, plan, items, session_factory, settings, gateway):
+def _batch_proposal(client, csrf, channel, plan, items, session_factory, settings, gateway, *, directions=None):
     response = client.post(channel + "/task-batches", headers=headers(csrf), json={
         "revision_id": plan["active"]["id"], "progress_version": plan["progress_version"],
         "reason": "Detail this approved window",
@@ -599,6 +599,8 @@ def _batch_proposal(client, csrf, channel, plan, items, session_factory, setting
     assert response.status_code == 202, response.text
     batch_id = response.json()["id"]
     payload = {"plan_ref": plan["active"]["id"], "items": items, "reason": "All work is already covered" if not items else None}
+    if directions is not None:
+        payload["directions"] = directions
     gateway.queue = [{"content": _plan_envelope(batch_id, "unused", "task_batch", payload)
                                       .replace(f"mgt:{batch_id}:unused", f"batch:{batch_id}")}]
     _run_worker(session_factory, settings, gateway)
@@ -658,6 +660,41 @@ def test_batch_gateway_creates_requirements_without_assignment_and_gates_depende
         predecessor.archived_at = utcnow()
         db.flush()
         assert evaluate(db, **scope, task=dependent).reason_code == "task_dependencies_open"
+
+
+def test_batch_applies_approved_structure_once(
+    client, csrf_and_owner, session_factory, settings, gateway,
+):
+    csrf, owner = csrf_and_owner
+    pid, channel, plan = _activate_batch_test_plan(client, csrf, owner, session_factory, settings, gateway)
+    stage = plan["active"]["content"]["stages"][0]["stage_id"]
+    items = [
+        dict(_batch_item(stage, "root", "Write a project inventory"), direction_ref="track"),
+        dict(_batch_item(stage, "child", "Analyze frame latency", deps=["root"]), parent_ref="root"),
+        dict(_batch_item(stage, "continuation", "Publish operator reference"), continuation_of="child"),
+    ]
+    batch = _batch_proposal(
+        client, csrf, channel, plan, items, session_factory, settings, gateway,
+        directions=[{"ref": "track", "code": "PERF", "name": "Performance"}],
+    )
+    assert batch["state"] == "proposed", batch
+    route = f"/api/v1/projects/{pid}/task-structure"
+    assert client.get(route).json()["directions"] == []
+    result = _apply_batch(client, csrf, channel, batch)
+    assert result.status_code == 200, result.text
+    assert _apply_batch(client, csrf, channel, batch).status_code == 409
+    refs = {item["ref"]: item["task_id"] for item in result.json()["result"]["items"]}
+    snapshot = client.get(route).json()
+    direction, = snapshot["directions"]
+    assert direction["code"] == "PERF" and direction["total"] == 2
+    cards = {item["id"]: item for item in snapshot["tasks"]}
+    assert cards[refs["child"]]["parent_task_id"] == refs["root"]
+    assert cards[refs["child"]]["direction_id"] == direction["id"]
+    assert cards[refs["child"]]["blocked"]
+    assert cards[refs["child"]]["links"] == [
+        {"kind": "continuation", "task_id": refs["continuation"], "incoming": False},
+    ]
+    assert cards[refs["child"]]["stages"][0]["id"] == stage
 
 
 def test_batch_duplicate_requires_new_hash_and_existing_done_task_is_preserved(

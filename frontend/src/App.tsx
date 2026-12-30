@@ -8,7 +8,14 @@ import {
   useNavigate,
   useParams,
 } from 'react-router-dom';
-import { useEffect, useRef, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentType,
+} from 'react';
 import { AuthProvider, useApiClient, useAuth } from './auth/AuthProvider';
 import { describeApiError } from './api/errors';
 import type { AppTrekApiClient } from './api/client';
@@ -35,10 +42,14 @@ import { Knowledge } from './pages/Knowledge';
 import { Login } from './pages/Login';
 import { MyWork } from './pages/MyWork';
 import { Profile } from './pages/Profile';
+import { ProjectLayout } from './app/ProjectLayout';
+import { lastProjectSection } from './app/projectSections';
 import { ProjectOverview } from './pages/ProjectOverview';
+import { ProjectPlanTab } from './pages/ProjectPlanTab';
 import { ProjectPulse } from './pages/ProjectPulse';
 import { ProjectSettings } from './pages/ProjectSettings';
 import { ProjectStatistics } from './pages/ProjectStatistics';
+import { ProjectStrategy } from './pages/ProjectStrategy';
 import { ProjectTeam } from './pages/ProjectTeam';
 import { Projects } from './pages/Projects';
 import { Settings } from './pages/Settings';
@@ -53,6 +64,13 @@ import { useTheme } from './theme/ThemeProvider';
 import { BrandLogo, Button, IconButton, LoadingState, ErrorState } from './shared/ui';
 import { IconLanguage, IconTheme, ToastProvider } from './shared/ui';
 import { useContextPanel } from './app/context/ContextPanelProvider';
+
+// Стенд /ui-kit — только для dev: в production-сборке динамический импорт
+// вырезается вместе с мёртвой веткой и не попадает в бандл.
+let UiKitDevApp: ComponentType | null = null;
+if (import.meta.env.DEV) {
+  UiKitDevApp = lazy(() => import('./ui-kit/UiKitApp'));
+}
 
 function GuestTopbar() {
   const { t, lang, toggleLang } = useI18n();
@@ -112,8 +130,10 @@ function InvitationRoutes() {
 
 function ProjectIndexRedirect() {
   const { projectId } = useParams<{ projectId: string }>();
+  // Восстановление последнего открытого раздела проекта (PRJ-01.2).
+  const section = projectId ? lastProjectSection(projectId) : 'overview';
 
-  return <Navigate to={`/projects/${projectId}/overview`} replace />;
+  return <Navigate to={`/projects/${projectId}/${section}`} replace />;
 }
 
 // --- Адресуемые карточки сущностей (CR-01/CR-02) -----------------------------
@@ -338,30 +358,20 @@ function PageRoutes({
       <Route path="/" element={<GlobalOverview />} />
       <Route path="/my-work" element={<MyWork />} />
       <Route path="/projects" element={<Projects />} />
-      <Route path="/projects/:projectId" element={<ProjectIndexRedirect />} />
-      <Route
-        path="/projects/:projectId/overview"
-        element={<ProjectOverview />}
-      />
-      <Route path="/projects/:projectId/board" element={<Board />} />
-      <Route path="/projects/:projectId/pulse" element={<ProjectPulse />} />
-      <Route
-        path="/projects/:projectId/discussions"
-        element={<DiscussionsPage />}
-      />
-      <Route
-        path="/projects/:projectId/documents"
-        element={<DocumentsPage />}
-      />
-      <Route path="/projects/:projectId/team" element={<ProjectTeam />} />
-      <Route
-        path="/projects/:projectId/statistics"
-        element={<ProjectStatistics />}
-      />
-      <Route
-        path="/projects/:projectId/settings"
-        element={<ProjectSettings />}
-      />
+      <Route path="/projects/:projectId" element={<ProjectLayout />}>
+        <Route index element={<ProjectIndexRedirect />} />
+        <Route path="overview" element={<ProjectOverview />} />
+        <Route path="strategy" element={<ProjectStrategy />} />
+        <Route path="plan" element={<ProjectPlanTab />} />
+        <Route path="board" element={<Board />} />
+        <Route path="knowledge" element={<DocumentsPage />} />
+        <Route path="pulse" element={<ProjectPulse />} />
+        <Route path="discussions" element={<DiscussionsPage />} />
+        <Route path="documents" element={<DocumentsPage />} />
+        <Route path="team" element={<ProjectTeam />} />
+        <Route path="statistics" element={<ProjectStatistics />} />
+        <Route path="settings" element={<ProjectSettings />} />
+      </Route>
       <Route path="/team" element={<Team />} />
       <Route path="/colleagues" element={<Navigate to="/team" replace />} />
       <Route path="/skills" element={<Skills />} />
@@ -436,7 +446,18 @@ function Shell() {
   return <AuthenticatedRoutes />;
 }
 
-export function App({ client }: { client?: AppTrekApiClient }) {
+function AppGate({ client }: { client?: AppTrekApiClient }) {
+  const location = useLocation();
+  if (
+    import.meta.env.DEV &&
+    (location.pathname === '/ui-kit' || location.pathname.startsWith('/ui-kit/'))
+  ) {
+    return (
+      <Suspense fallback={null}>
+        {UiKitDevApp ? <UiKitDevApp /> : null}
+      </Suspense>
+    );
+  }
   return (
     <AuthProvider client={client}>
       <ToastProvider>
@@ -444,4 +465,8 @@ export function App({ client }: { client?: AppTrekApiClient }) {
       </ToastProvider>
     </AuthProvider>
   );
+}
+
+export function App({ client }: { client?: AppTrekApiClient }) {
+  return <AppGate client={client} />;
 }

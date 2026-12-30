@@ -76,6 +76,13 @@ from app.models.task import (
     TASK_STATES,
     Task,
 )
+from app.models.structure import (
+    DIRECTION_STATES,
+    DIRECTION_CODE_PATTERN,
+    TASK_LINK_KINDS,
+    Direction,
+    TaskLink,
+)
 from app.models.work import (
     APPROVAL_DECISIONS,
     APPROVAL_KINDS,
@@ -114,6 +121,9 @@ __all__ = [
     "ContextManifest",
     "Decision",
     "DECISION_KINDS",
+    "Direction",
+    "DIRECTION_CODE_PATTERN",
+    "DIRECTION_STATES",
     "Discussion",
     "DOCUMENT_SOURCE_KINDS",
     "Document",
@@ -167,6 +177,8 @@ __all__ = [
     "Task",
     "TASK_STATES",
     "TaskEvent",
+    "TaskLink",
+    "TASK_LINK_KINDS",
     "TaskProposal",
     "TaskVote",
     "TimestampMixin",

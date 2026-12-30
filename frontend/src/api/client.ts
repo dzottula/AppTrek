@@ -1,4 +1,7 @@
-import type { OwnSession } from './types';
+import type {
+  Direction, DirectionInput, DirectionState, OwnSession, ProjectActivity, ProjectTaskStructure,
+  TaskExecution, TaskLinkKind, TaskPlacement,
+} from './types';
 import type {
   Approval,
   ApprovalCreateRequest,
@@ -138,6 +141,27 @@ export interface AppTrekApiClient extends SystemApiClient {
   getProject: (projectId: string) => Promise<Project>;
   saveManagement: (id: string, body: import('./types').ManagementSettings) =>
     Promise<import('./types').ManagementState>;
+  getStrategyChannel: (projectId: string, before?: number) =>
+    Promise<import('./types').StrategyChannel>;
+  sendStrategyMessage: (
+    projectId: string,
+    body: {
+      body: string;
+      target: 'lead' | 'advisor' | 'all';
+      lead_version: number;
+      advisor_version: number;
+    },
+    key: string,
+  ) => Promise<{
+    message: import('./types').StrategyMessage;
+    turns: import('./types').StrategyTurn[];
+  }>;
+  controlStrategyTurn: (
+    projectId: string,
+    runId: string,
+    action: 'stop' | 'resume',
+    generation: string | null,
+  ) => Promise<import('./types').StrategyTurn>;
   createProject: (body: ProjectCreateRequest) => Promise<Project>;
   archiveProject: (
     projectId: string,
@@ -151,6 +175,16 @@ export interface AppTrekApiClient extends SystemApiClient {
   ) => Promise<ModelBudget>;
 
   listTasks: (projectId: string) => Promise<Task[]>;
+  getTaskStructure: (projectId: string) => Promise<ProjectTaskStructure>;
+  getProjectActivity: (projectId: string) => Promise<{ events: ProjectActivity[] }>;
+  getTaskExecution: (taskId: string) => Promise<TaskExecution>;
+  resolveAssignmentBlocker: (projectId: string, assignmentId: string, blockerId: string, comment: string) => Promise<unknown>;
+  createDirection: (projectId: string, input: DirectionInput, key: string) => Promise<{ direction: Direction }>;
+  updateDirection: (projectId: string, id: string, body: {
+    expected_version: number; name: string; description: string | null; state: DirectionState;
+  }) => Promise<{ direction: Direction }>;
+  moveTask: (task: Task, placement: TaskPlacement) => Promise<{ task: Task }>;
+  changeTaskLink: (task: Task, target: string, kind: TaskLinkKind, remove?: boolean) => Promise<{ task: Task }>;
   changeTeam: (task: Task, team: NonNullable<Task['team']>) => Promise<Task>;
   createTask: (projectId: string, body: TaskCreateRequest) => Promise<Task>;
   getTask: (taskId: string) => Promise<Task>;
@@ -632,6 +666,20 @@ export const apiClient: AppTrekApiClient = {
   saveManagement: (id, body) => request(`/api/v1/projects/${id}/management/settings`, {
     method: 'PUT', body, headers: { 'Idempotency-Key': newIdempotencyKey() },
   }),
+  getStrategyChannel: (projectId, before) =>
+    request<import('./types').StrategyChannel>(
+      `/api/v1/projects/${projectId}/strategy/channel${before === undefined ? '' : `?before=${before}`}`,
+    ),
+  sendStrategyMessage: (projectId, body, key) =>
+    request<{ message: import('./types').StrategyMessage; turns: import('./types').StrategyTurn[] }>(
+      `/api/v1/projects/${projectId}/strategy/channel/messages`, {
+        method: 'POST', body, headers: { 'Idempotency-Key': key },
+      }),
+  controlStrategyTurn: (projectId, runId, action, generation) =>
+    request<import('./types').StrategyTurn>(
+      `/api/v1/projects/${projectId}/strategy/channel/turns/${runId}/${action}`, {
+        method: 'POST', body: { generation },
+      }),
   getProject: async (projectId) =>
     unwrap(
       await request<{ project: Project }>(`/api/v1/projects/${projectId}`),
@@ -673,6 +721,33 @@ export const apiClient: AppTrekApiClient = {
       'budget',
     ),
 
+  getTaskStructure: (projectId) =>
+    request<ProjectTaskStructure>(`/api/v1/projects/${projectId}/task-structure`),
+  getProjectActivity: (projectId) =>
+    request<{ events: ProjectActivity[] }>(`/api/v1/projects/${projectId}/activity`),
+  getTaskExecution: (taskId) =>
+    request<TaskExecution>(`/api/v1/tasks/${taskId}/execution`),
+  resolveAssignmentBlocker: (projectId, assignmentId, blockerId, comment) =>
+    request<unknown>(`/api/v1/projects/${projectId}/assignments/${assignmentId}/blockers/${blockerId}/resolve`, {
+      method: 'POST', body: { comment },
+    }),
+  createDirection: (projectId, body, key) =>
+    request<{ direction: Direction }>(`/api/v1/projects/${projectId}/directions`, {
+      method: 'POST', body, headers: { 'Idempotency-Key': key },
+    }),
+  updateDirection: (projectId, id, body) =>
+    request<{ direction: Direction }>(`/api/v1/projects/${projectId}/directions/${id}`, {
+      method: 'PATCH', body,
+    }),
+  moveTask: (task, placement) => request<{ task: Task }>(`/api/v1/tasks/${task.id}/structure`, {
+    method: 'PATCH', body: { expected_version: task.version, ...placement },
+  }),
+  changeTaskLink: (task, target, kind, remove = false) => request<{ task: Task }>(
+    `/api/v1/tasks/${task.id}/links`, {
+      method: 'POST',
+      body: { expected_version: task.version, target_task_id: target, kind, remove },
+    },
+  ),
   listTasks: async (projectId) =>
     unwrap(
       await request<{ tasks: Task[] }>(

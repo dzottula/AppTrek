@@ -71,9 +71,25 @@ export function ProjectTaskBatch({ projectId, revisionId, progressVersion, owner
   return <section className="card stack" aria-label={t('mgbatch.title')}>
     <h3>{t('mgbatch.title')}</h3>
     {batch && <p role="status">{t(labels[batch.state] ?? 'mgbatch.title')}{batch.error && ` · ${batch.error}`}</p>}
+    {batch?.proposal?.directions?.map(item => <article key={item.ref} className="stack">
+      <strong>{t('structure.newDirection')} · {item.code} — {item.name}</strong>
+      {item.description && <p>{item.description}</p>}
+      {item.origin_task_ref && <Link className="link" to={`/tasks/${item.origin_task_ref}`}>
+        {t('structure.preceding')}
+      </Link>}
+    </article>)}
     {batch?.proposal?.items.map(item => <article key={item.ref} className="stack">
       <strong>{t(conflicts[item.ref] ? 'mgbatch.conflict' : labels[item.op])} · {item.title}</strong>
       {item.task_ref && <Link to={`/tasks/${item.task_ref}`}>{t('mgbatch.existing')}</Link>}
+      {item.direction_ref && <div>{t('structure.direction')} · {
+        batch.proposal?.directions?.find(direction => direction.ref === item.direction_ref)?.name ?? item.direction_ref
+      }</div>}
+      {item.parent_ref && <div>{t('structure.parent')} · {
+        batch.proposal?.items.find(candidate => candidate.ref === item.parent_ref)?.title ?? item.parent_ref
+      }</div>}
+      {item.continuation_of && <div>{t('structure.preceding')} · {
+        batch.proposal?.items.find(candidate => candidate.ref === item.continuation_of)?.title ?? item.continuation_of
+      }</div>}
       <details>
         <summary>{t('mgbatch.details')}</summary>
         {[item.requirements, item.expected_results, item.criteria.map(row => row.title), item.depends_on]

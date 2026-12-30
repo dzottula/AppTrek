@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 
 /**
  * Latest-wins защита от гонок асинхронных загрузок (CR-03).
@@ -11,6 +11,16 @@ import { useCallback, useRef } from 'react';
 export function useScopeGuard() {
   const scopeRef = useRef<string | null>(null);
   const lanesRef = useRef<Map<string, number>>(new Map());
+
+  // Уход компонента со своего scope (смена раздела/проекта, закрытие)
+  // делает все его незавершённые ответы устаревшими: поздний ответ не
+  // вызывает повторных чтений и не пишет в размонтированное дерево.
+  useEffect(
+    () => () => {
+      scopeRef.current = null;
+    },
+    [],
+  );
 
   /** Регистрирует попытку в дорожке и делает прежние попытки устаревшими. */
   const enter = useCallback((scope: string, lane = 'default') => {

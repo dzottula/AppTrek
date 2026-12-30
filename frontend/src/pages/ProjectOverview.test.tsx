@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { App } from '../App';
@@ -9,15 +9,12 @@ import { ThemeProvider } from '../theme/ThemeProvider';
 import { ru } from '../i18n/ru';
 import {
   makeApi,
-  makeColleague,
-  makeDocument,
   makeProject,
   makeTask,
   testMe,
   testParticipant,
 } from '../test-utils';
-import type { Participant } from '../api/types';
-import { DASHA_PORTRAIT } from '../shared/ui/portraits';
+import type { PlanState } from '../api/types';
 
 function renderAt(path: string, client: ReturnType<typeof makeApi>) {
   return render(
@@ -55,48 +52,26 @@ function overviewClient(
       makeTask({ id: 't5', number: 5, state: 'in_review' }),
       makeTask({ id: 't6', number: 6, state: 'done' }),
     ]),
-    listProjectMembers: vi.fn().mockResolvedValue([
-      {
-        participant_id: testParticipant.id,
-        scope_kind: 'project',
-        scope_id: 'p1',
-        role: 'owner',
-        archived: false,
-        created_at: '2026-01-01T00:00:00+00:00',
-      },
-    ]),
-    listDocuments: vi.fn().mockResolvedValue([
-      makeDocument({
-        id: 'doc-passport',
-        key: 'docs/passport.md',
-        title: 'Паспорт проекта',
-      }),
-      makeDocument({
-        id: 'doc-arch',
-        key: 'docs/architecture.md',
-        title: 'Архитектура',
-      }),
-      makeDocument({
-        id: 'doc-decisions',
-        key: 'docs/decisions.md',
-        title: 'Решения',
-      }),
-      makeDocument({
-        id: 'doc-other',
-        key: 'docs/notes.md',
-        title: 'Заметки',
-      }),
-    ]),
-    listParticipants: vi.fn().mockResolvedValue([testParticipant]),
+    listProjects: vi.fn().mockResolvedValue([project]),
     ...overrides,
   });
 }
 
+const management = {
+  lead_id: 'lead',
+  lead_version: 1,
+  advisor_id: 'expert',
+  advisor_version: 1,
+  policy_version: 2,
+  mode: 'a2' as const,
+  effective_autonomy: 'a2' as const,
+  blockers: [],
+  can_configure: false,
+};
+
 describe('project overview', () => {
   it('links stage counters to the board filtered by stage', async () => {
     renderAt('/projects/p1/overview', overviewClient());
-
-    await screen.findByText('Alpha');
 
     const idea = await screen.findByRole('link', {
       name: new RegExp(ru['board.column.idea']),
@@ -110,158 +85,89 @@ describe('project overview', () => {
 
     // The counter values are real: in_review has one task.
     expect(within(review!).getByText('1')).toBeInTheDocument();
-  });
 
-  it('shows the compact team in two columns and links to the full team', async () => {
-    renderAt('/projects/p1/overview', overviewClient());
-
-    // The sidebar carries the same section name; pick the panel instance.
-    await screen.findByText(ru['po.allTeam']);
-    const teamPanels = screen
-      .getAllByText(ru['nav.projectTeam'])
-      .map((node) => node.closest('.panel'))
-      .filter((node): node is HTMLElement => node !== null);
-    const teamPanel = teamPanels[0];
-    expect(teamPanel).toBeDefined();
+    // Диаграмма распределения отражает все непустые статусы.
     await waitFor(() =>
-      expect(within(teamPanel!).getByText('Owner')).toBeInTheDocument(),
+      expect(
+        screen.getByTestId('overview-task-bar').querySelectorAll('.task-bar-seg'),
+      ).toHaveLength(5),
     );
-    const compact = teamPanel!.querySelector('.compact-team');
-    expect(compact).not.toBeNull();
-    expect(
-      screen.getByRole('link', { name: ru['po.allTeam'] }).getAttribute('href'),
-    ).toBe('/projects/p1/team');
   });
 
-  it('gives the AI participant in the compact team its colleague portrait', async () => {
-    const dashaParticipant: Participant = {
-      id: 'p-dasha',
-      handle: 'dasha',
-      kind: 'ai',
-      display_name: 'Даша',
-      archived: false,
+  it('shows progress of the approved plan from real data', async () => {
+    const project = makeProject({
+      id: 'p1',
+      name: 'Alpha',
+      role: 'owner',
+      management,
+    });
+    const plan: PlanState = {
+      active: {
+        id: 'v1',
+        number: 1,
+        status: 'approved',
+        digest: 'd',
+        content: {
+          strategy: 's',
+          reason: 'r',
+          stages: [
+            { stage_id: 's1', order: 1, goal: 'Первый этап', outcomes: [], exit_criteria: [], detail: 'outline' },
+            { stage_id: 's2', order: 2, goal: 'Второй этап', outcomes: [], exit_criteria: [], detail: 'outline' },
+          ],
+        },
+        changes: { added: [], removed: [], changed: [] },
+        decision: null,
+      },
+      history: [],
+      before: null,
+      progress_version: 1,
+      current_stage_id: 's2',
+      completed: { s1: { ok: 'done' } },
+      window: {},
+      stage_work: [
+        { stage_id: 's1', task_id: 't1', title: 'One', number: 1, state: 'done', archived: false, blocked_by: [] },
+        { stage_id: 's2', task_id: 't2', title: 'Two', number: 2, state: 'in_progress', archived: false, blocked_by: [] },
+      ],
     };
+    const spy = vi.spyOn(managementChat, 'plans').mockResolvedValue(plan);
+    try {
+      renderAt(
+        '/projects/p1/overview',
+        overviewClient({ getProject: vi.fn().mockResolvedValue(project) }),
+      );
+
+      const progress = await screen.findByTestId('overview-plan-progress');
+      expect(progress).toHaveTextContent(`План v1`);
+      expect(progress).toHaveTextContent('1 / 2');
+      expect(screen.getByRole('link', { name: ru['po.planOpen'] })).toHaveAttribute(
+        'href',
+        '/projects/p1/plan',
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('does not duplicate the team, management and documents blocks in the overview', async () => {
+    const project = makeProject({ id: 'p1', name: 'Alpha', management });
     renderAt(
       '/projects/p1/overview',
-      overviewClient({
-        listProjectMembers: vi.fn().mockResolvedValue([
-          {
-            participant_id: testParticipant.id,
-            scope_kind: 'project',
-            scope_id: 'p1',
-            role: 'owner',
-            archived: false,
-            created_at: '2026-01-01T00:00:00+00:00',
-          },
-          {
-            participant_id: 'p-dasha',
-            scope_kind: 'project',
-            scope_id: 'p1',
-            role: 'member',
-            archived: false,
-            created_at: '2026-01-01T00:00:00+00:00',
-          },
-        ]),
-        listParticipants: vi
-          .fn()
-          .mockResolvedValue([testParticipant, dashaParticipant]),
-        listColleagues: vi.fn().mockResolvedValue([
-          makeColleague({
-            id: 'col-dasha',
-            name: 'Даша',
-            handle: 'dasha',
-            is_system_secretary: true,
-            participant_id: 'p-dasha',
-          }),
-        ]),
-      }),
+      overviewClient({ getProject: vi.fn().mockResolvedValue(project) }),
     );
 
-    await screen.findByText(ru['po.allTeam']);
-    const teamPanels = screen
-      .getAllByText(ru['nav.projectTeam'])
-      .map((node) => node.closest('.panel'))
-      .filter((node): node is HTMLElement => node !== null);
-    const compact = teamPanels[0].querySelector('.compact-team') as HTMLElement;
-    await waitFor(() =>
-      expect(within(compact).getByText('Даша')).toBeInTheDocument(),
-    );
-
-    // ИИ-участник — постоянный портрет Даши, человек — монограмма.
-    const dashaAvatar = within(compact).getByRole('img', { name: 'Даша' });
-    expect(dashaAvatar.querySelector('img')).toHaveAttribute('src', DASHA_PORTRAIT);
-    const ownerAvatar = within(compact).getByRole('img', { name: 'Owner' });
-    expect(ownerAvatar.querySelector('img')).toBeNull();
-  });
-
-  it('lists at most the three standard documents', async () => {
-    renderAt('/projects/p1/overview', overviewClient());
-
-    await screen.findByText(ru['po.docsTitle']);
-    await waitFor(() =>
-      expect(screen.getByText('Паспорт проекта')).toBeInTheDocument(),
-    );
-    expect(screen.getByText('Архитектура')).toBeInTheDocument();
-    expect(screen.getByText('Решения')).toBeInTheDocument();
-    // A non-standard document is not shown, and there is no fourth row.
-    expect(screen.queryByText('Заметки')).not.toBeInTheDocument();
-    // Каждая типовая ссылка ведёт на сам документ (CR-20), а не на список.
-    const expected = [
-      ['Паспорт проекта', '/documents/doc-passport'],
-      ['Архитектура', '/documents/doc-arch'],
-      ['Решения', '/documents/doc-decisions'],
-    ];
-    expected.forEach(([name, href]) => {
-      expect(screen.getByRole('link', { name }).getAttribute('href')).toBe(
-        href,
-      );
-    });
-  });
-
-  it('shows project management with no premature planning actions', async () => {
-    const project = makeProject({ id: 'p1', management: {
-      lead_id: 'lead', lead_version: 1, advisor_id: 'expert', advisor_version: 1,
-      policy_version: 2, mode: 'a2', effective_autonomy: 'a2', blockers: [], can_configure: false,
-    } });
-    renderAt('/projects/p1/overview', overviewClient({ getProject: vi.fn().mockResolvedValue(project) }));
-    const panel = await screen.findByRole('region', { name: ru['management.title'] });
-    expect(within(panel).getByText('expert')).toBeVisible();
-    expect(within(panel).getByText(/A2 ·/)).toBeVisible();
-    expect(within(panel).getByRole('link')).toHaveAttribute('href', '/projects/p1/team');
-    expect(within(panel).queryByRole('button')).toBeNull();
-  });
-
-  it('opens the project chat and sends an explicit reply request', async () => {
-    const user = userEvent.setup();
-    const project = makeProject({ id: 'p1', role: 'owner', management: {
-      lead_id: 'lead', lead_version: 2, advisor_id: null, advisor_version: 0,
-      policy_version: 1, mode: 'a1', effective_autonomy: 'a1',
-      blockers: ['advisor_missing'], can_configure: true,
-    } });
-    const data = { id: 'chat', lead_version: 2, lead_id: 'lead', owner: true, is_lead: false,
-      active: true, messages: [], before: null, turn: null };
-    const read = vi.spyOn(managementChat, 'read').mockResolvedValue(data);
-    const send = vi.spyOn(managementChat, 'send').mockResolvedValue({});
-    try {
-      renderAt('/projects/p1/overview', overviewClient({ getProject: vi.fn().mockResolvedValue(project) }));
-      await user.click(await screen.findByRole('button', { name: ru['mgchat.title'] }));
-      await user.type(await screen.findByRole('textbox', { name: ru['mgchat.message'] }), 'What is next?');
-      await user.click(screen.getByRole('button', { name: ru['mgchat.ask'] }));
-      expect(read).toHaveBeenCalledWith('p1');
-      expect(send).toHaveBeenCalledOnce();
-      expect(send).toHaveBeenCalledWith('p1', {
-        body: 'What is next?', intent: 'request_reply', lead_version: 2, run_id: null,
-      }, expect.any(String));
-    } finally {
-      vi.restoreAllMocks();
-    }
+    await screen.findByTestId('overview-task-bar');
+    expect(
+      screen.queryByRole('region', { name: ru['management.title'] }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(ru['po.docsTitle'])).not.toBeInTheDocument();
+    expect(screen.queryByText(ru['po.allTeam'])).not.toBeInTheDocument();
   });
 
   it('shows honest states for the plan and the pulse', async () => {
     renderAt('/projects/p1/overview', overviewClient());
 
     expect(await screen.findByText(ru['po.planNotConnected'])).toBeInTheDocument();
-    expect(screen.getByText(ru['po.pulseNotConnected'])).toBeInTheDocument();
+    expect(await screen.findByText(ru['structure.activityEmpty'])).toBeInTheDocument();
     expect(screen.getByText(ru['po.attentionNote'])).toBeInTheDocument();
   });
 
@@ -349,12 +255,18 @@ describe('project overview', () => {
 });
 
 describe('project pulse page', () => {
-  it('shows the honest not-connected state and type filters', async () => {
-    renderAt('/projects/p1/pulse', overviewClient());
+  it('filters current activity by event type', async () => {
+    const client = overviewClient();
+    vi.mocked(client.getProjectActivity).mockResolvedValue({ events: [{
+      id: 'one', kind: 'submitted', at: '2026-12-29T12:00:00Z', actor: 'Ревьювер', task_id: 't1',
+    }] });
+    renderAt('/projects/p1/pulse', client);
 
-    await screen.findByText(ru['pp.notConnected']);
+    expect(await screen.findByRole('link', { name: ru['structure.event.submitted'] })).toHaveAttribute('href', '/tasks/t1');
     expect(screen.getByText(ru['pp.subtitle'])).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: ru['po.pulseFilterAll'] })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: ru['po.pulseFilterProposals'] }));
+    expect(await screen.findByText(ru['structure.activityEmpty'])).toBeInTheDocument();
     expect(
       screen.getByRole('tab', { name: ru['po.pulseFilterProposals'] }),
     ).toBeInTheDocument();

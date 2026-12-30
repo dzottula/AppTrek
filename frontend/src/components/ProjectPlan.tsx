@@ -50,6 +50,7 @@ export function ProjectPlan({ projectId }: { projectId: string }) {
   const remaining = active?.content.stages.filter(item => !state.completed[item.stage_id]) ?? [];
   const needsDetail = remaining[2]?.detail === 'outline';
   const cursor = before === undefined ? state.before : before;
+  const targetStage = new URLSearchParams(location.search).get('stage');
 
   async function send(version: PlanVersion, action: 'decisions' | 'advance', fields: object, progressVersion: number) {
     if (busy.current || !reason.trim()) return;
@@ -74,7 +75,9 @@ export function ProjectPlan({ projectId }: { projectId: string }) {
   }
 
   function renderStage(item: PlanStage, current: boolean) {
-    return <li key={item.stage_id}>
+    return <li key={item.stage_id} id={`stage-${item.stage_id}`}
+      className={targetStage === item.stage_id ? 'task-tree-selected' : undefined}
+      ref={node => { if (node && targetStage === item.stage_id) node.scrollIntoView?.({ block: 'nearest' }); }}>
       <strong>{item.goal}</strong>
       {current && <span> · {t('mgplan.currentStage')}</span>}
       {state?.completed[item.stage_id] && <span> · {t('mgplan.stageComplete')}</span>}

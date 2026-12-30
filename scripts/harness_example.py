@@ -109,11 +109,14 @@ def cmd_status(args) -> None:
 
 
 def cmd_claim(args) -> None:
+    body = {"version": args.version}
+    if getattr(args, "work_started", False):
+        body["work_started"] = True
     _print(
         _request(
             "POST",
             f"/api/v1/harness/assignments/{args.assignment_id}/{args.command}",
-            body={"version": args.version},
+            body=body,
             idempotent=True,
         )
     )
@@ -196,6 +199,7 @@ def build_parser() -> argparse.ArgumentParser:
     renew = sub.add_parser("renew", help="extend an active lease at the current revision")
     renew.add_argument("assignment_id")
     renew.add_argument("--version", type=int, required=True)
+    renew.add_argument("--work-started", action="store_true", help="record that execution has begun")
 
     submit = sub.add_parser("submit", help="submit branch and head SHA")
     submit.add_argument("assignment_id")

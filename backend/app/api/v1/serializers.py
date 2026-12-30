@@ -93,6 +93,8 @@ def task_dict(task) -> dict:
         "priority": task.priority,
         "team": task.team,
         "team_revision": task.team_revision,
+        "direction_id": str(task.direction_id) if task.direction_id else None,
+        "parent_task_id": str(task.parent_task_id) if task.parent_task_id else None,
         "acceptance_criteria": task.acceptance_criteria,
         "title": task.title,
         "description": task.description,

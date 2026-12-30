@@ -20,7 +20,9 @@ from app.api.v1 import (
     participants,
     projects,
     repository,
+    strategy_chat,
     system,
+    task_structure,
     tasks,
     tokens,
     votes,
@@ -34,7 +36,9 @@ api_router.include_router(participants.router, tags=["participants"])
 api_router.include_router(projects.router, tags=["projects"])
 api_router.include_router(management.router, tags=["projects"])
 api_router.include_router(management_chat.router, tags=["projects"])
+api_router.include_router(strategy_chat.router, tags=["projects"])
 api_router.include_router(tasks.router, tags=["tasks"])
+api_router.include_router(task_structure.router, tags=["tasks"])
 api_router.include_router(discussions.router, tags=["discussions"])
 api_router.include_router(votes.router, tags=["votes"])
 api_router.include_router(events.router, tags=["events"])

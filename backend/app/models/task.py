@@ -65,8 +65,14 @@ class Task(Base):
             name="ck_task_active_assignee",
         ),
         CheckConstraint("version >= 1", name="ck_task_version_positive"),
+        CheckConstraint(
+            "parent_task_id IS NULL OR parent_task_id <> id",
+            name="ck_task_parent_not_self",
+        ),
         UniqueConstraint("project_id", "number", name="uq_task_project_number"),
         Index("ix_task_project_state", "project_id", "state"),
+        Index("ix_task_direction", "direction_id"),
+        Index("ix_task_parent", "parent_task_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -93,6 +99,16 @@ class Task(Base):
     assignee_participant_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("participant.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    direction_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("direction.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    parent_task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("task.id", ondelete="SET NULL"),
         nullable=True,
     )
     version: Mapped[int] = mapped_column(
