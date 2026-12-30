@@ -8,7 +8,8 @@ import type { StrategyChannel, StrategyTurn } from '../api/types';
 import { I18nProvider } from '../i18n';
 import { ThemeProvider } from '../theme/ThemeProvider';
 import { ru } from '../i18n/ru';
-import { makeApi, makeProject, testParticipant } from '../test-utils';
+import { makeApi, makeColleague, makeProject, testParticipant } from '../test-utils';
+import { portraitForParticipant } from '../shared/ui/portraits';
 
 function renderAt(path: string, client: ReturnType<typeof makeApi>) {
   return render(
@@ -79,11 +80,16 @@ describe('Стратегическая сессия (PRJ-01.4)', () => {
     expect(await screen.findByText('Ответ менеджера по стратегии')).toBeInTheDocument();
     const chat = screen.getByTestId('strategy-chat');
     expect(within(chat).getByText('Цель проекта — запустить MVP')).toBeInTheDocument();
-    expect(within(chat).getByTestId('strategy-participant-lead')).toHaveTextContent('Виктор');
-    expect(within(chat).getByTestId('strategy-participant-advisor')).toHaveTextContent('Лев');
-    expect(within(chat).getAllByText(ru['strategy.role.lead']).length).toBeGreaterThan(0);
-    expect(within(chat).getAllByText(ru['strategy.role.advisor']).length).toBeGreaterThan(0);
+    const lead = within(chat).getByTestId('chat-participant-lead');
+    expect(lead).toHaveTextContent('Виктор');
+    expect(lead).toHaveTextContent(ru['strategy.role.lead']);
+    const advisor = within(chat).getByTestId('chat-participant-advisor');
+    expect(advisor).toHaveTextContent('Лев');
+    expect(advisor).toHaveTextContent(ru['strategy.role.advisor']);
     expect(within(chat).getByLabelText(ru['strategy.message'])).toBeInTheDocument();
+    expect(within(chat).getByTestId('chat-fullscreen')).toBeInTheDocument();
+    expect(within(chat).getByRole('button', { name: ru['projectTab.team'] })).toBeInTheDocument();
+    expect(within(chat).queryByRole('heading', { level: 2 })).not.toBeInTheDocument();
   });
 
   it('отправляет сообщение выбранному советнику и показывает ожидание ответа', async () => {
@@ -99,6 +105,9 @@ describe('Стратегическая сессия (PRJ-01.4)', () => {
     renderAt('/projects/p1/strategy', clientWith({ sendStrategyMessage, getStrategyChannel }));
     await screen.findByText('Ответ менеджера по стратегии');
 
+    const trigger = screen.getByRole('button', { name: `Кому: ${ru['strategy.toAll']}` });
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    await user.click(trigger);
     await user.click(screen.getByRole('button', { name: `${ru['strategy.role.advisor']} · Лев` }));
     await user.type(screen.getByLabelText(ru['strategy.message']), 'Оцени риски архитектуры');
     await user.click(screen.getByRole('button', { name: ru['strategy.send'] }));
@@ -124,9 +133,18 @@ describe('Стратегическая сессия (PRJ-01.4)', () => {
         },
       })),
     }));
-    expect(await screen.findByTestId('strategy-advisor-missing')).toHaveTextContent(ru['strategy.advisorMissing']);
-    expect(screen.getByRole('button', { name: ru['strategy.toAll'] })).toBeDisabled();
-    expect(screen.getByRole('button', { name: `${ru['strategy.role.advisor']} · ${ru['strategy.notAssigned']}` })).toBeDisabled();
+    const advisor = await screen.findByTestId('chat-participant-advisor');
+    expect(advisor).toHaveTextContent(ru['strategy.notAssigned']);
+    expect(within(advisor).getByRole('button', { name: 'Назначить' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: `Кому: ${ru['strategy.role.lead']} · Виктор` }));
+    const menu = await screen.findByRole('group', { name: ru['strategy.addressee'] });
+    const unavailable = within(menu).getAllByRole('button').filter((button) => (button as HTMLButtonElement).disabled);
+    expect(unavailable).toHaveLength(2);
+    expect(unavailable[0]).toHaveTextContent(ru['strategy.toAll']);
+    expect(unavailable[1]).toHaveTextContent(ru['strategy.role.advisor']);
+    expect(unavailable[1]).toHaveTextContent(ru['strategy.notAssigned']);
+    await user.keyboard('{Escape}');
 
     await user.type(screen.getByLabelText(ru['strategy.message']), 'Вопрос менеджеру');
     await user.click(screen.getByRole('button', { name: ru['strategy.send'] }));
@@ -145,5 +163,167 @@ describe('Стратегическая сессия (PRJ-01.4)', () => {
     await user.type(screen.getByLabelText(ru['strategy.message']), 'Ещё сообщение');
     await user.click(screen.getByRole('button', { name: ru['strategy.send'] }));
     expect(await screen.findByRole('alert')).toHaveTextContent(ru['strategy.reason.turn_active']);
+  });
+
+  it('останавливает активный ход и возобновляет заблокированный', async () => {
+    const user = userEvent.setup();
+    const running: StrategyTurn = {
+      id: 'run1', target: 'advisor', generation: 'g1', status: 'running',
+      reason: null, can_resume: false, usage: null,
+    };
+    const blocked: StrategyTurn = {
+      id: 'run2', target: 'lead', generation: 'g2', status: 'blocked',
+      reason: null, can_resume: true, usage: null,
+    };
+    const controlStrategyTurn = vi.fn().mockResolvedValue({});
+    const getStrategyChannel = vi.fn()
+      .mockResolvedValueOnce(channel({ turns: [running] }))
+      .mockResolvedValue(channel({ turns: [blocked] }));
+    renderAt('/projects/p1/strategy', clientWith({ controlStrategyTurn, getStrategyChannel }));
+
+    await user.click(await screen.findByRole('button', { name: ru['mgchat.stop'] }));
+    await waitFor(() => expect(controlStrategyTurn).toHaveBeenCalledWith('p1', 'run1', 'stop', 'g1'));
+
+    await user.click(await screen.findByRole('button', { name: ru['mgchat.resume'] }));
+    await waitFor(() => expect(controlStrategyTurn).toHaveBeenCalledWith('p1', 'run2', 'resume', 'g2'));
+  });
+
+  it('догружает предыдущие сообщения истории', async () => {
+    const user = userEvent.setup();
+    const getStrategyChannel = vi.fn()
+      .mockResolvedValue(channel({ before: 5 }));
+    renderAt('/projects/p1/strategy', clientWith({ getStrategyChannel }));
+    const chat = await screen.findByTestId('strategy-chat');
+    await within(chat).findByText('Ответ менеджера по стратегии');
+
+    await user.click(within(chat).getByTestId('chat-older'));
+    await waitFor(() => expect(getStrategyChannel).toHaveBeenCalledWith('p1', 5));
+  });
+
+  it('не теряет выпавшие из свежей страницы сообщения после «Загрузить ещё»', async () => {
+    const user = userEvent.setup();
+    // Сервер нумерует сообщения подряд; id привязан к сообщению и не меняется.
+    const message = (n: number) => ({
+      id: `m${n}`,
+      number: n,
+      author_participant_id: testParticipant.id,
+      author_name: 'Owner',
+      author_role: 'owner' as const,
+      body: `Сообщение ${n}`,
+      created_at: '2026-12-29T10:00:00Z',
+    });
+    const pageOf = (from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, i) => message(from + i));
+    const channelWith = (messages: ReturnType<typeof pageOf>, before: number | null) =>
+      channel({ messages, before });
+    const numbers = (nodes: HTMLElement[]) => nodes
+      .map(node => Number((node.getAttribute('data-message-id') ?? '').replace(/^m/, '')));
+
+    // Первый опрос — страница 101…150 (before 101). «Загрузить ещё» — 51…100.
+    // После прихода двух ответов свежая страница сдвигается до 103…152:
+    // 101 и 102 выпадают из неё и должны перейти в older.
+    let shifted = false;
+    const getStrategyChannel = vi.fn()
+      .mockImplementation((_projectId: string, before?: number) => {
+        if (before === 101) return Promise.resolve(channelWith(pageOf(51, 100), 51));
+        if (before === 51) return Promise.resolve(channelWith(pageOf(1, 50), null));
+        return Promise.resolve(channelWith(
+          shifted ? pageOf(103, 152) : pageOf(101, 150),
+          shifted ? 103 : 101,
+        ));
+      });
+    renderAt('/projects/p1/strategy', clientWith({ getStrategyChannel }));
+    const chat = await screen.findByTestId('strategy-chat');
+    await within(chat).findByText('Сообщение 101');
+    await within(chat).findByText('Сообщение 150');
+
+    // «Загрузить ещё»: подгружается 51…100, в ленте 51…150.
+    await user.click(within(chat).getByTestId('chat-older'));
+    await waitFor(() => expect(getStrategyChannel).toHaveBeenCalledWith('p1', 101));
+    await within(chat).findByText('Сообщение 51');
+    expect(within(chat).getByTestId('chat-message-m150')).toBeInTheDocument();
+
+    // Новые ответы сдвигают свежую страницу: 101 и 102 не должны пропасть.
+    shifted = true;
+    await waitFor(() => expect(within(chat).getByTestId('chat-message-m152')).toBeInTheDocument(), { timeout: 8000 });
+    const ids = within(chat).getAllByTestId(/^chat-message-m/).map(node => node.getAttribute('data-message-id'));
+    // Лента непрерывна: 51…152, по одному узлу на id (дедупликация).
+    expect(ids).toHaveLength(102);
+    expect(new Set(ids).size).toBe(102);
+    expect(numbers(within(chat).getAllByTestId(/^chat-message-m/)))
+      .toEqual(Array.from({ length: 102 }, (_, i) => 51 + i));
+
+    // Повторный «Загрузить ещё» использует курсор 51 и отдаёт 1…50.
+    await user.click(within(chat).getByTestId('chat-older'));
+    await waitFor(() => expect(getStrategyChannel).toHaveBeenCalledWith('p1', 51));
+    await within(chat).findByText('Сообщение 1');
+    const full = within(chat).getAllByTestId(/^chat-message-m/).map(node => node.getAttribute('data-message-id'));
+    expect(full).toHaveLength(152);
+    expect(new Set(full).size).toBe(152);
+    expect(numbers(within(chat).getAllByTestId(/^chat-message-m/)))
+      .toEqual(Array.from({ length: 152 }, (_, i) => 1 + i));
+  });
+
+  it('показывает технические сведения последнего ответа', async () => {
+    const used: StrategyTurn = {
+      id: 'run3', target: 'lead', generation: 'g3', status: 'completed',
+      reason: null, can_resume: false,
+      usage: { prompt_tokens: 12, completion_tokens: 34, cost_amount: '0.010000', currency: 'USD', cost_unknown: false },
+    };
+    renderAt('/projects/p1/strategy', clientWith({
+      getStrategyChannel: vi.fn().mockResolvedValue(channel({ turns: [used] })),
+    }));
+    const technical = await screen.findByTestId('chat-technical');
+    expect(technical).toHaveTextContent(ru['mgchat.tokens']);
+    expect(technical).toHaveTextContent('12 / 34');
+  });
+
+  it('предупреждает, что менеджер проекта — человек', async () => {
+    renderAt('/projects/p1/strategy', clientWith({
+      getStrategyChannel: vi.fn().mockResolvedValue(channel({
+        participants: {
+          lead: { ...channel().participants.lead, reason: 'human_participant' },
+          advisor: channel().participants.advisor,
+        },
+      })),
+    }));
+    const note = await screen.findByRole('note');
+    expect(note).toHaveTextContent(ru['strategy.humanLead']);
+  });
+
+  it('берёт портрет участника в чате из portrait_path коллеги (UX-01.1)', async () => {
+    const listColleagues = vi.fn().mockResolvedValue([
+      makeColleague({
+        id: 'col-lead', name: 'Елена Крылова', handle: 'elena',
+        portrait_path: '/portraits/p11.webp', participant_id: 'lead1',
+      }),
+    ]);
+    renderAt('/projects/p1/strategy', clientWith({ listColleagues }));
+    const chat = await screen.findByTestId('strategy-chat');
+    await within(chat).findByText('Ответ менеджера по стратегии');
+
+    await waitFor(() => expect(listColleagues).toHaveBeenCalled());
+    const lead = within(chat).getByTestId('chat-participant-lead');
+    await waitFor(() => {
+      expect(lead.querySelector('img')?.getAttribute('src')).toBe('/portraits/p11.webp');
+    });
+    // Портрет автора сообщения совпадает с портретом того же коллеги в панели.
+    const author = within(chat).getByTestId('chat-message-m2');
+    expect(author.querySelector('img')?.getAttribute('src')).toBe('/portraits/p11.webp');
+  });
+
+  it('работает с прежним портретом-хэшем, если каталог коллег не загрузился', async () => {
+    const listColleagues = vi.fn().mockRejectedValue(new Error('colleagues denied'));
+    renderAt('/projects/p1/strategy', clientWith({ listColleagues }));
+    const chat = await screen.findByTestId('strategy-chat');
+    await within(chat).findByText('Ответ менеджера по стратегии');
+
+    expect(chat).toHaveTextContent('Цель проекта — запустить MVP');
+    expect(within(chat).queryByRole('alert')).not.toBeInTheDocument();
+    const lead = within(chat).getByTestId('chat-participant-lead');
+    await waitFor(() => {
+      expect(lead.querySelector('img')?.getAttribute('src'))
+        .toBe(portraitForParticipant({ id: 'lead1', kind: 'internal' }));
+    });
   });
 });

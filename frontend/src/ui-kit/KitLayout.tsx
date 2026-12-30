@@ -11,6 +11,7 @@ const KIT_NAV = [
   { to: '/ui-kit/team', label: 'Команда', end: false },
   { to: '/ui-kit/settings', label: 'Настройки', end: false },
   { to: '/ui-kit/panel', label: 'Контекстная панель', end: false },
+  { to: '/ui-kit/chat', label: 'Чат', end: false },
 ];
 
 export function KitLayout() {

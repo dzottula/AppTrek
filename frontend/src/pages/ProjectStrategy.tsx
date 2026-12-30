@@ -62,15 +62,13 @@ export function ProjectStrategy() {
   }, (event) => event.project_id === id
     && (event.type === 'project.management_changed' || event.type === 'management.channel_changed'));
 
+  useEffect(() => {
+    document.documentElement.classList.add('apptrek-chat-page');
+    return () => { document.documentElement.classList.remove('apptrek-chat-page'); };
+  }, []);
+
   return (
     <div className="stack" data-testid="project-strategy-tab">
-      <div className="row-head">
-        <div>
-          <h2>{t('ptab.strategyTitle')}</h2>
-          <p className="muted">{t('ptab.strategySubtitle')}</p>
-        </div>
-      </div>
-
       {loading && !project && !error ? <LoadingState label={t('common.loading')} /> : null}
 
       {!loading && !project ? (

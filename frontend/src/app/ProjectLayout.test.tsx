@@ -128,7 +128,7 @@ describe('project card (PRJ-01.2)', () => {
 
     const tab = await screen.findByTestId('project-strategy-tab');
     expect(await screen.findByTestId('strategy-chat')).toBeInTheDocument();
-    expect(within(tab).getByText(ru['strategy.leadMissing'])).toBeInTheDocument();
+    expect(await within(tab).findByTestId('chat-participant-lead')).toHaveTextContent(ru['strategy.notAssigned']);
   });
 
   it('connects the Knowledge tab to the project documents and keeps the old documents URL', async () => {
