@@ -79,11 +79,16 @@ describe('Стратегическая сессия (PRJ-01.4)', () => {
     expect(await screen.findByText('Ответ менеджера по стратегии')).toBeInTheDocument();
     const chat = screen.getByTestId('strategy-chat');
     expect(within(chat).getByText('Цель проекта — запустить MVP')).toBeInTheDocument();
-    expect(within(chat).getByTestId('strategy-participant-lead')).toHaveTextContent('Виктор');
-    expect(within(chat).getByTestId('strategy-participant-advisor')).toHaveTextContent('Лев');
-    expect(within(chat).getAllByText(ru['strategy.role.lead']).length).toBeGreaterThan(0);
-    expect(within(chat).getAllByText(ru['strategy.role.advisor']).length).toBeGreaterThan(0);
+    const lead = within(chat).getByTestId('chat-participant-lead');
+    expect(lead).toHaveTextContent('Виктор');
+    expect(lead).toHaveTextContent(ru['strategy.role.lead']);
+    const advisor = within(chat).getByTestId('chat-participant-advisor');
+    expect(advisor).toHaveTextContent('Лев');
+    expect(advisor).toHaveTextContent(ru['strategy.role.advisor']);
     expect(within(chat).getByLabelText(ru['strategy.message'])).toBeInTheDocument();
+    expect(within(chat).getByTestId('chat-fullscreen')).toBeInTheDocument();
+    expect(within(chat).getByRole('button', { name: ru['projectTab.team'] })).toBeInTheDocument();
+    expect(within(chat).queryByRole('heading', { level: 2 })).not.toBeInTheDocument();
   });
 
   it('отправляет сообщение выбранному советнику и показывает ожидание ответа', async () => {
@@ -99,6 +104,9 @@ describe('Стратегическая сессия (PRJ-01.4)', () => {
     renderAt('/projects/p1/strategy', clientWith({ sendStrategyMessage, getStrategyChannel }));
     await screen.findByText('Ответ менеджера по стратегии');
 
+    const trigger = screen.getByRole('button', { name: `Кому: ${ru['strategy.toAll']}` });
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    await user.click(trigger);
     await user.click(screen.getByRole('button', { name: `${ru['strategy.role.advisor']} · Лев` }));
     await user.type(screen.getByLabelText(ru['strategy.message']), 'Оцени риски архитектуры');
     await user.click(screen.getByRole('button', { name: ru['strategy.send'] }));
@@ -124,9 +132,18 @@ describe('Стратегическая сессия (PRJ-01.4)', () => {
         },
       })),
     }));
-    expect(await screen.findByTestId('strategy-advisor-missing')).toHaveTextContent(ru['strategy.advisorMissing']);
-    expect(screen.getByRole('button', { name: ru['strategy.toAll'] })).toBeDisabled();
-    expect(screen.getByRole('button', { name: `${ru['strategy.role.advisor']} · ${ru['strategy.notAssigned']}` })).toBeDisabled();
+    const advisor = await screen.findByTestId('chat-participant-advisor');
+    expect(advisor).toHaveTextContent(ru['strategy.notAssigned']);
+    expect(within(advisor).getByRole('button', { name: 'Назначить' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: `Кому: ${ru['strategy.role.lead']} · Виктор` }));
+    const menu = await screen.findByRole('group', { name: ru['strategy.addressee'] });
+    const unavailable = within(menu).getAllByRole('button').filter((button) => (button as HTMLButtonElement).disabled);
+    expect(unavailable).toHaveLength(2);
+    expect(unavailable[0]).toHaveTextContent(ru['strategy.toAll']);
+    expect(unavailable[1]).toHaveTextContent(ru['strategy.role.advisor']);
+    expect(unavailable[1]).toHaveTextContent(ru['strategy.notAssigned']);
+    await user.keyboard('{Escape}');
 
     await user.type(screen.getByLabelText(ru['strategy.message']), 'Вопрос менеджеру');
     await user.click(screen.getByRole('button', { name: ru['strategy.send'] }));
@@ -145,5 +162,67 @@ describe('Стратегическая сессия (PRJ-01.4)', () => {
     await user.type(screen.getByLabelText(ru['strategy.message']), 'Ещё сообщение');
     await user.click(screen.getByRole('button', { name: ru['strategy.send'] }));
     expect(await screen.findByRole('alert')).toHaveTextContent(ru['strategy.reason.turn_active']);
+  });
+
+  it('останавливает активный ход и возобновляет заблокированный', async () => {
+    const user = userEvent.setup();
+    const running: StrategyTurn = {
+      id: 'run1', target: 'advisor', generation: 'g1', status: 'running',
+      reason: null, can_resume: false, usage: null,
+    };
+    const blocked: StrategyTurn = {
+      id: 'run2', target: 'lead', generation: 'g2', status: 'blocked',
+      reason: null, can_resume: true, usage: null,
+    };
+    const controlStrategyTurn = vi.fn().mockResolvedValue({});
+    const getStrategyChannel = vi.fn()
+      .mockResolvedValueOnce(channel({ turns: [running] }))
+      .mockResolvedValue(channel({ turns: [blocked] }));
+    renderAt('/projects/p1/strategy', clientWith({ controlStrategyTurn, getStrategyChannel }));
+
+    await user.click(await screen.findByRole('button', { name: ru['mgchat.stop'] }));
+    await waitFor(() => expect(controlStrategyTurn).toHaveBeenCalledWith('p1', 'run1', 'stop', 'g1'));
+
+    await user.click(await screen.findByRole('button', { name: ru['mgchat.resume'] }));
+    await waitFor(() => expect(controlStrategyTurn).toHaveBeenCalledWith('p1', 'run2', 'resume', 'g2'));
+  });
+
+  it('догружает предыдущие сообщения истории', async () => {
+    const user = userEvent.setup();
+    const getStrategyChannel = vi.fn()
+      .mockResolvedValue(channel({ before: 5 }));
+    renderAt('/projects/p1/strategy', clientWith({ getStrategyChannel }));
+    const chat = await screen.findByTestId('strategy-chat');
+    await within(chat).findByText('Ответ менеджера по стратегии');
+
+    await user.click(within(chat).getByTestId('chat-older'));
+    await waitFor(() => expect(getStrategyChannel).toHaveBeenCalledWith('p1', 5));
+  });
+
+  it('показывает технические сведения последнего ответа', async () => {
+    const used: StrategyTurn = {
+      id: 'run3', target: 'lead', generation: 'g3', status: 'completed',
+      reason: null, can_resume: false,
+      usage: { prompt_tokens: 12, completion_tokens: 34, cost_amount: '0.010000', currency: 'USD', cost_unknown: false },
+    };
+    renderAt('/projects/p1/strategy', clientWith({
+      getStrategyChannel: vi.fn().mockResolvedValue(channel({ turns: [used] })),
+    }));
+    const technical = await screen.findByTestId('chat-technical');
+    expect(technical).toHaveTextContent(ru['mgchat.tokens']);
+    expect(technical).toHaveTextContent('12 / 34');
+  });
+
+  it('предупреждает, что менеджер проекта — человек', async () => {
+    renderAt('/projects/p1/strategy', clientWith({
+      getStrategyChannel: vi.fn().mockResolvedValue(channel({
+        participants: {
+          lead: { ...channel().participants.lead, reason: 'human_participant' },
+          advisor: channel().participants.advisor,
+        },
+      })),
+    }));
+    const note = await screen.findByRole('note');
+    expect(note).toHaveTextContent(ru['strategy.humanLead']);
   });
 });
