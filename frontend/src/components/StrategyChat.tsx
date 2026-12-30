@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ApiError, managementChat } from '../api/client';
 import { describeApiError } from '../api/errors';
-import type { Project, StrategyChannel } from '../api/types';
+import type { Colleague, Project, StrategyChannel } from '../api/types';
 import { useApiClient, useAuth } from '../auth/AuthProvider';
 import { useI18n } from '../i18n';
 import { useManagementUpdates } from '../realtime/EventStreamProvider';
@@ -26,6 +26,7 @@ export function StrategyChat({ project }: { project: Project }) {
   const me = useAuth().session?.participant.id;
   const projectId = project.id;
   const [data, setData] = useState<StrategyChannel>();
+  const [colleagues, setColleagues] = useState<Colleague[]>([]);
   const [older, setOlder] = useState<StrategyChannel['messages']>([]);
   const [cursor, setCursor] = useState<number | null>();
   const [draft, setDraft] = useState('');
@@ -75,6 +76,17 @@ export function StrategyChat({ project }: { project: Project }) {
     const timer = window.setInterval(() => void poll(), 2500);
     return () => { ++generation.current; pollRef.current = () => {}; window.clearInterval(timer); };
   }, [refresh]);
+
+  // Портрет коллеги один во всех представлениях (UX-01.1): каталог коллег —
+  // единственный источник `portrait_path`. Ошибка загрузки каталога не показывается
+  // и не ломает канал: чат продолжает работать на резервном хэше по participant_id.
+  useEffect(() => {
+    let alive = true;
+    client.listColleagues()
+      .then((list) => { if (alive) setColleagues(list); })
+      .catch(() => { if (alive) setColleagues([]); });
+    return () => { alive = false; };
+  }, [client, projectId]);
 
   useEffect(() => {
     if (!data || picked) return;
@@ -147,6 +159,7 @@ export function StrategyChat({ project }: { project: Project }) {
     return <AppTrekChat
       model={buildStrategyChatModel({
         channel: { ...data, messages: timeline },
+        colleagues,
         me,
         lang,
         t,

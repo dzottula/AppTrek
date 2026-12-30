@@ -1,5 +1,11 @@
 import { describeReason } from '../api/errors';
-import type { StrategyChannel, StrategyParticipant, StrategyTarget, StrategyTurn } from '../api/types';
+import type {
+  Colleague,
+  StrategyChannel,
+  StrategyParticipant,
+  StrategyTarget,
+  StrategyTurn,
+} from '../api/types';
 import type { TranslationKey } from '../i18n/ru';
 import {
   chatStrings,
@@ -43,6 +49,12 @@ export const STRATEGY_ACTIVE_STATUSES: StrategyTurn['status'][] = [
 
 export interface StrategyChatModelInput {
   channel: StrategyChannel;
+  /**
+   * Каталог коллег: единственный источник портрета для ИИ-участников
+   * («один коллега — один портрет», UX-01.1). Без него портрет подбирается
+   * хэшем по participant_id — прежнее поведение.
+   */
+  colleagues?: Colleague[];
   me?: string;
   lang: ChatLang;
   t: (key: TranslationKey) => string;
@@ -65,7 +77,7 @@ export interface StrategyChatModelInput {
  * переводит канал стратегии в модель AppTrekChat без React, хуков и сети.
  */
 export function buildStrategyChatModel(input: StrategyChatModelInput): ChatModel {
-  const { channel, me, lang, t, target, pending, actionError } = input;
+  const { channel, colleagues, me, lang, t, target, pending, actionError } = input;
   const s = chatStrings(lang);
   const { lead, advisor } = channel.participants;
 
@@ -74,7 +86,10 @@ export function buildStrategyChatModel(input: StrategyChatModelInput): ChatModel
 
   const portraitOf = (person: StrategyParticipant): string | undefined =>
     person.participant_id
-      ? portraitForParticipant({ id: person.participant_id, kind: person.kind ?? 'internal' })
+      ? portraitForParticipant(
+          { id: person.participant_id, kind: person.kind ?? 'internal' },
+          colleagues,
+        )
       : undefined;
 
   const reasonText = (person: StrategyParticipant): string | null =>
@@ -129,10 +144,10 @@ export function buildStrategyChatModel(input: StrategyChatModelInput): ChatModel
           id: message.author_participant_id,
           name,
           role,
-          portrait: portraitForParticipant({
-            id: message.author_participant_id,
-            kind: kindOf(message.author_participant_id),
-          }),
+          portrait: portraitForParticipant(
+            { id: message.author_participant_id, kind: kindOf(message.author_participant_id) },
+            colleagues,
+          ),
           kind: 'colleague' as const,
         };
     return {

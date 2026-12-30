@@ -8,7 +8,8 @@ import type { StrategyChannel, StrategyTurn } from '../api/types';
 import { I18nProvider } from '../i18n';
 import { ThemeProvider } from '../theme/ThemeProvider';
 import { ru } from '../i18n/ru';
-import { makeApi, makeProject, testParticipant } from '../test-utils';
+import { makeApi, makeColleague, makeProject, testParticipant } from '../test-utils';
+import { portraitForParticipant } from '../shared/ui/portraits';
 
 function renderAt(path: string, client: ReturnType<typeof makeApi>) {
   return render(
@@ -224,5 +225,41 @@ describe('Стратегическая сессия (PRJ-01.4)', () => {
     }));
     const note = await screen.findByRole('note');
     expect(note).toHaveTextContent(ru['strategy.humanLead']);
+  });
+
+  it('берёт портрет участника в чате из portrait_path коллеги (UX-01.1)', async () => {
+    const listColleagues = vi.fn().mockResolvedValue([
+      makeColleague({
+        id: 'col-lead', name: 'Елена Крылова', handle: 'elena',
+        portrait_path: '/portraits/p11.webp', participant_id: 'lead1',
+      }),
+    ]);
+    renderAt('/projects/p1/strategy', clientWith({ listColleagues }));
+    const chat = await screen.findByTestId('strategy-chat');
+    await within(chat).findByText('Ответ менеджера по стратегии');
+
+    await waitFor(() => expect(listColleagues).toHaveBeenCalled());
+    const lead = within(chat).getByTestId('chat-participant-lead');
+    await waitFor(() => {
+      expect(lead.querySelector('img')?.getAttribute('src')).toBe('/portraits/p11.webp');
+    });
+    // Портрет автора сообщения совпадает с портретом того же коллеги в панели.
+    const author = within(chat).getByTestId('chat-message-m2');
+    expect(author.querySelector('img')?.getAttribute('src')).toBe('/portraits/p11.webp');
+  });
+
+  it('работает с прежним портретом-хэшем, если каталог коллег не загрузился', async () => {
+    const listColleagues = vi.fn().mockRejectedValue(new Error('colleagues denied'));
+    renderAt('/projects/p1/strategy', clientWith({ listColleagues }));
+    const chat = await screen.findByTestId('strategy-chat');
+    await within(chat).findByText('Ответ менеджера по стратегии');
+
+    expect(chat).toHaveTextContent('Цель проекта — запустить MVP');
+    expect(within(chat).queryByRole('alert')).not.toBeInTheDocument();
+    const lead = within(chat).getByTestId('chat-participant-lead');
+    await waitFor(() => {
+      expect(lead.querySelector('img')?.getAttribute('src'))
+        .toBe(portraitForParticipant({ id: 'lead1', kind: 'internal' }));
+    });
   });
 });

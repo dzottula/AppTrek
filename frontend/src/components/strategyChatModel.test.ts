@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { StrategyChannel, StrategyParticipant, StrategyTurn } from '../api/types';
 import { ru, type TranslationKey } from '../i18n/ru';
 import { portraitForParticipant } from '../shared/ui/portraits';
+import { makeColleague } from '../test-utils';
 import {
   buildStrategyChatModel,
   STRATEGY_ACTIVE_STATUSES,
@@ -301,5 +302,34 @@ describe('buildStrategyChatModel', () => {
     expect(model.error).toBeNull();
     model.onRetry?.();
     expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('берёт портрет из portrait_path коллеги и для панели, и для автора сообщения', () => {
+    const colleagues = [
+      makeColleague({
+        id: 'col-lead', name: 'Елена Крылова', handle: 'elena',
+        portrait_path: '/portraits/p11.webp', participant_id: 'lead1',
+      }),
+    ];
+    const model = buildStrategyChatModel(input({
+      colleagues,
+      channel: makeChannel({
+        messages: [
+          { id: 'm1', author_participant_id: 'lead1', author_name: 'Елена Крылова',
+            author_role: 'lead', body: 'план', created_at: null },
+          { id: 'm2', author_participant_id: 'ghost', author_name: 'Без каталога',
+            author_role: 'member', body: 'сирота', created_at: null },
+        ],
+      }),
+    }));
+
+    const [lead] = model.participants;
+    expect(lead.portrait).toBe('/portraits/p11.webp');
+
+    const [author, ghost] = model.messages;
+    expect(author.author?.portrait).toBe('/portraits/p11.webp');
+    // Участник вне каталога коллег остаётся на резервном хэше по participant_id.
+    expect(ghost.author?.portrait).toBe(portraitForParticipant({ id: 'ghost', kind: 'internal' }));
+    expect(ghost.author?.portrait).not.toBe('/portraits/p11.webp');
   });
 });
