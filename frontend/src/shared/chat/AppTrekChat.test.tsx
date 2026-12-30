@@ -3,8 +3,8 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { I18nProvider } from '../../i18n';
 import { ThemeProvider } from '../../theme/ThemeProvider';
-import { AppTrekChat, shouldSendOnKeyDown } from './AppTrekChat';
-import type { AppTrekChatProps, ChatModel } from './types';
+import { AppTrekChat, classifyFeedChange, shouldSendOnKeyDown } from './AppTrekChat';
+import type { AppTrekChatProps, ChatMessageItem, ChatModel } from './types';
 
 // Vitest по умолчанию не подключает CSS (css: false), поэтому `?raw`/`?inline`
 // приходят пустыми: читаем chat.css с диска. @types/node в проект не входит
@@ -57,6 +57,162 @@ function baseModel(overrides: Partial<ChatModel> = {}): ChatModel {
     messages: [],
     ...overrides,
   };
+}
+
+/* ---------- Геометрия прокрутки для jsdom (CR-02) ---------- */
+
+const rowHeights = new Map<string, number>();
+
+function messageAt(id: string, order: number, height = 60): ChatMessageItem {
+  rowHeights.set(id, height);
+  return {
+    id,
+    author: colleague,
+    body: `Сообщение ${id}`,
+    createdAt: new Date(2026, 11, 30, 10, 0, order).toISOString(),
+  };
+}
+
+function setRowHeight(id: string, height: number) {
+  rowHeights.set(id, height);
+}
+
+/**
+ * jsdom не считает раскладку: подменяем scrollHeight/clientHeight/scrollTop
+ * у контейнера прокрутки и геометрию сообщений (getBoundingClientRect +
+ * offsetTop), чтобы проверить алгебру сохранения позиции чтения. Всё живёт
+ * только на время теста (restore() в finally).
+ */
+function installScrollHarness(options: { clientHeight: number; rowHeight?: number }) {
+  const clientHeight = options.clientHeight;
+  const defaultRow = options.rowHeight ?? 60;
+  const proto = HTMLElement.prototype;
+  const originalScrollHeight = Object.getOwnPropertyDescriptor(proto, 'scrollHeight');
+  const originalClientHeight = Object.getOwnPropertyDescriptor(proto, 'clientHeight');
+  const originalScrollTop = Object.getOwnPropertyDescriptor(proto, 'scrollTop');
+  const originalRect = proto.getBoundingClientRect;
+  const originalOffsetTop = Object.getOwnPropertyDescriptor(proto, 'offsetTop');
+  const originalOffsetParent = Object.getOwnPropertyDescriptor(proto, 'offsetParent');
+  const scrollTops = new WeakMap<HTMLElement, number>();
+
+  const isScroller = (node: HTMLElement) => node.classList.contains('apptrek-chat__body');
+  const rowElements = (node: HTMLElement) => Array.from(node.querySelectorAll<HTMLElement>('[data-message-id]'));
+  const heightOf = (node: HTMLElement) => rowHeights.get(node.getAttribute('data-message-id') ?? '') ?? defaultRow;
+  const scrollerOf = (node: HTMLElement) => node.closest('.apptrek-chat__body') as HTMLElement | null;
+  /** Смещение строки внутри колонки `.apptrek-chat__thread` = сумма высот предыдущих строк. */
+  const offsetInThread = (node: HTMLElement): number => {
+    const thread = node.closest('.apptrek-chat__thread') as HTMLElement | null;
+    if (!thread) {
+      return 0;
+    }
+    let offset = 0;
+    for (const row of rowElements(thread)) {
+      if (row === node) {
+        return offset;
+      }
+      offset += heightOf(row);
+    }
+    return offset;
+  };
+
+  Object.defineProperty(proto, 'scrollHeight', {
+    configurable: true,
+    get(this: HTMLElement) {
+      if (!isScroller(this)) {
+        return 0;
+      }
+      let total = 0;
+      for (const row of rowElements(this)) {
+        total += heightOf(row);
+      }
+      return Math.max(total, clientHeight);
+    },
+  });
+  Object.defineProperty(proto, 'clientHeight', {
+    configurable: true,
+    get(this: HTMLElement) {
+      return isScroller(this) ? clientHeight : 0;
+    },
+  });
+  Object.defineProperty(proto, 'scrollTop', {
+    configurable: true,
+    get(this: HTMLElement) {
+      return scrollTops.get(this) ?? 0;
+    },
+    set(this: HTMLElement, value: number) {
+      scrollTops.set(this, value);
+    },
+  });
+  Object.defineProperty(proto, 'offsetTop', {
+    configurable: true,
+    get(this: HTMLElement) {
+      if (this.hasAttribute('data-message-id')) {
+        return offsetInThread(this);
+      }
+      // Колонка — координатное начало для рядов: её смещение нулевое.
+      return 0;
+    },
+  });
+  Object.defineProperty(proto, 'offsetParent', {
+    configurable: true,
+    get(this: HTMLElement) {
+      // В jsdom offsetParent всегда null; для рядов и колонки отдаём их родителя,
+      // чтобы app поднимался по offsetTop до контейнера прокрутки.
+      if (this.hasAttribute('data-message-id') || this.classList.contains('apptrek-chat__thread')) {
+        return this.parentElement;
+      }
+      return null;
+    },
+  });
+  proto.getBoundingClientRect = function rect(this: HTMLElement) {
+    const make = (top: number, height: number) =>
+      ({
+        top,
+        bottom: top + height,
+        left: 0,
+        right: 100,
+        width: 100,
+        height,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    if (isScroller(this)) {
+      return make(0, clientHeight);
+    }
+    if (this.hasAttribute('data-message-id')) {
+      const scroller = scrollerOf(this);
+      const top = offsetInThread(this) - (scroller ? scrollTops.get(scroller) ?? 0 : 0);
+      return make(top, heightOf(this));
+    }
+    if (this === document.documentElement || this.tagName === 'BODY') {
+      return make(0, clientHeight);
+    }
+    return make(0, 0);
+  };
+
+  return {
+    restore() {
+      if (originalScrollHeight) Object.defineProperty(proto, 'scrollHeight', originalScrollHeight);
+      if (originalClientHeight) Object.defineProperty(proto, 'clientHeight', originalClientHeight);
+      if (originalScrollTop) Object.defineProperty(proto, 'scrollTop', originalScrollTop);
+      if (originalOffsetTop) Object.defineProperty(proto, 'offsetTop', originalOffsetTop);
+      if (originalOffsetParent) Object.defineProperty(proto, 'offsetParent', originalOffsetParent);
+      proto.getBoundingClientRect = originalRect;
+      rowHeights.clear();
+    },
+  };
+}
+
+/** Верх сообщения в координатах вьюпорта: реальный getBoundingClientRect. */
+function elementViewportTop(container: HTMLElement, id: string): number {
+  const node = Array.from(container.querySelectorAll<HTMLElement>('[data-message-id]')).find(
+    (item) => item.getAttribute('data-message-id') === id,
+  );
+  if (!node) {
+    throw new Error(`сообщение ${id} не найдено`);
+  }
+  return node.getBoundingClientRect().top;
 }
 
 beforeEach(() => {
@@ -528,6 +684,227 @@ describe('AppTrekChat', () => {
       expect(execCommand).not.toHaveBeenCalled();
     } finally {
       Object.defineProperty(document, 'execCommand', { value: originalExec, configurable: true });
+    }
+  });
+
+  it('83. классифицирует изменение ленты по идентификаторам', () => {
+    expect(classifyFeedChange([], ['a'])).toBe('reset');
+    expect(classifyFeedChange(['a', 'b'], ['a', 'b', 'c'])).toBe('append');
+    expect(classifyFeedChange(['a', 'b'], ['x', 'y', 'a', 'b'])).toBe('prepend');
+    expect(classifyFeedChange(['a', 'b'], ['a', 'b'])).toBe('growth');
+    expect(classifyFeedChange(['a', 'b'], ['b'])).toBe('reset');
+    expect(classifyFeedChange(['a', 'b'], ['c', 'd', 'e'])).toBe('reset');
+    expect(classifyFeedChange(['a', 'b'], ['b', 'a', 'c'])).toBe('reset');
+    expect(classifyFeedChange(['a', 'b'], [])).toBe('reset');
+  });
+
+  it('84. append у нижнего края прокручивает к новому сообщению, при чтении истории не двигает', async () => {
+    const harness = installScrollHarness({ clientHeight: 300, rowHeight: 100 });
+    try {
+      const first = [messageAt('a1', 0, 400), messageAt('a2', 1, 400)];
+      const { rerender } = renderChat({
+        model: baseModel({ messages: first }),
+      });
+      const body = screen.getByTestId('chat').querySelector('.apptrek-chat__body') as HTMLDivElement;
+      // Прокрутка вниз: пользователь у нижнего края.
+      body.scrollTop = body.scrollHeight - body.clientHeight;
+      fireEvent.scroll(body);
+      await act(async () => {});
+
+      rerender(
+        <I18nProvider>
+          <ThemeProvider>
+            <AppTrekChat
+              testId="chat"
+              model={baseModel({ messages: [...first, messageAt('a3', 2)] })}
+            />
+          </ThemeProvider>
+        </I18nProvider>,
+      );
+      await act(async () => {});
+      expect(body.scrollTop).toBe(body.scrollHeight);
+      expect(document.querySelectorAll('.apptrek-chat__jump')).toHaveLength(0);
+
+      // Пользователь читает историю: далеко от нижнего края.
+      body.scrollTop = 120;
+      fireEvent.scroll(body);
+      await act(async () => {});
+      expect(document.querySelectorAll('.apptrek-chat__jump')).toHaveLength(1);
+
+      rerender(
+        <I18nProvider>
+          <ThemeProvider>
+            <AppTrekChat
+              testId="chat"
+              model={baseModel({
+                messages: [...first, messageAt('a3', 2), messageAt('a4', 3)],
+              })}
+            />
+          </ThemeProvider>
+        </I18nProvider>,
+      );
+      await act(async () => {});
+      // Позиция чтения сохранена, кнопка перехода к последним остаётся.
+      expect(body.scrollTop).toBe(120);
+      expect(document.querySelectorAll('.apptrek-chat__jump')).toHaveLength(1);
+    } finally {
+      harness.restore();
+    }
+  });
+
+  it('85. prepend сохраняет позицию чтения: scrollTop растёт на прирост высоты сверху', async () => {
+    const harness = installScrollHarness({ clientHeight: 300, rowHeight: 100 });
+    try {
+      const initial = [messageAt('m1', 0, 400), messageAt('m2', 1, 400), messageAt('m3', 2, 400)];
+      const { rerender } = renderChat({ model: baseModel({ messages: initial }) });
+      const body = screen.getByTestId('chat').querySelector('.apptrek-chat__body') as HTMLDivElement;
+      body.scrollTop = 200;
+      fireEvent.scroll(body);
+      await act(async () => {});
+      const before = body.scrollTop;
+      const beforeHeight = body.scrollHeight;
+      const beforeAnchor = elementViewportTop(body, 'm1');
+
+      const older = [messageAt('m0', -1, 400), messageAt('m00', -2, 400)];
+      const next = [...older, ...initial];
+      rerender(
+        <I18nProvider>
+          <ThemeProvider>
+            <AppTrekChat testId="chat" model={baseModel({ messages: next })} />
+          </ThemeProvider>
+        </I18nProvider>,
+      );
+      await act(async () => {});
+      const addedHeight = body.scrollHeight - beforeHeight;
+      expect(addedHeight).toBeGreaterThan(0);
+      // Якорь — прежнее первое сообщение: его верх остался на том же месте экрана.
+      expect(elementViewportTop(body, 'm1')).toBe(beforeAnchor);
+      expect(body.scrollTop).toBe(before + addedHeight);
+    } finally {
+      harness.restore();
+    }
+  });
+
+  it('86. рост высоты без смены состава: у нижнего края остаёмся внизу, иначе позиция прежняя', async () => {
+    const harness = installScrollHarness({ clientHeight: 300, rowHeight: 100 });
+    try {
+      const messages = [messageAt('g1', 0, 200), messageAt('g2', 1, 200)];
+      const { rerender } = renderChat({ model: baseModel({ messages }) });
+      const body = screen.getByTestId('chat').querySelector('.apptrek-chat__body') as HTMLDivElement;
+      body.scrollTop = body.scrollHeight - body.clientHeight;
+      fireEvent.scroll(body);
+      await act(async () => {});
+      // Контент вырос (догрузился Markdown), состав прежний.
+      setRowHeight('g2', 420);
+      rerender(
+        <I18nProvider>
+          <ThemeProvider>
+            <AppTrekChat testId="chat" model={baseModel({ messages: [...messages] })} />
+          </ThemeProvider>
+        </I18nProvider>,
+      );
+      await act(async () => {});
+      expect(body.scrollTop).toBe(body.scrollHeight);
+
+      // Теперь читаем историю — рост контента не должен двигать прокрутку.
+      body.scrollTop = 50;
+      fireEvent.scroll(body);
+      await act(async () => {});
+      setRowHeight('g1', 380);
+      rerender(
+        <I18nProvider>
+          <ThemeProvider>
+            <AppTrekChat testId="chat" model={baseModel({ messages: [...messages] })} />
+          </ThemeProvider>
+        </I18nProvider>,
+      );
+      await act(async () => {});
+      expect(body.scrollTop).toBe(50);
+    } finally {
+      harness.restore();
+    }
+  });
+
+  it('87. сброс/замена ленты прилипает к низу; длинная переписка (100+ сообщений)', async () => {
+    const harness = installScrollHarness({ clientHeight: 300, rowHeight: 100 });
+    try {
+      const initial = [messageAt('r1', 0, 200), messageAt('r2', 1, 200), messageAt('r3', 2, 200)];
+      const { rerender } = renderChat({ model: baseModel({ messages: initial }) });
+      const body = screen.getByTestId('chat').querySelector('.apptrek-chat__body') as HTMLDivElement;
+      body.scrollTop = 40;
+      fireEvent.scroll(body);
+      await act(async () => {});
+      expect(document.querySelectorAll('.apptrek-chat__jump')).toHaveLength(1);
+
+      // Замена переписки (другой проект): все id новые.
+      rerender(
+        <I18nProvider>
+          <ThemeProvider>
+            <AppTrekChat
+              testId="chat"
+              model={baseModel({ messages: [messageAt('p1', 0), messageAt('p2', 1)] })}
+            />
+          </ThemeProvider>
+        </I18nProvider>,
+      );
+      await act(async () => {});
+      expect(body.scrollTop).toBe(body.scrollHeight);
+      expect(document.querySelectorAll('.apptrek-chat__jump')).toHaveLength(0);
+
+      // Длинная переписка: подгружаем 50 старых сверху, затем новые снизу.
+      const long = Array.from({ length: 60 }, (_, index) => messageAt(`l${index}`, index));
+      rerender(
+        <I18nProvider>
+          <ThemeProvider>
+            <AppTrekChat testId="chat" model={baseModel({ messages: long })} />
+          </ThemeProvider>
+        </I18nProvider>,
+      );
+      await act(async () => {});
+      body.scrollTop = 1500;
+      fireEvent.scroll(body);
+      await act(async () => {});
+      expect(document.querySelectorAll('.apptrek-chat__jump')).toHaveLength(1);
+      const beforeTop = body.scrollTop;
+      const beforeAnchor = elementViewportTop(body, 'l0');
+
+      const older = Array.from({ length: 50 }, (_, index) => messageAt(`o${index}`, index - 50));
+      const withOlder = [...older, ...long];
+      rerender(
+        <I18nProvider>
+          <ThemeProvider>
+            <AppTrekChat testId="chat" model={baseModel({ messages: withOlder })} />
+          </ThemeProvider>
+        </I18nProvider>,
+      );
+      await act(async () => {});
+      // Прежнее первое сообщение осталось на месте на экране.
+      expect(elementViewportTop(body, 'l0')).toBe(beforeAnchor);
+      expect(body.scrollTop).toBeGreaterThan(beforeTop);
+
+      // Пришли новые сообщения снизу, а пользователь читает историю — позиция не меняется.
+      body.scrollTop = 700;
+      fireEvent.scroll(body);
+      await act(async () => {});
+      expect(document.querySelectorAll('.apptrek-chat__jump')).toHaveLength(1);
+      const readingTop = body.scrollTop;
+      rerender(
+        <I18nProvider>
+          <ThemeProvider>
+            <AppTrekChat
+              testId="chat"
+              model={baseModel({
+                messages: [...withOlder, messageAt('n1', 100), messageAt('n2', 101)],
+              })}
+            />
+          </ThemeProvider>
+        </I18nProvider>,
+      );
+      await act(async () => {});
+      expect(body.scrollTop).toBe(readingTop);
+      expect(document.querySelectorAll('.apptrek-chat__jump')).toHaveLength(1);
+    } finally {
+      harness.restore();
     }
   });
 

@@ -91,6 +91,74 @@ function copyViaExecCommand(text: string): boolean {
   return ok;
 }
 
+export type FeedChangeKind = 'append' | 'prepend' | 'growth' | 'reset';
+
+/**
+ * Классификация изменения ленты по идентификаторам:
+ * - `append` — сообщения добавились в конец (прежний первый id на месте, конец новый);
+ * - `prepend` — догрузилась история сверху (новый первый id, прежний первый присутствует);
+ * - `growth` — состав тот же, но высота содержимого выросла (Markdown/шрифт);
+ * - `reset` — сброс или замена ленты (прежний первый id не найден либо список стал короче).
+ */
+export function classifyFeedChange(prevIds: string[], nextIds: string[]): FeedChangeKind {
+  if (prevIds.length === 0) {
+    return 'reset';
+  }
+  if (nextIds.length === 0 || nextIds.length < prevIds.length) {
+    return 'reset';
+  }
+  if (nextIds.length === prevIds.length) {
+    const same = prevIds.every((id, index) => nextIds[index] === id);
+    return same ? 'growth' : 'reset';
+  }
+  // Длина выросла: append, если прежний первый id остался первым.
+  if (nextIds[0] === prevIds[0]) {
+    return 'append';
+  }
+  // prepend: новый первый id, а прежний первый id присутствует дальше
+  // и блок прежних сообщений идёт подряд в том же порядке.
+  const pivot = nextIds.indexOf(prevIds[0]);
+  if (pivot > 0) {
+    const ordered = prevIds.every((id, index) => nextIds[pivot + index] === id);
+    return ordered ? 'prepend' : 'reset';
+  }
+  return 'reset';
+}
+
+/** Элемент сообщения в ленте по его идентификатору. */
+function findMessageElement(container: HTMLElement, id: string): HTMLElement | null {
+  const found =
+    typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(id) : null;
+  if (found !== null) {
+    const node = container.querySelector<HTMLElement>(`[data-message-id="${found}"]`);
+    if (node) {
+      return node;
+    }
+  }
+  const nodes = container.querySelectorAll<HTMLElement>('[data-message-id]');
+  for (const node of Array.from(nodes)) {
+    if (node.getAttribute('data-message-id') === id) {
+      return node;
+    }
+  }
+  return null;
+}
+
+/** Смещение элемента внутри прокручиваемого контейнера (в пикселях). */
+function offsetTopWithin(container: HTMLElement, node: HTMLElement): number | null {
+  // offsetTop считается от ближайшего позиционированного предка: поднимаемся
+  // до прокручиваемой колонки (обычно `.apptrek-chat__thread` или сам контейнер).
+  let top = node.offsetTop;
+  let parent = node.offsetParent as HTMLElement | null;
+  let guard = 0;
+  while (parent && parent !== container && container.contains(parent) && guard < 32) {
+    top += parent.offsetTop;
+    parent = parent.offsetParent as HTMLElement | null;
+    guard += 1;
+  }
+  return Number.isFinite(top) ? top : null;
+}
+
 /** Сначала Clipboard API, при отсутствии или отказе — запасной путь. Никогда не бросает. */
 export async function copyChatText(text: string): Promise<boolean> {
   const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
@@ -313,6 +381,7 @@ function ChatMessageView({
         continued && 'apptrek-chat-msg--continued',
       )}
       data-testid={`chat-message-${message.id}`}
+      data-message-id={message.id}
       data-mine={mine ? 'true' : undefined}
     >
       {!mine && author ? (
@@ -640,8 +709,12 @@ export function AppTrekChat({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
-  const prevCountRef = useRef(0);
-  const prevHeightRef = useRef(0);
+  const prevFeedRef = useRef<{ ids: string[]; height: number; anchorTop: number | null }>({
+    ids: [],
+    height: 0,
+    anchorTop: null,
+  });
+  const atBottomRef = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
   const [copyState, setCopyState] = useState<{ id: string; state: CopyState } | null>(null);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -668,25 +741,64 @@ export function AppTrekChat({
     }
   }, [full, hasComposer]);
 
-  // Автоскролл и сохранение позиции при подгрузке старых сообщений.
+  // Автоскролл и сохранение позиции чтения: различаем дозагрузку новых
+  // сообщений снизу (append), подгрузку истории сверху (prepend), рост уже
+  // показанных сообщений и сброс/замену ленты (смена проекта, перезагрузка).
   useLayoutEffect(() => {
     const el = bodyRef.current;
-    const count = model.messages.length;
+    const messages = model.messages;
+    const ids = messages.map((message) => message.id);
+    const prev = prevFeedRef.current;
+    const kind = classifyFeedChange(prev.ids, ids);
+
     if (el) {
-      if (count > prevCountRef.current) {
+      if (kind === 'append') {
+        // Пользователь у нижнего края — догоняем новое сообщение; иначе —
+        // позицию чтения не трогаем, показывается кнопка перехода к последним.
         if (stickRef.current) {
           el.scrollTop = el.scrollHeight;
-        } else {
-          const delta = el.scrollHeight - prevHeightRef.current;
-          if (delta > 0) {
-            el.scrollTop += delta;
+        }
+      } else if (kind === 'prepend') {
+        // История догрузилась сверху: увеличиваем scrollTop на прирост так,
+        // чтобы то же сообщение осталось на том же месте экрана.
+        const anchor = prev.ids.length > 0 ? prev.ids[0] : null;
+        const added = el.scrollHeight - prev.height;
+        if (anchor) {
+          const anchorEl = findMessageElement(el, anchor);
+          const top = anchorEl ? offsetTopWithin(el, anchorEl) : null;
+          if (top !== null && prev.anchorTop !== null) {
+            el.scrollTop += top - prev.anchorTop;
+          } else if (added > 0) {
+            el.scrollTop += added;
           }
+        } else if (added > 0) {
+          el.scrollTop += added;
+        }
+      } else if (kind === 'growth') {
+        // Состав не изменился, но контент вырос (Markdown/шрифт): у нижнего
+        // края остаёмся внизу, иначе позицию чтения не меняем.
+        if (stickRef.current) {
+          el.scrollTop = el.scrollHeight;
+        }
+      } else if (kind === 'reset') {
+        // Другая переписка или сброс: прилипаем к низу.
+        el.scrollTop = el.scrollHeight;
+        stickRef.current = true;
+        if (!atBottomRef.current) {
+          setAtBottom(true);
         }
       }
-      prevHeightRef.current = el.scrollHeight;
+      const firstId = ids.length > 0 ? ids[0] : null;
+      const anchorEl = firstId ? findMessageElement(el, firstId) : null;
+      prevFeedRef.current = {
+        ids,
+        height: el.scrollHeight,
+        anchorTop: anchorEl ? offsetTopWithin(el, anchorEl) : null,
+      };
+      return;
     }
-    prevCountRef.current = count;
-  }, [model.messages.length]);
+    prevFeedRef.current = { ids, height: prev.height, anchorTop: null };
+  }, [model.messages]);
 
   useEffect(
     () => () => {
@@ -706,6 +818,7 @@ export function AppTrekChat({
     }
     const stick = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_THRESHOLD_PX;
     stickRef.current = stick;
+    atBottomRef.current = stick;
     setAtBottom(stick);
   };
 
@@ -714,6 +827,7 @@ export function AppTrekChat({
     if (el) {
       el.scrollTop = el.scrollHeight;
       stickRef.current = true;
+      atBottomRef.current = true;
       setAtBottom(true);
     }
   };
@@ -907,7 +1021,11 @@ export function AppTrekChat({
                   </div>
                 ) : null}
                 {message.system ? (
-                  <div className="apptrek-chat-sys" data-testid="chat-system">
+                  <div
+                    className="apptrek-chat-sys"
+                    data-testid="chat-system"
+                    data-message-id={message.id}
+                  >
                     <ChatMarkdown content={message.body} />
                   </div>
                 ) : (
