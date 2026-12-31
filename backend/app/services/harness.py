@@ -30,6 +30,7 @@ from app.models.participant import Participant
 from app.models.project import Project
 from app.models.repository import Publication, RepositoryBinding
 from app.models.task import Task
+from app.services.specs import execution_revision, execution_revision_id
 from app.models.work import (
     Assignment,
     AssignmentBlocker,
@@ -864,15 +865,6 @@ def assignment_summary(
     }
 
 
-def _latest_spec(db: Session, task_id: uuid.UUID) -> SpecRevision | None:
-    return db.execute(
-        select(SpecRevision)
-        .where(SpecRevision.task_id == task_id)
-        .order_by(SpecRevision.number.desc())
-        .limit(1)
-    ).scalar_one_or_none()
-
-
 def spec_dict(spec: SpecRevision | None) -> dict | None:
     if spec is None:
         return None
@@ -926,7 +918,12 @@ def assignment_detail(
     settings: Settings,
 ) -> dict:
     payload = assignment_summary(db, assignment, task, now)
-    spec = _latest_spec(db, task.id)
+    spec = execution_revision(db, task.id)
+    if task.spec_state is not None and is_claim_active(assignment, now) and assignment.claim_spec_revision_id:
+        spec = db.scalar(select(SpecRevision).where(
+            SpecRevision.id == assignment.claim_spec_revision_id, SpecRevision.task_id == task.id,
+        ))
+        payload["approved_spec_revision_id"] = str(task.approved_spec_revision_id) if task.approved_spec_revision_id else None
     payload["repository_snapshot"] = principal.token.repository_snapshot
     payload["token_bound_to_assignment"] = principal.assignment_id == assignment.id
     payload["task"]["description"] = task.description
@@ -994,8 +991,7 @@ def coordination_page(db: Session, principal: HarnessPrincipal, after: int) -> d
     if (member is None or member.role not in PROJECT_ADMIN_ROLES or principal.assignment_id
             or principal.scopes != {"coordination:read"}):
         raise _error(403, "insufficient_role", "project admin required")
-    spec = (select(SpecRevision.id).where(SpecRevision.task_id == Task.id)
-            .order_by(SpecRevision.number.desc()).correlate(Task).limit(1).scalar_subquery())
+    spec = execution_revision_id()
     latest = (select(Submission.id).where(Submission.task_id == Task.id, Submission.team_revision == Task.team_revision, Submission.spec_revision_id == spec)
               .order_by(Submission.created_at.desc(), Submission.id.desc())
               .correlate(Task).limit(1).scalar_subquery())
@@ -1139,7 +1135,9 @@ def claim_assignment(
     if is_claim_active(assignment, now):
         if assignment.claim_token_id != principal.token.id:
             raise _as_claimed_conflict()
-    spec = _latest_spec(db, task.id)
+    spec = execution_revision(db, task.id)
+    if task.spec_state is not None and spec is None:
+        raise _error(409, "spec_approval_required", "approve a specification before claiming")
     # Pre-spec claims may report a blocker but cannot submit or renew.
     pin = spec.id if spec else None
     if is_claim_active(assignment, now) and assignment.claim_spec_revision_id == pin:
@@ -1184,7 +1182,7 @@ def claim_assignment(
 
 
 def _require_claim_spec(db: Session, assignment: Assignment) -> SpecRevision:
-    spec = _latest_spec(db, assignment.task_id)
+    spec = execution_revision(db, assignment.task_id)
     if spec is None or spec.id != assignment.claim_spec_revision_id:
         raise _error(409, "stale_spec", "read the new specification and claim again")
     return spec

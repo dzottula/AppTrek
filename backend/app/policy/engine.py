@@ -31,7 +31,6 @@ from app.models.task import Task
 from app.models.work import (
     Approval,
     Assignment,
-    SpecRevision,
     Submission,
 )
 from app.services.membership import active_membership
@@ -92,6 +91,7 @@ ACTION_ROLES: dict[str, frozenset[str]] = {
     "submit_review": WRITE_ROLES,
     "request_changes": WRITE_ROLES,
     "spec_revision": WRITE_ROLES,
+    "spec_decision": frozenset({"owner"}),
     "create_submission": WRITE_ROLES,
     "create_review": WRITE_ROLES,
     "resolve_review": ADMIN_ROLES,
@@ -150,6 +150,7 @@ AVAILABILITY_GATED_ACTIONS = frozenset(
         "reopen",
         "archive",
         "spec_revision",
+        "spec_decision",
         "create_submission",
         "create_review",
         "resolve_review",
@@ -286,12 +287,9 @@ def task_subject_snapshot(db: Session, task: Task) -> dict[str, Any]:
     applied even if it was never explicitly invalidated.
     """
 
-    spec = db.execute(
-        select(SpecRevision)
-        .where(SpecRevision.task_id == task.id)
-        .order_by(SpecRevision.number.desc())
-        .limit(1)
-    ).scalar_one_or_none()
+    from app.services.specs import execution_revision
+
+    spec = execution_revision(db, task.id)
     submission = None
     if spec is not None:
         submission = db.execute(
@@ -692,7 +690,10 @@ def evaluate(
     )
     if action == "start" and task is not None and feas_decision != "deny":
         blockers = blocking_predecessors(db, task, lock=True)
-        if blockers:
+        if task.spec_state is not None and task.approved_spec_revision_id is None:
+            feas_decision, feas_code = "deny", "spec_approval_required"
+            feas_entry = _entry("feasibility", feas_decision, feas_code, "approve a specification before starting")
+        elif blockers:
             feas_decision, feas_code = "deny", "task_dependencies_open"
             feas_entry = _entry("feasibility", feas_decision, feas_code, "task prerequisites are incomplete",
                                 predecessor_ids=[str(value) for value in blockers])

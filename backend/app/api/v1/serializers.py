@@ -96,6 +96,9 @@ def task_dict(task) -> dict:
         "direction_id": str(task.direction_id) if task.direction_id else None,
         "parent_task_id": str(task.parent_task_id) if task.parent_task_id else None,
         "acceptance_criteria": task.acceptance_criteria,
+        "spec_state": task.spec_state,
+        "working_spec_revision_id": str(task.working_spec_revision_id) if task.working_spec_revision_id else None,
+        "approved_spec_revision_id": str(task.approved_spec_revision_id) if task.approved_spec_revision_id else None,
         "title": task.title,
         "description": task.description,
         "state": task.state,
@@ -126,6 +129,7 @@ def spec_revision_dict(revision) -> dict:
         "number": revision.number,
         "body": revision.body,
         "criteria": revision.criteria,
+        "source": "manager" if revision.management_origin else "manual",
         "created_by": str(revision.created_by),
         "created_at": _iso(revision.created_at),
     }
@@ -226,6 +230,7 @@ def task_event_dict(event) -> dict:
         "reason": event.reason,
         "version_before": event.version_before,
         "version_after": event.version_after,
+        "spec_revision_id": str(event.spec_revision_id) if event.spec_revision_id else None,
     }
 
 

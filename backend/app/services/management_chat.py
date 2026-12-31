@@ -13,6 +13,7 @@ from app.models.management import ManagementConsultation, ManagementTaskBatch
 from app.models.membership import Membership
 from app.models.participant import Participant
 from app.models.project import Project
+from app.models.task import Task
 from app.services import colleague_runtime as runtime, context, gateway, jobs, plan_chat
 from app.services.audit import record_audit
 from app.services.auth import utcnow
@@ -24,8 +25,10 @@ JOB_KIND = "management_turn"
 ACTIVE = ("queued", "running")
 PRIVATE_EVENT = "management.channel_changed"
 STRATEGY_KIND = "strategy"
+TASK_MANAGEMENT_KIND = "task_management"
 STRATEGY_TARGETS = ("lead", "advisor")
-STRATEGY_TITLES = {"management": "Project management", "strategy": "Project strategy"}
+STRATEGY_TITLES = {"management": "Project management", "strategy": "Project strategy",
+                   TASK_MANAGEMENT_KIND: "Task management"}
 
 
 def deny(code, status=409):
@@ -59,17 +62,17 @@ def access(db, project_id, actor_id, *, lock=False, owner=False):
     return project, is_owner
 
 
-def channel(db, project_id, kind="management"):
+def channel(db, project_id, kind="management", task_id=None):
     return db.scalar(select(Discussion).where(
-        Discussion.project_id == project_id, Discussion.kind == kind))
+        Discussion.project_id == project_id, Discussion.kind == kind, Discussion.task_id == task_id))
 
 
-def open_channel(db, project, actor_id, kind="management"):
-    discussion = channel(db, project.id, kind)
+def open_channel(db, project, actor_id, kind="management", task_id=None):
+    discussion = channel(db, project.id, kind, task_id)
     if discussion is None:
         if project.status != "active":
             deny("inactive_project")
-        discussion = Discussion(project_id=project.id, kind=kind,
+        discussion = Discussion(project_id=project.id, kind=kind, task_id=task_id,
                                 title=STRATEGY_TITLES.get(kind, "Project management"),
                                 created_by=actor_id)
         db.add(discussion)
@@ -169,9 +172,16 @@ def schedule_strategy(db, project, discussion, message, settings, target):
 
 def _check_strategy_turn(db, project, run):
     thread = db.get(Discussion, run.discussion_id)
-    if (thread is None or thread.kind != STRATEGY_KIND or thread.project_id != project.id
+    if (thread is None or thread.kind not in (STRATEGY_KIND, TASK_MANAGEMENT_KIND)
+            or thread.project_id != project.id or thread.archived_at is not None
             or run.strategy_target not in STRATEGY_TARGETS):
         deny("stale_strategy_turn")
+    if thread.kind == TASK_MANAGEMENT_KIND:
+        task = db.get(Task, thread.task_id, populate_existing=True) if thread.task_id else None
+        if task is None or task.project_id != project.id or task.archived_at is not None:
+            deny("stale_task_context")
+        if run.lead_version != project.lead_version:
+            deny("stale_assignment")
     if run.strategy_target == "lead":
         expected, version = project.lead_id, run.lead_version
     else:
@@ -182,7 +192,7 @@ def _check_strategy_turn(db, project, run):
     if project.status != "active":
         deny("inactive_project")
     trigger = db.get(Message, run.trigger_message_id)
-    if (trigger is None or trigger.hidden_at or trigger.moderated_at
+    if (trigger is None or trigger.discussion_id != thread.id or trigger.hidden_at or trigger.moderated_at
             or trigger.author_participant_id != project.owner_participant_id):
         deny("stale_owner_request")
     for actor in (trigger.author_participant_id, expected):
@@ -355,7 +365,7 @@ def handle_job(db: Session, job, *, settings):
             recorded = saved_result(db, run)
 
         if recorded is not None and recorded.management_answer:
-            _delivery(db, project, run, settings)
+            trigger, *_ = _delivery(db, project, run, settings)
             if run.management_consultation_id:
                 from app.services import management_plan
                 row = db.get(ManagementConsultation, run.management_consultation_id, with_for_update=True)
@@ -371,6 +381,13 @@ def handle_job(db: Session, job, *, settings):
                     result = append(db, db.get(Discussion, run.discussion_id), project.lead_id,
                                     f"Task batch {batch.id}: {batch.state}")
                     run.response_message_id = result.id
+            elif run.strategy_target == "lead":
+                from app.services import management_actions
+
+                thread = db.get(Discussion, run.discussion_id)
+                result = management_actions.publish(db, project, thread, run, trigger,
+                                                    recorded.management_answer, settings)
+                run.response_message_id = result.id
             else:
                 result = append(db, db.get(Discussion, run.discussion_id),
                                 expected_actor(project, run), recorded.management_answer)

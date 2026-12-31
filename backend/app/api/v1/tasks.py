@@ -16,12 +16,14 @@ from app.api.deps import (
     get_settings,
     require_csrf,
 )
+from app.api.v1.management_chat import session_actor
 from app.api.v1.schemas import (
     ApprovalCreateRequest,
     EvidenceCreateRequest,
     EvidenceResolveRequest,
     ReviewCreateRequest,
     ReviewResolveRequest,
+    SpecDecisionRequest,
     SpecRevisionCreateRequest,
     SubmissionCreateRequest,
     TaskCommandRequest,
@@ -43,6 +45,7 @@ from app.config import Settings
 from app.core.logging import request_id_var
 from app.services import tasks as service
 from app.services.auth import utcnow
+from app.services.specs import visible_management_origin
 
 router = APIRouter()
 
@@ -67,6 +70,8 @@ def create_task(
         field for field in ("direction_id", "parent_task_id", "linked_task_id", "link_kind")
         if getattr(body, field) is None
     }
+    if not body.spec_workflow:
+        empty_structure.add("spec_workflow")
     guard, replay = idem.begin(
         db,
         principal=principal,
@@ -98,6 +103,7 @@ def create_task(
             parent_task_id=body.parent_task_id,
             linked_task_id=body.linked_task_id,
             link_kind=body.link_kind,
+            spec_workflow=body.spec_workflow,
             now=utcnow(),
             request_id=request_id_var.get(),
             ip=client_ip(request),
@@ -246,10 +252,23 @@ def list_spec_revisions(
     db: Session = Depends(get_db),
 ) -> dict:
     enforce_scope(principal, "tasks:read")
+    task, membership = service.get_task_for_actor(db, actor=principal.participant, task_id=task_id)
     revisions = service.list_spec_revisions(
         db, actor=principal.participant, task_id=task_id
     )
-    return {"spec_revisions": [spec_revision_dict(r) for r in revisions]}
+    rows = []
+    for revision in revisions:
+        row = spec_revision_dict(revision)
+        if membership.role != "viewer" and principal.auth_kind == "session":
+            origin = visible_management_origin(db, task.project_id, principal.participant_id,
+                                               revision.management_origin)
+            if origin is not None:
+                row["origin"] = origin
+        rows.append(row)
+    return {"spec_revisions": rows,
+            "working_spec_revision_id": str(task.working_spec_revision_id) if task.working_spec_revision_id else None,
+            "approved_spec_revision_id": str(task.approved_spec_revision_id) if task.approved_spec_revision_id else None,
+            "spec_state": task.spec_state}
 
 
 @router.post("/tasks/{task_id}/spec-revisions", status_code=201)
@@ -272,12 +291,29 @@ def create_spec_revision(
             if body.criteria is not None
             else None
         ),
+        use_spec_workflow=body.use_spec_workflow,
         now=utcnow(),
         request_id=request_id_var.get(),
         ip=client_ip(request),
     )
     db.commit()
     return {"spec_revision": spec_revision_dict(revision)}
+
+
+@router.post("/tasks/{task_id}/spec-revisions/{revision_id}/decision")
+def decide_spec_revision(
+    task_id: uuid.UUID, revision_id: uuid.UUID, body: SpecDecisionRequest, request: Request,
+    principal: Principal = Depends(require_csrf), db: Session = Depends(get_db),
+) -> dict:
+    session_actor(principal)
+    enforce_scope(principal, "tasks:write")
+    task = service.decide_spec_revision(
+        db, actor=principal.participant, task_id=task_id, revision_id=revision_id,
+        expected_version=body.expected_version, decision=body.decision, reason=body.reason,
+        now=utcnow(), request_id=request_id_var.get(), ip=client_ip(request),
+    )
+    db.commit()
+    return {"task": task_dict(task)}
 
 
 @router.post("/tasks/{task_id}/submissions", status_code=201)

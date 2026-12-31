@@ -114,12 +114,12 @@ def check_placement(db, project_id, task_id, direction_id, parent_id):
         )
 
 
-def _locked_task(db, actor, task_id, expected_version, now, request_id, ip):
+def _locked_task(db, actor, task_id, expected_version, now, request_id, ip, *, commit_denial=True):
     task, membership = tasks._load_task(db, actor=actor, task_id=task_id, lock=False)
     tasks._enforce_policy(
         db, action="patch_task", actor=actor, project_id=task.project_id, task=task,
         audit_action="task.structure", target_type="task", target_id=task.id,
-        request_id=request_id, ip=ip, membership=membership,
+        request_id=request_id, ip=ip, membership=membership, commit_denial=commit_denial,
     )
     lock_task_inventory(db, task.project_id)
     task, _ = tasks._load_task(db, actor=actor, task_id=task_id, lock=True)
@@ -204,8 +204,9 @@ def add_semantic_link(db, project_id, task_id, target_id, kind, actor_id):
 
 
 def change_link(db, *, actor, task_id, expected_version, target_task_id, kind, remove,
-                now, request_id, ip):
-    task = _locked_task(db, actor, task_id, expected_version, now, request_id, ip)
+                now, request_id, ip, commit_denial=True):
+    task = _locked_task(db, actor, task_id, expected_version, now, request_id, ip,
+                        commit_denial=commit_denial)
     if target_task_id == task_id:
         raise conflict("a task cannot link to itself")
     target = project_row(db, Task, task.project_id, target_task_id)

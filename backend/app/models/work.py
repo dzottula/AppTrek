@@ -50,6 +50,7 @@ class SpecRevision(Base):
     number: Mapped[int] = mapped_column(Integer, nullable=False)
     body: Mapped[str] = mapped_column(Text, nullable=False)
     criteria: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    management_origin: Mapped[dict | None] = mapped_column(JSONB)
     created_by: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("participant.id", ondelete="RESTRICT"), nullable=False
     )
@@ -408,5 +409,8 @@ class TaskEvent(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
     reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    spec_revision_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("spec_revision.id", ondelete="SET NULL", name="fk_task_event_spec"),
+    )
     version_before: Mapped[int] = mapped_column(Integer, nullable=False)
     version_after: Mapped[int] = mapped_column(Integer, nullable=False)
