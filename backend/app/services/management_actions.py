@@ -1,0 +1,276 @@
+"""Typed proposals from private strategy and task conversations."""
+
+import uuid
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
+from sqlalchemy import select
+
+from app.models.collab import Decision, Message, Proposal
+from app.models.colleague_runtime import ColleagueRun
+from app.models.structure import DIRECTION_CODE_PATTERN, Direction
+from app.models.task import Task
+from app.policy import engine
+from app.services import management_chat as chat, plan_versions, task_structure, tasks
+from app.services.audit import record_audit
+from app.services.auth import utcnow
+from app.services.membership import active_membership
+from app.services.task_batches import Criterion, RANK, Risk, dependency_order, placement_order
+from app.services.task_dependencies import lock_task_inventory
+
+Ref = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_-]{1,64}$")]
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+
+
+class ActionModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ProposedTask(ActionModel):
+    ref: Ref
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+    description: Text
+    goal: Text
+    reason: Text
+    risk: Risk = "low"
+    direction_ref: Ref | None = None
+    parent_ref: Ref | None = None
+    depends_on: list[Ref] = Field(default_factory=list, max_length=20)
+
+
+class ProposedDirection(ActionModel):
+    ref: Ref
+    code: Annotated[str, StringConstraints(pattern=DIRECTION_CODE_PATTERN)]
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    description: Text | None = None
+
+
+class CreateTasks(ActionModel):
+    kind: Literal["create_tasks"]
+    tasks: list[ProposedTask] = Field(default_factory=list, max_length=20)
+    directions: list[ProposedDirection] = Field(default_factory=list, max_length=10)
+
+    @model_validator(mode="after")
+    def unique_references(self):
+        refs = [row.ref for row in [*self.tasks, *self.directions]]
+        if not refs or len(set(refs)) != len(refs):
+            raise ValueError("a proposal needs distinct work references")
+        return self
+
+
+class DraftSpec(ActionModel):
+    kind: Literal["draft_spec"]
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30000)]
+    criteria: list[Criterion] | None = Field(default=None, max_length=50)
+
+
+class ConsultAdvisor(ActionModel):
+    kind: Literal["consult_advisor"]
+    question: Text
+
+
+class Reply(ActionModel):
+    reply: Text
+    action: Annotated[CreateTasks | DraftSpec | ConsultAdvisor, Field(discriminator="kind")] | None = None
+
+
+def manager_prompt(task_id):
+    common = ('Reply normally for discussion. When proposing an action, return only one JSON object '
+              'with keys "reply" (your explanation in the conversation language) and "action". '
+              'An action never performs work and can only be applied by the owner. ')
+    if task_id is not None:
+        return common + (
+            'Use action {"kind":"draft_spec","body":"full Markdown document","criteria":null} '
+            'to offer a new or revised specification. Revise the current draft when asked. Preserve '
+            'agreed requirements and mark substantial open questions; do not invent decisions. '
+            'Include purpose, baseline, requirements, constraints, outcome, acceptance criteria, tests '
+            'and reporting as appropriate. For structured criteria, use key, title, required and evidence_kind. '
+            'Use null to preserve existing structured criteria when their requirements have not changed. '
+            'For a concrete technical question that requires advice, use '
+            'action {"kind":"consult_advisor","question":"the question"}. '
+            'Use this only when advice is needed. The advisor responds in this discussion.'
+        )
+    return common + (
+        'Use action {"kind":"create_tasks","tasks":[{"ref":"work","title":"Title",'
+        '"description":"Short description","goal":"Goal","reason":"Why it matters",'
+        '"risk":"low","direction_ref":null,"parent_ref":null,"depends_on":[]}],"directions":[]} '
+        'only when proposing concrete work. New directions have ref, code, name and optional description. '
+        'Use known project UUIDs or refs from this proposal for parents, directions and dependencies. '
+        'Refer plan changes to the existing plan review. Do not assign contributors or start execution.'
+    )
+
+
+def parse_reply(answer, *, task_id):
+    raw = answer.strip()
+    if raw.startswith("```json") and raw.endswith("```"):
+        raw = raw[7:-3].strip()
+    if not raw.startswith("{"):
+        return answer, None
+    try:
+        parsed = Reply.model_validate_json(raw)
+    except ValidationError:
+        return answer, None
+    action = parsed.action
+    if action is not None and (isinstance(action, CreateTasks) != (task_id is None)):
+        action = None
+    return parsed.reply, action
+
+
+def publish(db, project, thread, run, trigger, answer, settings):
+    body, action = parse_reply(answer, task_id=thread.task_id)
+    if isinstance(action, ConsultAdvisor):
+        response = chat.append(db, thread, project.lead_id, f"{body}\n\n{action.question}",
+                               meta={"consultation_for": str(trigger.id)})
+        already_requested = db.scalar(select(ColleagueRun.id).where(
+            ColleagueRun.discussion_id == thread.id, ColleagueRun.trigger_message_id == trigger.id,
+            ColleagueRun.strategy_target == "advisor",
+        ).limit(1))
+        if already_requested is None:
+            chat.schedule_strategy(db, project, thread, trigger, settings, "advisor")
+        return response
+    response = chat.append(db, thread, project.lead_id, body)
+    if action is None:
+        return response
+    policy = engine.latest_policy(db, project.id)
+    subject = {
+        "payload": action.model_dump(mode="json"), "lead_version": run.lead_version,
+        "policy_version": policy.version if policy else 0,
+        "source_message_id": str(trigger.id), "source_message_revision": trigger.current_revision_number,
+        "task_version": trigger.meta.get("task_version"),
+    }
+    title = "Task specification" if thread.task_id else "Proposed tasks and directions"
+    proposal = Proposal(discussion_id=thread.id, message_id=response.id, created_by=project.lead_id,
+                        title=title, body=body,
+                        management_action={**subject, "digest": plan_versions.digest(subject)})
+    db.add(proposal)
+    db.flush()
+    record_audit(db, action="management.proposal", result="allow", actor_participant_id=project.lead_id,
+                 project_id=project.id, target_type="proposal", target_id=str(proposal.id))
+    return response
+
+
+def view(proposal):
+    action = proposal.management_action
+    return {"id": str(proposal.id), "message_id": str(proposal.message_id), "status": proposal.status,
+            "source_message_id": action["source_message_id"], "digest": action["digest"],
+            "payload": action["payload"], "result": proposal.management_result}
+
+
+def _reference(ref, created):
+    if ref is None:
+        return None
+    if ref in created:
+        return created[ref]
+    try:
+        return uuid.UUID(ref)
+    except ValueError:
+        chat.deny("invalid_reference", 422)
+
+
+def _apply_tasks(db, project, actor, payload, origin, now):
+    lock_task_inventory(db, project.id)
+    task_ids = {}
+    direction_ids = {}
+    descriptions = payload["tasks"]
+    dependency_order(descriptions)
+    for row in payload["directions"]:
+        direction = task_structure.save_direction(
+            db, actor=actor, project_id=project.id, now=now, request_id=None, ip=None,
+            check_policy=False, lock=False, values={key: row[key] for key in ("code", "name", "description")},
+        )
+        direction_ids[row["ref"]] = direction.id
+    _, autonomy = engine.management_autonomy(engine.latest_policy(db, project.id))
+    for row in placement_order(descriptions):
+        parent_id = _reference(row["parent_ref"], task_ids)
+        direction_id = _reference(row["direction_ref"], direction_ids)
+        if parent_id and direction_id is None:
+            direction_id = task_structure.project_row(db, Task, project.id, parent_id).direction_id
+        task = tasks.create_task(
+            db, actor=actor, project_id=project.id, title=row["title"], now=now, team={},
+            description=f'{row["description"]}\n\n{row["goal"]}\n\n{row["reason"]}',
+            direction_id=direction_id, parent_task_id=parent_id, risk=row["risk"],
+            autonomy=autonomy, formality="l1", commit_denial=False,
+            spec_workflow=True, management_origin=origin,
+        )
+        task_ids[row["ref"]] = task.id
+    for row in descriptions:
+        task = db.get(Task, task_ids[row["ref"]])
+        for ref in dict.fromkeys(row["depends_on"]):
+            task_structure.change_link(
+                db, actor=actor, task_id=task.id, expected_version=task.version,
+                target_task_id=_reference(ref, task_ids), kind="dependency", remove=False,
+                now=now, request_id=None, ip=None, commit_denial=False,
+            )
+    return {"task_ids": [str(task_ids[row["ref"]]) for row in descriptions],
+            "direction_ids": [str(value) for value in direction_ids.values()]}
+
+
+def decide(db, project, thread, actor, proposal_id, digest, decision, reason):
+    if thread is None:
+        chat.deny("not_found", 404)
+    if actor.kind != "human" or actor.id != project.owner_participant_id:
+        chat.deny("management_owner_required", 403)
+    proposal = db.scalar(select(Proposal).where(
+        Proposal.id == proposal_id, Proposal.discussion_id == thread.id,
+        Proposal.management_action.is_not(None),
+    ).with_for_update())
+    if proposal is None:
+        chat.deny("not_found", 404)
+    action = proposal.management_action
+    if action["digest"] != digest:
+        chat.deny("stale_management_proposal")
+    if proposal.status != "open":
+        if proposal.status == {"accept": "accepted", "reject": "rejected"}[decision]:
+            return proposal
+        chat.deny("proposal_already_decided")
+
+    now = utcnow()
+    result = None
+    if decision == "accept":
+        payload = action["payload"]
+        source = db.get(Message, uuid.UUID(action["source_message_id"]), populate_existing=True)
+        manager = active_membership(db, participant_id=proposal.created_by, scope_kind="project", scope_id=project.id)
+        policy = engine.latest_policy(db, project.id)
+        if (project.status != "active" or project.lead_id != proposal.created_by or manager is None
+                or manager.role == "viewer" or action["lead_version"] != project.lead_version
+                or action["policy_version"] != (policy.version if policy else 0)
+                or source is None or source.discussion_id != thread.id or source.hidden_at or source.moderated_at
+                or source.author_participant_id != actor.id or source.current_revision_number != action["source_message_revision"]):
+            chat.deny("stale_management_proposal")
+        for participant in (actor.id, proposal.created_by):
+            stopped = chat.check_stop(db, project_id=project.id, participant_id=participant, lock=True)
+            if stopped:
+                chat.deny(stopped)
+        origin = {"proposal_id": str(proposal.id), "discussion_id": str(thread.id),
+                  "message_id": action["source_message_id"], "message_revision": action["source_message_revision"]}
+        task = task_structure.project_row(db, Task, project.id, thread.task_id) if thread.task_id else None
+        risk = task.risk if task is not None else max((row["risk"] for row in payload["tasks"]), default="low", key=RANK.index)
+        allowed = plan_versions.gate(db, project, actor, "apply_batch", risk, owner=True)
+        if allowed.decision != "allow":
+            chat.deny(allowed.reason_code)
+        if task is None:
+            result = _apply_tasks(db, project, actor, payload, origin, now)
+        else:
+            revision = tasks.create_spec_revision(
+                db, actor=actor, task_id=task.id, body=payload["body"], criteria=payload["criteria"],
+                expected_version=action["task_version"], now=now, use_spec_workflow=True,
+                management_origin=origin, author_id=proposal.created_by, commit_denial=False,
+            )
+            result = {"task_id": str(task.id), "spec_revision_id": str(revision.id)}
+
+    proposal.management_result = result
+    proposal.status = "accepted" if decision == "accept" else "rejected"
+    proposal.decided_at = now
+    if decision == "reject" and thread.task_id is not None:
+        task = task_structure.project_row(db, Task, project.id, thread.task_id)
+        tasks._record_event(db, task=task, from_state=task.state, to_state=task.state,
+                            command="spec_proposal_rejected", actor_id=actor.id,
+                            version_before=task.version, version_after=task.version, now=now)
+    db.add(Decision(proposal_id=proposal.id, decision=decision, decided_by=actor.id,
+                    rationale=reason or "", created_at=now))
+    record_audit(db, action="management.proposal_decision", result="allow", actor_participant_id=actor.id,
+                 project_id=project.id, target_type="proposal", target_id=str(proposal.id),
+                 details={"decision": decision, "digest": digest})
+    chat.notify(db, project.id)
+    db.flush()
+    return proposal

@@ -1,9 +1,10 @@
-"""Project strategy channel: the owner talks to the lead and the technical advisor.
+"""Protected strategy and task channels for the owner and management roles.
 
 The strategy tab keeps its own private discussion per project, separate from
 the management (plan) channel. Only the assigned project roles take part:
 the owner writes, the project manager (lead) and the technical advisor answer
-through the existing colleague runtime. No tasks are created or changed here.
+through the existing colleague runtime. Typed proposals take effect only after
+an authorized decision.
 """
 import uuid
 from typing import Annotated, Literal
@@ -18,19 +19,24 @@ from app.api.deps import Principal, get_db, get_principal, get_settings, require
 from app.api.v1.management_chat import managed_usage, session_actor
 from app.api.v1.serializers import message_dict
 from app.config import Settings
-from app.models.collab import Message
+from app.models.collab import Message, Proposal
 from app.models.colleague_runtime import ColleagueRun
 from app.models.gateway import Colleague
 from app.models.instance_settings import InstanceSettings
 from app.models.participant import Participant
 from app.models.pipeline import Job
 from app.models.project import Project
+from app.models.task import Task
 from app.policy.engine import evaluate
 from app.services import management_chat as chat
+from app.services import management_actions
 from app.services.audit import record_audit
 from app.services.membership import active_membership
+from app.services.specs import visible_management_origin
 
-router = APIRouter(prefix="/projects/{project_id}/strategy/channel")
+router = APIRouter(prefix="/projects/{project_id}")
+STRATEGY = "/strategy/channel"
+TASK_MANAGEMENT = "/tasks/{task_id}/management/channel"
 
 TARGETS = ("lead", "advisor")
 
@@ -48,6 +54,14 @@ class TurnControl(BaseModel):
     generation: uuid.UUID | None
 
 
+class ProposalDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    digest: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+    decision: Literal["accept", "reject"]
+    reason: Annotated[str, StringConstraints(max_length=1000)] | None = None
+
+
 def access(db, project_id, actor_id, *, lock=False):
     """Owner, project lead and technical advisor may read; others get 404."""
     if lock:
@@ -62,8 +76,15 @@ def access(db, project_id, actor_id, *, lock=False):
     return project, is_owner
 
 
-def thread_for(db, project_id):
-    return chat.channel(db, project_id, kind=chat.STRATEGY_KIND)
+def scope(db, project_id, actor, task_id, *, lock=False):
+    if task_id is None:
+        project, owner = access(db, project_id, actor, lock=lock)
+        return project, owner, None, chat.STRATEGY_KIND
+    project, owner = chat.access(db, project_id, actor, lock=lock)
+    task = db.get(Task, task_id, populate_existing=True, with_for_update=lock)
+    if task is None or task.project_id != project.id:
+        chat.deny("not_found", 404)
+    return project, owner, task, chat.TASK_MANAGEMENT_KIND
 
 
 def participant_view(db, project, target):
@@ -157,22 +178,30 @@ def turns_view(db, project, thread, messages):
     return [turn_state(db, project, run) for run in shown]
 
 
-@router.get("")
+@router.get(STRATEGY)
+@router.get(TASK_MANAGEMENT)
 def read_channel(project_id: uuid.UUID, before: int | None = Query(None, ge=1),
-                 principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+                 principal: Principal = Depends(get_principal), db: Session = Depends(get_db),
+                 task_id: uuid.UUID | None = None):
     actor = session_actor(principal)
-    project, owner = access(db, project_id, actor)
-    thread = thread_for(db, project_id)
-    messages, latest = [], []
+    project, owner, task, kind = scope(db, project_id, actor, task_id)
+    thread = chat.channel(db, project_id, kind, task_id)
+    messages, latest, proposals = [], [], []
     if thread:
         stmt = select(Message).where(Message.discussion_id == thread.id, Message.hidden_at.is_(None))
         if before is not None:
             stmt = stmt.where(Message.number < before)
         messages = list(db.scalars(stmt.order_by(Message.number.desc()).limit(51)))
         latest = messages[:50][::-1]
+        if (owner or actor == project.lead_id) and latest:
+            sources = [message.id for message in latest if message.moderated_at is None]
+            proposals = list(db.scalars(select(Proposal).where(
+                Proposal.discussion_id == thread.id, Proposal.message_id.in_(sources),
+                Proposal.management_action.is_not(None),
+            ).order_by(Proposal.created_at, Proposal.id)))
     return {
         "id": str(thread.id) if thread else None,
-        "owner": owner, "active": project.status == "active",
+        "owner": owner, "active": project.status == "active" and (task is None or task.archived_at is None),
         "lead_version": project.lead_version, "advisor_version": project.advisor_version,
         "lead_id": str(project.lead_id) if project.lead_id else None,
         "advisor_id": str(project.advisor_id) if project.advisor_id else None,
@@ -181,19 +210,22 @@ def read_channel(project_id: uuid.UUID, before: int | None = Query(None, ge=1),
         "messages": message_cards(db, project, latest),
         "before": messages[49].number if len(messages) > 50 else None,
         "turns": turns_view(db, project, thread, latest),
+        "proposals": [management_actions.view(proposal) for proposal in proposals],
+        "origin": visible_management_origin(db, project.id, actor, task.management_origin) if task else None,
     }
 
 
-@router.post("/messages", status_code=201)
+@router.post(STRATEGY + "/messages", status_code=201)
+@router.post(TASK_MANAGEMENT + "/messages", status_code=201)
 def send(project_id: uuid.UUID, body: PostStrategyMessage, request: Request,
          key: str = Header(alias="Idempotency-Key", max_length=255, pattern=r"\S"),
          principal: Principal = Depends(require_csrf), db: Session = Depends(get_db),
-         settings: Settings = Depends(get_settings)):
+         settings: Settings = Depends(get_settings), task_id: uuid.UUID | None = None):
     actor = session_actor(principal)
-    project, owner = access(db, project_id, actor, lock=True)
+    project, owner, task, kind = scope(db, project_id, actor, task_id, lock=True)
     if not owner:
         chat.deny("management_owner_required", 403)
-    if project.status != "active":
+    if project.status != "active" or (task is not None and task.archived_at is not None):
         chat.deny("inactive_project")
     if (body.lead_version, body.advisor_version) != (project.lead_version, project.advisor_version):
         chat.deny("stale_assignment")
@@ -210,11 +242,13 @@ def send(project_id: uuid.UUID, body: PostStrategyMessage, request: Request,
                        participant=principal.participant, project_id=project_id)
     if allowed.decision != "allow":
         chat.deny(allowed.reason_code)
-    thread = chat.open_channel(db, project, actor, kind=chat.STRATEGY_KIND)
+    thread = chat.open_channel(db, project, actor, kind=kind, task_id=task_id)
     if chat.current_run(db, thread):
         chat.deny("turn_active")
-    message = chat.append(db, thread, actor, body.body,
-                          meta={"strategy_target": body.target}, action="strategy.message")
+    meta = {"strategy_target": body.target}
+    if task is not None:
+        meta["task_version"] = task.version
+    message = chat.append(db, thread, actor, body.body, meta=meta, action=f"{kind}.message")
     runs = [chat.schedule_strategy(db, project, thread, message, settings, target)
             for target in targets]
     result = {"message": message_cards(db, project, [message])[0],
@@ -224,16 +258,17 @@ def send(project_id: uuid.UUID, body: PostStrategyMessage, request: Request,
     return result
 
 
-@router.post("/turns/{run_id}/{command}")
+@router.post(STRATEGY + "/turns/{run_id}/{command}")
+@router.post(TASK_MANAGEMENT + "/turns/{run_id}/{command}")
 def control(project_id: uuid.UUID, run_id: uuid.UUID, command: Literal["stop", "resume"],
             body: TurnControl,
             principal: Principal = Depends(require_csrf), db: Session = Depends(get_db),
-            settings: Settings = Depends(get_settings)):
+            settings: Settings = Depends(get_settings), task_id: uuid.UUID | None = None):
     actor = session_actor(principal)
-    project, owner = access(db, project_id, actor, lock=True)
+    project, owner, _, kind = scope(db, project_id, actor, task_id, lock=True)
     if not owner:
         chat.deny("management_owner_required", 403)
-    thread = thread_for(db, project_id)
+    thread = chat.channel(db, project_id, kind, task_id)
     run = db.scalar(select(ColleagueRun).where(
         ColleagueRun.id == run_id, ColleagueRun.discussion_id == thread.id,
         ColleagueRun.strategy_target.is_not(None),
@@ -264,3 +299,21 @@ def control(project_id: uuid.UUID, run_id: uuid.UUID, command: Literal["stop", "
     result = turn_state(db, project, run)
     db.commit()
     return result
+
+
+@router.post(STRATEGY + "/proposals/{proposal_id}/decision")
+@router.post(TASK_MANAGEMENT + "/proposals/{proposal_id}/decision")
+def decide_proposal(project_id: uuid.UUID, proposal_id: uuid.UUID, body: ProposalDecision,
+                    principal: Principal = Depends(require_csrf), db: Session = Depends(get_db),
+                    task_id: uuid.UUID | None = None):
+    actor = session_actor(principal)
+    # Scope is checked against the project before any proposal IDs are resolved.
+    project, owner, _, kind = scope(db, project_id, actor, task_id, lock=True)
+    if not owner:
+        chat.deny("management_owner_required", 403)
+    thread = chat.channel(db, project.id, kind, task_id)
+    proposal = management_actions.decide(db, project, thread, principal.participant,
+                                         proposal_id, body.digest, body.decision, body.reason)
+    response = {"proposal": management_actions.view(proposal)}
+    db.commit()
+    return response

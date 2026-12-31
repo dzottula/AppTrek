@@ -286,6 +286,7 @@ class TaskCreateRequest(BaseModel):
     parent_task_id: uuid.UUID | None = None
     linked_task_id: uuid.UUID | None = None
     link_kind: Literal["related", "continuation"] | None = None
+    spec_workflow: bool = False
 
     @model_validator(mode="after")
     def check_link(self):
@@ -336,6 +337,15 @@ class SpecRevisionCreateRequest(BaseModel):
     body: Annotated[str, Field(min_length=1)]
     expected_version: int = Field(ge=1)
     criteria: list[CriterionSpec] | None = None
+    use_spec_workflow: bool = False
+
+
+class SpecDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(ge=1)
+    decision: Literal["discuss", "return", "approve"]
+    reason: str | None = Field(default=None, max_length=255)
 
 
 class SubmissionCreateRequest(BaseModel):

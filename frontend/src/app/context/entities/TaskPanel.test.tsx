@@ -484,7 +484,7 @@ describe('task workflow commands and policy', () => {
 
     await screen.findByRole('heading', { name: /Task one/ });
     await user.click(
-      screen.getByRole('tab', { name: ru['task.tabActivity'] }),
+      screen.getByRole('tab', { name: ru['task.tabHistory'] }),
     );
 
     expect(await screen.findByText('plan')).toBeInTheDocument();
@@ -971,7 +971,7 @@ describe('task panel honest states', () => {
       .toHaveAttribute('href', '/projects/p1/board?view=tree&task=t1');
   });
 
-  it('renders all five tabs from the specification', async () => {
+  it('keeps task navigation and adds the specification and history tabs', async () => {
     const client = taskClient();
 
     renderTask(client);
@@ -981,7 +981,8 @@ describe('task panel honest states', () => {
     const tabs = within(tablist).getAllByRole('tab');
     expect(tabs.map((tab) => tab.textContent)).toEqual([
       ru['task.tabOverview'],
-      ru['task.tabActivity'],
+      ru['task.tabSpec'],
+      ru['task.tabHistory'],
       ru['task.tabResults'],
       ru['task.tabRuns'],
       ru['task.tabLinks'],

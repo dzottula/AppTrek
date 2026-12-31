@@ -35,12 +35,17 @@ class Discussion(Base):
     kind: Mapped[str] = mapped_column(String(16), nullable=False, server_default=text("'ordinary'"))
     __table_args__ = (
         CheckConstraint("version >= 1", name="ck_discussion_version_positive"),
-        CheckConstraint("kind = 'ordinary' OR (task_id IS NULL AND kind IN ('management', 'strategy'))",
-                        name="ck_discussion_kind"),
+        CheckConstraint(
+            "kind IN ('ordinary', 'task_management') "
+            "OR (task_id IS NULL AND kind IN ('management', 'strategy', 'secretary'))",
+            name="ck_discussion_kind",
+        ),
         Index("uq_discussion_management_project", "project_id", unique=True,
               postgresql_where=text("kind = 'management'")),
         Index("uq_discussion_strategy_project", "project_id", unique=True,
               postgresql_where=text("kind = 'strategy'")),
+        Index("uq_discussion_task_management", "task_id", unique=True,
+              postgresql_where=text("kind = 'task_management'")),
         Index("ix_discussion_project", "project_id"),
         Index("ix_discussion_task", "task_id"),
     )
@@ -147,6 +152,8 @@ class MessageRevision(Base):
 class Proposal(Base):
     __tablename__ = "proposal"
     document_change: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    management_action: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    management_result: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     __table_args__ = (
         CheckConstraint(
             "status IN ('open', 'accepted', 'rejected', 'deferred')",

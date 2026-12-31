@@ -190,7 +190,7 @@ export interface AppTrekApiClient extends SystemApiClient {
   getProject: (projectId: string) => Promise<Project>;
   saveManagement: (id: string, body: import('./types').ManagementSettings) =>
     Promise<import('./types').ManagementState>;
-  getStrategyChannel: (projectId: string, before?: number) =>
+  getStrategyChannel: (projectId: string, before?: number, taskId?: string) =>
     Promise<import('./types').StrategyChannel>;
   sendStrategyMessage: (
     projectId: string,
@@ -201,6 +201,7 @@ export interface AppTrekApiClient extends SystemApiClient {
       advisor_version: number;
     },
     key: string,
+    taskId?: string,
   ) => Promise<{
     message: import('./types').StrategyMessage;
     turns: import('./types').StrategyTurn[];
@@ -210,7 +211,10 @@ export interface AppTrekApiClient extends SystemApiClient {
     runId: string,
     action: 'stop' | 'resume',
     generation: string | null,
+    taskId?: string,
   ) => Promise<import('./types').StrategyTurn>;
+  decideManagementProposal: (projectId: string, proposalId: string, digest: string,
+    decision: 'accept' | 'reject', taskId?: string) => Promise<{ proposal: import('./types').ManagementProposal }>;
   createProject: (body: ProjectCreateRequest) => Promise<Project>;
   archiveProject: (
     projectId: string,
@@ -252,6 +256,9 @@ export interface AppTrekApiClient extends SystemApiClient {
     body: SpecRevisionCreateRequest,
   ) => Promise<SpecRevision>;
   listSpecRevisions: (taskId: string) => Promise<SpecRevision[]>;
+  decideSpecRevision: (taskId: string, revisionId: string, body: {
+    decision: 'discuss' | 'return' | 'approve'; expected_version: number; reason?: string;
+  }) => Promise<Task>;
   listTaskEvents: (taskId: string) => Promise<TaskEvent[]>;
   getPolicyDecision: (taskId: string, action: string) => Promise<PolicyDecision>;
 
@@ -649,6 +656,10 @@ function unwrap<T>(payload: Record<string, T>, key: string): T {
   return payload[key];
 }
 
+function managementConversation(projectId: string, taskId?: string): string {
+  return `/api/v1/projects/${projectId}${taskId ? `/tasks/${taskId}/management` : '/strategy'}/channel`;
+}
+
 function newIdempotencyKey(): string {
   if (typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -752,20 +763,24 @@ export const apiClient: AppTrekApiClient = {
   saveManagement: (id, body) => request(`/api/v1/projects/${id}/management/settings`, {
     method: 'PUT', body, headers: { 'Idempotency-Key': newIdempotencyKey() },
   }),
-  getStrategyChannel: (projectId, before) =>
+  getStrategyChannel: (projectId, before, taskId) =>
     request<import('./types').StrategyChannel>(
-      `/api/v1/projects/${projectId}/strategy/channel${before === undefined ? '' : `?before=${before}`}`,
+      `${managementConversation(projectId, taskId)}${before === undefined ? '' : `?before=${before}`}`,
     ),
-  sendStrategyMessage: (projectId, body, key) =>
+  sendStrategyMessage: (projectId, body, key, taskId) =>
     request<{ message: import('./types').StrategyMessage; turns: import('./types').StrategyTurn[] }>(
-      `/api/v1/projects/${projectId}/strategy/channel/messages`, {
+      `${managementConversation(projectId, taskId)}/messages`, {
         method: 'POST', body, headers: { 'Idempotency-Key': key },
       }),
-  controlStrategyTurn: (projectId, runId, action, generation) =>
+  controlStrategyTurn: (projectId, runId, action, generation, taskId) =>
     request<import('./types').StrategyTurn>(
-      `/api/v1/projects/${projectId}/strategy/channel/turns/${runId}/${action}`, {
+      `${managementConversation(projectId, taskId)}/turns/${runId}/${action}`, {
         method: 'POST', body: { generation },
       }),
+  decideManagementProposal: (projectId, proposalId, digest, decision, taskId) =>
+    request(`${managementConversation(projectId, taskId)}/proposals/${proposalId}/decision`, {
+      method: 'POST', body: { digest, decision },
+    }),
   getProject: async (projectId) =>
     unwrap(
       await request<{ project: Project }>(`/api/v1/projects/${projectId}`),
@@ -900,6 +915,11 @@ export const apiClient: AppTrekApiClient = {
       ),
       'spec_revisions',
     ),
+
+  decideSpecRevision: async (taskId, revisionId, body) => unwrap(
+    await request<{ task: Task }>(`/api/v1/tasks/${taskId}/spec-revisions/${revisionId}/decision`,
+      { method: 'POST', body }), 'task',
+  ),
 
   listTaskEvents: async (taskId) =>
     unwrap(

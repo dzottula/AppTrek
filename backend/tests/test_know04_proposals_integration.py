@@ -517,7 +517,7 @@ def test_migration_0052_downgrade_guard(
     config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
     try:
         with pytest.raises(RuntimeError, match="deferred"):
-            command.downgrade(config, "0051_know04_secretary_channel")
+            command.downgrade(config, "0052_know04_secretary_channel")
         command.upgrade(config, "head")
     finally:
         if previous_url is None:

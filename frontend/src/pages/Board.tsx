@@ -911,6 +911,7 @@ function ProjectBoard({ projectId, showProject }: { projectId?: string; showProj
     }
     const created = await client.createTask(projectId, {
       ...payload, ...(createDirection ? { direction_id: createDirection } : {}),
+      ...(project?.role === 'owner' ? { spec_workflow: true } : {}),
     });
     if (!scopeMatches(scope)) {
       throw new ApiError(409, 'stale_version', 'project scope changed');

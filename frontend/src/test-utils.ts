@@ -343,6 +343,7 @@ export function makeApi(
     saveManagement: vi.fn(),
     sendStrategyMessage: vi.fn().mockResolvedValue({ message: {}, turns: [] }),
   controlStrategyTurn: vi.fn(),
+  decideManagementProposal: vi.fn(),
   getStrategyChannel: vi.fn().mockResolvedValue({
     id: null, owner: true, active: true, lead_version: 1, advisor_version: 0,
     lead_id: null, advisor_id: null,
@@ -423,6 +424,7 @@ export function makeApi(
       created_at: '2026-01-01T00:00:00+00:00',
     }),
     listSpecRevisions: vi.fn().mockResolvedValue([]),
+    decideSpecRevision: vi.fn(),
     listTaskEvents: vi.fn().mockResolvedValue([]),
     getPolicyDecision: vi.fn().mockResolvedValue({
       decision: 'allow',

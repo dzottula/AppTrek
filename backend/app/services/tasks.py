@@ -49,6 +49,7 @@ from app.services import colleague_lifecycle
 from app.services.audit import record_audit
 from app.services.membership import active_membership
 from app.services.outbox import record_event
+from app.services.specs import execution_revision
 
 # command -> {from_state: to_state}
 TRANSITIONS: dict[str, dict[str, str]] = {
@@ -323,7 +324,7 @@ def _enforce_policy(
     status = (
         409
         if result.reason_code in (REASON_NOT_FEASIBLE, REASON_NEEDS_HUMAN_APPROVAL)
-        or result.reason_code == "task_dependencies_open"
+        or result.reason_code in ("task_dependencies_open", "spec_approval_required")
         or result.reason_code in STOP_REASON_CODES
         else 403
     )
@@ -374,6 +375,7 @@ def _record_event(
     version_after: int,
     now: datetime,
     reason: str | None = None,
+    spec_revision_id: uuid.UUID | None = None,
 ) -> TaskEvent:
     event = TaskEvent(
         id=uuid.uuid4(),
@@ -384,6 +386,7 @@ def _record_event(
         actor_participant_id=actor_id,
         at=now,
         reason=(reason[:255] if reason else None),
+        spec_revision_id=spec_revision_id,
         version_before=version_before,
         version_after=version_after,
     )
@@ -523,6 +526,8 @@ def create_task(
     parent_task_id: uuid.UUID | None = None,
     linked_task_id: uuid.UUID | None = None,
     link_kind: str | None = None,
+    spec_workflow: bool = False,
+    management_origin: dict | None = None,
 ) -> Task:
     project = db.get(Project, project_id)
     membership = (
@@ -593,6 +598,8 @@ def create_task(
         risk=risk,
         autonomy=autonomy,
         formality=formality,
+        spec_state="empty" if spec_workflow else None,
+        management_origin=management_origin,
         assignee_participant_id=None,
         version=1,
         created_by=actor.id,
@@ -648,6 +655,7 @@ def create_task(
             "number": task.number,
             "state": task.state,
             "version": task.version,
+            **({"proposal_id": management_origin["proposal_id"]} if management_origin else {}),
         },
         now=now,
     )
@@ -929,15 +937,6 @@ def change_profile(
     )
     db.flush()
     return task
-
-
-def _latest_spec(db: Session, task_id: uuid.UUID) -> SpecRevision | None:
-    return db.execute(
-        select(SpecRevision)
-        .where(SpecRevision.task_id == task_id)
-        .order_by(SpecRevision.number.desc())
-        .limit(1)
-    ).scalar_one_or_none()
 
 
 def _latest_submission_for_spec(
@@ -1401,6 +1400,8 @@ def run_command(
             assignee_participant_id = coder
 
     if command == "start":
+        if task.spec_state is not None and task.approved_spec_revision_id is None:
+            raise _evidence_conflict("spec_approval_required", "approve a specification before starting")
         if assignee_participant_id is None:
             raise DomainError(
                 status_code=422,
@@ -1449,7 +1450,7 @@ def run_command(
         task.assignee_participant_id = assignee_participant_id
         task.done_at = None
     elif command == "submit_review":
-        spec = _latest_spec(db, task.id)
+        spec = execution_revision(db, task.id)
         if spec is None:
             raise _invalid_transition(
                 "submit_review requires at least one spec revision"
@@ -1463,7 +1464,7 @@ def run_command(
             )
         _check_evidence_gate(db, task=task, submission=submission)
     elif command == "approve":
-        spec = _latest_spec(db, task.id)
+        spec = execution_revision(db, task.id)
         if spec is None:
             raise _invalid_transition(
                 "approve requires at least one spec revision"
@@ -1614,6 +1615,9 @@ def create_spec_revision(
     request_id: str | None = None,
     ip: str | None = None,
     commit_denial: bool = True,
+    use_spec_workflow: bool = False,
+    management_origin: dict | None = None,
+    author_id: uuid.UUID | None = None,
 ) -> SpecRevision:
     task, membership = _load_task(db, actor=actor, task_id=task_id, lock=False)
     _enforce_policy(
@@ -1636,6 +1640,23 @@ def create_spec_revision(
         raise _stale_version()
     if task.archived_at is not None:
         raise _invalid_transition("task is archived")
+    if use_spec_workflow and task.spec_state is None:
+        if task.state not in ("idea", "planned"):
+            raise _invalid_transition("enable specification approval before assignment")
+        project = db.get(Project, task.project_id, populate_existing=True)
+        if membership.role != "owner" or project.owner_participant_id != actor.id or actor.kind != "human":
+            raise DomainError(status_code=403, reason_code="management_owner_required",
+                              message="only the project owner may enable specification approval")
+        if criteria is None:
+            old_revision = execution_revision(db, task.id)
+            criteria = old_revision.criteria if old_revision else None
+        task.spec_state = "empty"
+
+    managed = task.spec_state is not None
+    if managed and not body.strip():
+        raise DomainError(status_code=422, reason_code="invalid_spec", message="the specification is empty")
+    if managed and criteria is None and task.working_spec_revision_id:
+        criteria = db.get(SpecRevision, task.working_spec_revision_id).criteria
 
     max_number = (
         db.execute(
@@ -1651,17 +1672,21 @@ def create_spec_revision(
         number=max_number + 1,
         body=body,
         criteria=_normalize_criteria(criteria),
-        created_by=actor.id,
+        created_by=author_id or actor.id,
         created_at=now,
+        management_origin=management_origin,
     )
     db.add(revision)
 
     from_state = task.state
-    if task.state in ("in_review", "done"):
-        task.state = "in_progress"
-    _invalidate_active_approvals(
-        db, task_id=task.id, now=now, reason="spec_changed"
-    )
+    if managed:
+        db.flush()
+        task.working_spec_revision_id = revision.id
+        task.spec_state = "draft"
+    else:
+        if task.state in ("in_review", "done"):
+            task.state = "in_progress"
+        _invalidate_active_approvals(db, task_id=task.id, now=now, reason="spec_changed")
     version_before = task.version
     task.version = version_before + 1
     task.updated_at = now
@@ -1677,6 +1702,7 @@ def create_spec_revision(
         version_before=version_before,
         version_after=task.version,
         now=now,
+        spec_revision_id=revision.id,
     )
     _audit(
         db,
@@ -1690,8 +1716,61 @@ def create_spec_revision(
         ip=ip,
         details={"spec_revision": revision.number},
     )
+    if managed:
+        _notify_spec(db, task, revision.id, "task.spec_saved", now)
     db.flush()
     return revision
+
+
+def _notify_spec(db, task, revision_id, event_type, now, *, decision_id=None):
+    payload = {"task_id": str(task.id), "spec_revision_id": str(revision_id), "version": task.version}
+    if decision_id is not None:
+        payload["decision_id"] = str(decision_id)
+    record_event(db, aggregate_type="task", aggregate_id=task.id, event_type=event_type,
+                 project_id=task.project_id, payload=payload, now=now)
+
+
+def decide_spec_revision(db, *, actor, task_id, revision_id, expected_version, decision, reason, now,
+                         request_id=None, ip=None):
+    task, membership = _load_task(db, actor=actor, task_id=task_id, lock=False)
+    _enforce_policy(db, action="spec_decision", actor=actor, project_id=task.project_id,
+                    task=task, audit_action="task.spec_decision", target_type="task", target_id=task.id,
+                    request_id=request_id, ip=ip, membership=membership)
+    project = db.get(Project, task.project_id, populate_existing=True, with_for_update=True)
+    task, membership = _load_task(db, actor=actor, task_id=task_id, lock=True)
+    if project.owner_participant_id != actor.id or actor.kind != "human" or membership.role != "owner":
+        raise DomainError(status_code=403, reason_code="management_owner_required",
+                          message="only the project owner may decide on a specification")
+    if task.version != expected_version:
+        raise _stale_version()
+    if task.archived_at is not None or project.status != "active":
+        raise _invalid_transition("the task or project is inactive")
+    if task.working_spec_revision_id != revision_id or task.spec_state not in ("draft", "discussing", "returned"):
+        raise _evidence_conflict("stale_spec", "reload the working revision before deciding")
+    status = {"discuss": "discussing", "return": "returned", "approve": "approved"}[decision]
+    if status == task.spec_state:
+        return task
+
+    before = task.state
+    if decision == "approve":
+        task.approved_spec_revision_id = revision_id
+        if task.state == "in_review":
+            task.state = "in_progress"
+        _invalidate_active_approvals(db, task_id=task.id, now=now, reason="spec_changed")
+    task.spec_state = status
+    task.version += 1
+    task.updated_at = now
+    event_type = {"discuss": "task.spec_discussing", "return": "task.spec_returned",
+                  "approve": "task.spec_approved"}[decision]
+    event = _record_event(db, task=task, from_state=before, to_state=task.state,
+                          command=event_type.removeprefix("task."), actor_id=actor.id,
+                          version_before=task.version - 1, version_after=task.version,
+                          now=now, reason=reason, spec_revision_id=revision_id)
+    _notify_spec(db, task, revision_id, event_type, now, decision_id=event.id)
+    _audit(db, action=event_type, result="allow", actor_id=actor.id, project_id=task.project_id,
+           target_type="task", target_id=task.id, request_id=request_id, ip=ip,
+           details={"spec_revision_id": str(revision_id), "decision_id": str(event.id)})
+    return task
 
 
 def create_submission(
@@ -1728,7 +1807,7 @@ def create_submission(
         raise _invalid_transition("task is archived")
     if task.state != "in_progress":
         raise _invalid_transition("submission requires the in_progress state")
-    spec = _latest_spec(db, task.id)
+    spec = execution_revision(db, task.id)
     if spec is None:
         raise _invalid_transition("submission requires at least one spec revision")
     if spec_revision_id is not None:
@@ -2266,7 +2345,7 @@ def create_evidence(
     if verify_ci_settings is not None:
         from app.services import github
 
-        spec = _latest_spec(db, task.id)
+        spec = execution_revision(db, task.id)
         if (submission is None or spec is None or submission.spec_revision_id != spec.id
                 or not any(c["key"] == criterion and c.get("evidence_kind") == "ci"
                            for c in spec.criteria or [])):

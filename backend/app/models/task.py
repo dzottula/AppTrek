@@ -73,6 +73,10 @@ class Task(Base):
         Index("ix_task_project_state", "project_id", "state"),
         Index("ix_task_direction", "direction_id"),
         Index("ix_task_parent", "parent_task_id"),
+        CheckConstraint(
+            "spec_state IS NULL OR spec_state IN ('empty','draft','discussing','returned','approved')",
+            name="ck_task_spec_state",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -111,6 +115,15 @@ class Task(Base):
         ForeignKey("task.id", ondelete="SET NULL"),
         nullable=True,
     )
+    # NULL keeps the historic latest-revision workflow until explicit opt-in.
+    spec_state: Mapped[str | None] = mapped_column(String(16))
+    working_spec_revision_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("spec_revision.id", name="fk_task_working_spec", use_alter=True),
+    )
+    approved_spec_revision_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("spec_revision.id", name="fk_task_approved_spec", use_alter=True),
+    )
+    management_origin: Mapped[dict | None] = mapped_column(JSONB)
     version: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default=text("1")
     )

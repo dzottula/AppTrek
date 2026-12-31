@@ -111,6 +111,25 @@ export interface StrategyChannel {
   messages: StrategyMessage[];
   before: number | null;
   turns: StrategyTurn[];
+  proposals?: ManagementProposal[];
+  origin?: { discussion_id: string; message_id: string; message_revision: number; proposal_id: string } | null;
+}
+
+export interface ManagementProposal {
+  id: string;
+  message_id: string;
+  source_message_id: string;
+  digest: string;
+  status: 'open' | 'accepted' | 'rejected';
+  payload: { kind: 'draft_spec'; body: string; criteria: SpecCriterion[] | null } | {
+    kind: 'create_tasks';
+    directions: { ref: string; code: string; name: string; description?: string | null }[];
+    tasks: {
+      ref: string; title: string; description: string; goal: string; reason: string;
+      risk: RiskLevel; direction_ref: string | null; parent_ref: string | null; depends_on: string[];
+    }[];
+  };
+  result: { task_ids?: string[]; direction_ids?: string[]; task_id?: string; spec_revision_id?: string } | null;
 }
 
 /**
@@ -328,6 +347,9 @@ export interface StaffingFields {
 }
 
 export interface Task extends StaffingFields {
+  spec_state?: 'empty' | 'draft' | 'discussing' | 'returned' | 'approved' | null;
+  working_spec_revision_id?: string | null;
+  approved_spec_revision_id?: string | null;
   team_revision?: number;
   direction_id?: string | null;
   parent_task_id?: string | null;
@@ -351,6 +373,7 @@ export interface Task extends StaffingFields {
 }
 
 export interface TaskCreateRequest extends StaffingFields {
+  spec_workflow?: boolean;
   direction_id?: string | null;
   parent_task_id?: string | null;
   linked_task_id?: string;
@@ -524,6 +547,7 @@ export interface SpecCriterion {
 }
 
 export interface SpecRevision {
+  source?: 'manual' | 'manager';
   id: string;
   task_id: string;
   number: number;
@@ -535,12 +559,14 @@ export interface SpecRevision {
 }
 
 export interface SpecRevisionCreateRequest {
+  use_spec_workflow?: boolean;
   criteria?: SpecCriterion[];
   body: string;
   expected_version: number;
 }
 
 export interface TaskEvent {
+  spec_revision_id?: string | null;
   id: string;
   task_id: string;
   from_state: TaskState | null;

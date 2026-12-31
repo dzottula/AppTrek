@@ -6,6 +6,8 @@ const REASON_KEYS: Record<string, TranslationKey> = {
   stale_project_team: 'staff.conflict',
   stale_management_settings: 'staff.conflict',
   stale_revision: 'error.stale_revision',
+  stale_management_proposal: 'error.stale_revision',
+  spec_approval_required: 'mgt02.specApprovalRequired',
   invalid_transition: 'error.invalid_transition',
   invalid_state: 'error.invalid_state',
   needs_human_approval: 'error.needs_human_approval',

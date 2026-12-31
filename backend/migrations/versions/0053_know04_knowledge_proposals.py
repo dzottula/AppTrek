@@ -1,15 +1,15 @@
 """KNOW-04 stage 2: knowledge proposals v2 and the ``deferred`` status.
 
-Revision ID: 0052_know04_knowledge_proposals
-Revises: 0051_know04_secretary_channel
+Revision ID: 0053_know04_knowledge_proposals
+Revises: 0052_know04_secretary_channel
 Create Date: 2026-12-31
 
 The whole agreeable subject of a v2 knowledge proposal lives in the existing
 ``proposal.document_change`` JSONB (protected by the ``immutable_document``
 trigger from 0033), so no new columns are needed. ``ck_proposal_status`` is
 rebuilt to allow the new ``deferred`` status (KNOW-04.1 answer В3): a deferred
-proposal is neither accepted nor rejected and can be reopened. The provisional
-revision id may be renumbered when the parallel MGT-02 migration is integrated.
+proposal is neither accepted nor rejected and can be reopened. Renumbered after
+MGT-02 (0051_mgt02_spec_workflow) during integration.
 """
 
 from collections.abc import Sequence
@@ -17,8 +17,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0052_know04_knowledge_proposals"
-down_revision: str | None = "0051_know04_secretary_channel"
+revision: str = "0053_know04_knowledge_proposals"
+down_revision: str | None = "0052_know04_secretary_channel"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

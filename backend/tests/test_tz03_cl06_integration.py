@@ -984,7 +984,12 @@ def test_browser_l1(client, app, live_server):
     if os.environ.get("APPTREK_TEST_BROWSER") != "1":
         pytest.skip("opt in with APPTREK_TEST_BROWSER=1 after building frontend")
     dist = BACKEND_DIR.parent / "frontend" / "dist"
-    app.mount("/assets", StaticFiles(directory=dist / "assets"))
+    for directory in ("assets", "brand", "portraits"):
+        app.mount(f"/{directory}", StaticFiles(directory=dist / directory))
+
+    @app.get("/theme-init.js")
+    def theme_init():
+        return FileResponse(dist / "theme-init.js", media_type="text/javascript")
 
     @app.get("/{path:path}")
     def spa(path: str):

@@ -156,7 +156,7 @@ def context(db, actor, project_id, task_id):
     if task_id:
         task = scoped_task(db, project_id, task_id, lock=False)
         task, _ = tasks.get_task_for_actor(db, actor=actor, task_id=task.id)
-        spec = tasks._latest_spec(db, task.id)
+        spec = tasks.execution_revision(db, task.id)
         result["task"] = dict(card(task), description=task.description)
         result["spec"] = ({"id": spec.id, "number": spec.number, "body": spec.body,
                            "criteria": spec.criteria} if spec else None)
