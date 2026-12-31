@@ -653,6 +653,86 @@ def test_untrusted_data_marking_and_manifest(
     assert len(catalog["sha256"]) == 64
 
 
+def test_read_task_discussion_picks_latest_of_several(
+    client, csrf_and_owner, session_factory, settings, gateway
+):
+    from datetime import timedelta
+
+    from app.models.collab import Discussion
+    from app.services.auth import utcnow
+
+    csrf, _ = csrf_and_owner
+    make_secretary(client, csrf)
+    project = _create_project(client, csrf)
+    two = _create_task(client, csrf, project_id=project["id"])
+    one = _create_task(client, csrf, project_id=project["id"])
+    empty = _create_task(client, csrf, project_id=project["id"])
+
+    def _task_discussion(task_id: str, title: str) -> dict:
+        made = client.post(
+            f"/api/v1/projects/{project['id']}/discussions",
+            json={"title": title, "task_id": task_id},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert made.status_code == 201, made.text
+        return made.json()["discussion"]
+
+    stale = _task_discussion(two["id"], "Первое обсуждение")
+    latest = _task_discussion(two["id"], "Второе обсуждение")
+    single = _task_discussion(one["id"], "Единственное обсуждение")
+
+    with session_factory() as db:
+        rows = {
+            row.title: row
+            for row in db.scalars(
+                select(Discussion).where(Discussion.task_id == uuid.UUID(two["id"]))
+            ).all()
+        }
+        rows["Первое обсуждение"].created_at = utcnow() - timedelta(hours=1)
+        rows["Второе обсуждение"].created_at = utcnow()
+        db.commit()
+
+    _post_message(client, csrf, stale["id"], "Сообщение из старого обсуждения.")
+    _post_message(client, csrf, latest["id"], "Сообщение из свежего обсуждения.")
+    _post_message(client, csrf, single["id"], "Сообщение единственного обсуждения.")
+
+    gateway.queue = [
+        {"tool_calls": [
+            _tool("read_task_discussion", {"task_id": two["id"]}, call_id="c1"),
+            _tool("read_task_discussion", {"task_id": one["id"]}, call_id="c2"),
+            _tool("read_task_discussion", {"task_id": empty["id"]}, call_id="c3"),
+        ]},
+        {"content": "Обсуждения прочитаны."},
+    ]
+    _run_id, detail = _run_turn(
+        client, csrf, session_factory, settings, gateway, project["id"],
+        body="Dasha, что в обсуждениях задач?",
+    )
+    calls = {
+        c["arguments"].get("task_id"): c for c in detail["tool_calls"]
+    }
+
+    several = calls[two["id"]]
+    assert several["allowed"] is True
+    assert several["result"]["task_id"] == two["id"]
+    assert [m["body"] for m in several["result"]["messages"]] == [
+        "Сообщение из свежего обсуждения."
+    ]
+
+    alone = calls[one["id"]]
+    assert alone["allowed"] is True
+    assert [m["body"] for m in alone["result"]["messages"]] == [
+        "Сообщение единственного обсуждения."
+    ]
+
+    none = calls[empty["id"]]
+    assert none["allowed"] is True
+    assert none["result"] == {"task_id": empty["id"], "messages": []}
+
+    run_row = client.get(f"/api/v1/runs/{_run_id}").json()["run"]
+    assert run_row["status"] == "completed"
+
+
 def json_dumps(value) -> str:
     import json
 

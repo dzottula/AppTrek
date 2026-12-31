@@ -1344,10 +1344,11 @@ def _dispatch(
         if task is None:
             return False, {"error": "task_not_found"}, "out_of_scope"
         discussion = db.execute(
-            select(Discussion).where(
-                Discussion.task_id == task.id, Discussion.kind == "ordinary"
-            )
-        ).scalar_one_or_none()
+            select(Discussion)
+            .where(Discussion.task_id == task.id, Discussion.kind == "ordinary")
+            .order_by(Discussion.created_at.desc(), Discussion.id.desc())
+            .limit(1)
+        ).scalars().first()
         if discussion is None:
             return True, {"task_id": str(task.id), "messages": []}, None
         messages = list(
