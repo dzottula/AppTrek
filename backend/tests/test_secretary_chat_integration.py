@@ -7,6 +7,7 @@ matrix, CSRF, project isolation, DB constraints, the migration on a clean
 database and the SSE event filtering.
 """
 import os
+import time
 import uuid
 
 import pytest
@@ -152,6 +153,71 @@ def test_second_message_while_turn_active_is_409(client, csrf_and_owner, engine)
         count = conn.scalar(text(
             "select count(*) from colleague_run where project_id = :p"), {"p": project["id"]})
     assert count == 1
+
+
+def test_channel_is_not_blocked_by_active_turn(client, csrf_and_owner, engine):
+    """KNOW-04 stage 4: the worker's project-row lock must not freeze the channel.
+
+    While a turn runs, the worker transaction holds a KEY SHARE lock on the
+    project row (from inserts referencing it) until the model call ends; the
+    second connection below reproduces that with ``FOR SHARE``. Reading the
+    channel and the 409 fast path must not wait for that lock: both calls are
+    measured and must finish well under 5 seconds (before the fix they hung
+    on ``FOR UPDATE`` for as long as the holder kept the row). The holder
+    session also arms ``idle_in_transaction_session_timeout`` so a regression
+    fails on the elapsed-time assertion instead of hanging the test forever.
+    """
+    csrf, owner = csrf_and_owner
+    make_secretary(client, csrf)
+    project = _create_project(client, csrf)
+    path = channel_path(project["id"])
+    assert client.get(path).status_code == 200
+
+    first = client.post(path + "/messages", headers=headers(csrf),
+                        json={"body": "The long turn starts."})
+    assert first.status_code == 201, first.text
+    with engine.begin() as conn:
+        conn.execute(text(
+            "update colleague_run set status = 'running' where project_id = :p"),
+            {"p": project["id"]})
+
+    holder = engine.connect()
+    holder.execute(text("SET idle_in_transaction_session_timeout = '10s'"))
+    holder.execute(text(
+        "SELECT stopped FROM project WHERE id = :i FOR SHARE"), {"i": project["id"]})
+    try:
+        started = time.monotonic()
+        view = client.get(path)
+        read_elapsed = time.monotonic() - started
+        assert view.status_code == 200, view.text
+        assert view.json()["turns"][-1]["status"] == "running"
+        assert read_elapsed < 5, (
+            f"channel read blocked {read_elapsed:.1f}s by the active turn")
+
+        started = time.monotonic()
+        denied = client.post(path + "/messages", headers=headers(csrf),
+                             json={"body": "While the turn is still running."})
+        send_elapsed = time.monotonic() - started
+        assert denied.status_code == 409, denied.text
+        assert denied.json()["reason_code"] == "turn_in_progress"
+        assert send_elapsed < 5, (
+            f"send blocked {send_elapsed:.1f}s by the active turn")
+        with engine.connect() as conn:
+            count = conn.scalar(text(
+                "select count(*) from message where discussion_id = :d"),
+                {"d": first.json()["message"]["discussion_id"]})
+        assert count == 1
+    finally:
+        holder.invalidate()
+
+    # With the worker transaction gone, the normal flow keeps working.
+    with engine.begin() as conn:
+        conn.execute(text(
+            "update colleague_run set status = 'completed' where project_id = :p"),
+            {"p": project["id"]})
+    again = client.post(path + "/messages", headers=headers(csrf),
+                        json={"body": "After the turn ended."})
+    assert again.status_code == 201, again.text
 
 
 def test_secretary_unavailable_leaves_no_side_effects(client, csrf_and_owner, engine):

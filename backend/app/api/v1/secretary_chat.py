@@ -21,7 +21,7 @@ from app.api.v1.management_chat import managed_usage, project_messages, session_
 from app.config import Settings
 from app.core.errors import DomainError
 from app.api.v1.serializers import proposal_dict
-from app.models.collab import Message, Proposal
+from app.models.collab import Discussion, Message, Proposal
 from app.models.colleague_runtime import ColleagueRun
 from app.models.gateway import Colleague
 from app.models.participant import Participant
@@ -138,7 +138,11 @@ def turns_view(db, project, thread, messages):
 def read_channel(project_id: uuid.UUID, before: int | None = Query(None, ge=1),
                  principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
     actor = session_actor(principal)
-    project, owner = svc.access(db, project_id, actor, lock=True)
+    # Reading must not wait for the worker: a running turn holds a KEY SHARE
+    # lock on the project row until its transaction ends, so a FOR UPDATE
+    # here would freeze every poll for the whole model call. Creating the
+    # channel keeps its own serialization inside svc.open_channel (rare path).
+    project, owner = svc.access(db, project_id, actor)
     thread = svc.open_channel(db, project, actor)
     stmt = select(Message).where(Message.discussion_id == thread.id, Message.hidden_at.is_(None))
     if before is not None:
@@ -186,7 +190,9 @@ def send(project_id: uuid.UUID, body: PostSecretaryMessage, request: Request,
          settings: Settings = Depends(get_settings)):
     enforce_scope(principal, "discussions:write")
     actor = session_actor(principal)
-    project, owner = svc.access(db, project_id, actor, lock=True)
+    # No project lock here either: a running turn holds a KEY SHARE lock on
+    # the project row, and the owner must get the 409 below immediately.
+    project, owner = svc.access(db, project_id, actor)
     if not owner:
         svc.deny("owner_required", 403)
     if project.status != "active":
@@ -200,7 +206,15 @@ def send(project_id: uuid.UUID, body: PostSecretaryMessage, request: Request,
                        participant=principal.participant, project_id=project_id)
     if allowed.decision != "allow":
         svc.deny(allowed.reason_code)
-    thread = svc.open_channel(db, project, actor)
+    thread = svc.channel(db, project_id)
+    if thread is None:
+        thread = svc.open_channel(db, project, actor)
+    # Fast rejection before any row lock; a committed run is already visible.
+    if svc.current_run(db, thread):
+        svc.deny("turn_in_progress")
+    # Serialize sends on the discussion row and re-check under it, otherwise
+    # two simultaneous POSTs could both pass the check above.
+    db.scalar(select(Discussion).where(Discussion.id == thread.id).with_for_update())
     if svc.current_run(db, thread):
         svc.deny("turn_in_progress")
     message = svc.append(db, thread, actor, body.body,
