@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { ApiError, managementChat } from '../api/client';
 import { describeApiError } from '../api/errors';
 import type { Colleague, Project, StrategyChannel, StrategyMessage } from '../api/types';
@@ -7,6 +7,7 @@ import { useApiClient, useAuth } from '../auth/AuthProvider';
 import { useI18n } from '../i18n';
 import { useManagementUpdates } from '../realtime/EventStreamProvider';
 import { AppTrekChat } from '../shared/chat';
+import { ManagementProposalDialog } from './ManagementProposalDialog';
 import {
   buildStrategyChatModel,
   STRATEGY_ACTIVE_STATUSES,
@@ -59,7 +60,9 @@ const carryOver = (older: StrategyMessage[], previous: StrategyMessage[], next: 
  * на сервере в отдельном обсуждении kind='strategy', не смешиваясь с планом.
  * Представление — универсальный компонент AppTrekChat (UX-CHAT-01).
  */
-export function StrategyChat({ project }: { project: Project }) {
+export function StrategyChat({ project, taskId, onApplied }: {
+  project: Pick<Project, 'id'>; taskId?: string; onApplied?: () => void;
+}) {
   const { t, lang } = useI18n();
   const client = useApiClient();
   const navigate = useNavigate();
@@ -75,6 +78,7 @@ export function StrategyChat({ project }: { project: Project }) {
   const [pending, setPending] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [actionError, setActionError] = useState('');
+  const [proposalId, setProposalId] = useState<string>();
   const generation = useRef(0);
   const reads = useRef(0);
   const busy = useRef(false);
@@ -105,7 +109,8 @@ export function StrategyChat({ project }: { project: Project }) {
     const current = () => generation.current === epoch && reads.current === read;
     const started = carriedGeneration.current;
     try {
-      const next = await client.getStrategyChannel(projectId);
+      const next = taskId ? await client.getStrategyChannel(projectId, undefined, taskId)
+        : await client.getStrategyChannel(projectId);
       if (current()) {
         if (started !== carriedGeneration.current) {
           carried.current = { older: [], page: [] };
@@ -128,7 +133,7 @@ export function StrategyChat({ project }: { project: Project }) {
       }
       setLoadError(true);
     }
-  }, [client, projectId, acceptPage]);
+  }, [client, projectId, taskId, acceptPage]);
 
   useManagementUpdates(projectId, () => pollRef.current());
 
@@ -160,10 +165,10 @@ export function StrategyChat({ project }: { project: Project }) {
   useEffect(() => {
     if (!data || picked) return;
     const { lead, advisor } = data.participants;
-    if (lead.available && advisor.available) setTarget('all');
+    if (!taskId && lead.available && advisor.available) setTarget('all');
     else if (lead.available) setTarget('lead');
     else if (advisor.available) setTarget('advisor');
-  }, [data, picked]);
+  }, [data, picked, taskId]);
 
   async function perform(action: () => Promise<unknown>) {
     if (busy.current) return;
@@ -204,7 +209,8 @@ export function StrategyChat({ project }: { project: Project }) {
       if (request.current?.fingerprint !== fingerprint) {
         request.current = { fingerprint, key: managementChat.key() };
       }
-      await client.sendStrategyMessage(projectId, body, request.current.key);
+      if (taskId) await client.sendStrategyMessage(projectId, body, request.current.key, taskId);
+      else await client.sendStrategyMessage(projectId, body, request.current.key);
       request.current = undefined;
       setDraft('');
     });
@@ -216,7 +222,8 @@ export function StrategyChat({ project }: { project: Project }) {
   const onLoadOlder = () => {
     if (page == null) return;
     void perform(async () => {
-      const previous = await client.getStrategyChannel(projectId, page);
+      const previous = taskId ? await client.getStrategyChannel(projectId, page, taskId)
+        : await client.getStrategyChannel(projectId, page);
       const merged = uniqueById([...previous.messages, ...carried.current.older]);
       carried.current = { ...carried.current, older: merged };
       olderRef.current = merged;
@@ -226,10 +233,11 @@ export function StrategyChat({ project }: { project: Project }) {
   };
 
   const onOpenTeam = () => navigate(`/projects/${projectId}/team`);
+  const label = t(taskId ? 'task.tabManagement' : 'strategy.title');
+  const testId = taskId ? 'task-management-chat' : 'strategy-chat';
 
   if (data) {
-    return <AppTrekChat
-      model={buildStrategyChatModel({
+    const model = buildStrategyChatModel({
         channel: { ...data, messages: timeline },
         colleagues,
         me,
@@ -244,15 +252,36 @@ export function StrategyChat({ project }: { project: Project }) {
         pending,
         actionError,
         onLoadOlder,
-        onControlTurn: (turn, action) =>
-          void perform(() => client.controlStrategyTurn(projectId, turn.id, action, turn.generation)),
+        onControlTurn: (turn, action) => void perform(() => taskId
+          ? client.controlStrategyTurn(projectId, turn.id, action, turn.generation, taskId)
+          : client.controlStrategyTurn(projectId, turn.id, action, turn.generation)),
         onOpenTeam,
         onRetry: () => void pollRef.current(),
-      })}
-      testId="strategy-chat"
-      showTitle={false}
-      ariaLabel={t('strategy.title')}
-    />;
+    });
+    const proposals = data.proposals ?? [];
+    const proposal = proposals.find((item) => item.id === proposalId);
+    model.activity = [...(model.activity ?? []), ...proposals.slice(-5).map((item) => ({
+      id: item.id,
+      label: t(item.payload.kind === 'draft_spec' ? 'mgt02.proposedSpec' : 'mgt02.proposedTasks'),
+      reason: t(`mgt02.proposal.${item.status}`),
+      actions: [{ id: 'view', label: t('mgt02.viewProposal'), onClick: () => setProposalId(item.id) }],
+    }))];
+    return <>
+      {taskId && data.origin && <Link className="link" to={`/projects/${projectId}/strategy`}>{t('mgt02.proposalSource')}</Link>}
+      <AppTrekChat model={model} mode={taskId ? 'compact' : 'full'} testId={testId} showTitle={false} ariaLabel={label} />
+      {proposal && <ManagementProposalDialog
+        proposal={proposal}
+        source={timeline.find((message) => message.id === proposal.source_message_id)}
+        canDecide={data.owner && data.active}
+        pending={pending}
+        error={actionError}
+        onClose={() => setProposalId(undefined)}
+        onDecision={(decision) => void perform(async () => {
+          await client.decideManagementProposal(projectId, proposal.id, proposal.digest, decision, taskId);
+          onApplied?.();
+        })}
+      />}
+    </>;
   }
 
   if (loadError) {
@@ -264,9 +293,9 @@ export function StrategyChat({ project }: { project: Project }) {
         error: t('strategy.loadError'),
         onRetry: () => void pollRef.current(),
       }}
-      testId="strategy-chat"
+      testId={testId}
       showTitle={false}
-      ariaLabel={t('strategy.title')}
+      ariaLabel={label}
     />;
   }
 

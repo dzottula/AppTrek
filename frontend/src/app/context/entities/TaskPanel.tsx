@@ -1,7 +1,9 @@
 import { TaskStaffing } from '../../../components/Staffing';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useBeforeUnload, useSearchParams } from 'react-router-dom';
 import { TaskRelations } from '../../../components/TaskRelations';
+import { TaskSpecification } from '../../../components/TaskSpecification';
+import { StrategyChat } from '../../../components/StrategyChat';
 import { describeApiError } from '../../../api/errors';
 import {
   type ApprovalDecision,
@@ -73,7 +75,9 @@ const STATE_LABEL: Record<Task['state'], TranslationKey> = {
 
 const TABS: Array<{ id: string; labelKey: TranslationKey }> = [
   { id: 'overview', labelKey: 'task.tabOverview' },
-  { id: 'activity', labelKey: 'task.tabActivity' },
+  { id: 'spec', labelKey: 'task.tabSpec' },
+  { id: 'management', labelKey: 'task.tabManagement' },
+  { id: 'activity', labelKey: 'task.tabHistory' },
   { id: 'results', labelKey: 'task.tabResults' },
   { id: 'runs', labelKey: 'task.tabRuns' },
   { id: 'links', labelKey: 'task.tabLinks' },
@@ -147,23 +151,70 @@ export function TaskPanel({ taskId }: { taskId: string }) {
   );
   const [projectRole, setProjectRole] = useState('');
   const [projectName, setProjectName] = useState<string | null>(null);
+  const [projectLeadId, setProjectLeadId] = useState<string | null>(null);
 
   const [params] = useSearchParams();
-  const openLinks = params.get('tab') === 'links';
-  const [tab, setTab] = useState(openLinks ? 'links' : 'overview');
+  const selectedTab = params.get('tab');
+  const initialTab = TABS.find((item) => item.id === selectedTab)?.id ?? 'overview';
+  const [tab, setTab] = useState(initialTab);
 
   // Диалоги — единственное место форм (CR-11): постоянных административных
   // форм на карточке нет, операции открываются явным действием.
   const [specDialogOpen, setSpecDialogOpen] = useState(false);
   const [specBody, setSpecBody] = useState('');
   const [specVersion, setSpecVersion] = useState(0);
+  const [specBaseline, setSpecBaseline] = useState('');
+  const [useSpecWorkflow, setUseSpecWorkflow] = useState(false);
   const [draftCriteria, setDraftCriteria] = useState<SpecCriterion[]>([]);
+  const dirtySpec = specDialogOpen && specBaseline !== JSON.stringify([specBody, draftCriteria]);
   const [submissionSpec, setSubmissionSpec] = useState<SpecRevision | null>(null);
   const [evidenceSubmission, setEvidenceSubmission] = useState('');
   const [criterion, setCriterion] = useState('');
   const [outcome, setOutcome] = useState<'not_run' | 'passed' | 'failed'>('not_run');
   const [addingSpec, setAddingSpec] = useState(false);
   const [specError, setSpecError] = useState<string | null>(null);
+
+  useBeforeUnload(useCallback((event) => {
+    if (dirtySpec) event.preventDefault();
+  }, [dirtySpec]));
+
+  useEffect(() => {
+    if (!dirtySpec) return;
+    const guard = (event: Event) => {
+      if (!window.confirm(t('mgt02.unsavedSpec'))) event.preventDefault();
+      else setSpecDialogOpen(false);
+    };
+    const followLink = (event: MouseEvent) => {
+      const link = (event.target as Element | null)?.closest?.('a[href]');
+      if (!link || event.button !== 0 || event.ctrlKey || event.metaKey || link.getAttribute('target')) return;
+      guard(event);
+      if (event.defaultPrevented) event.stopPropagation();
+    };
+    window.addEventListener('apptrek:before-navigate', guard);
+    document.addEventListener('click', followLink, true);
+    return () => {
+      window.removeEventListener('apptrek:before-navigate', guard);
+      document.removeEventListener('click', followLink, true);
+    };
+  }, [dirtySpec, t]);
+
+  useEffect(() => {
+    if (!dirtySpec) return;
+    const sentinel = { ...window.history.state, apptrekSpecEditor: taskId };
+    if (window.history.state?.apptrekSpecEditor !== taskId) window.history.pushState(sentinel, '');
+    function handleBack() {
+      if (window.history.state?.apptrekSpecEditor === taskId) return;
+      if (window.confirm(t('mgt02.unsavedSpec'))) {
+        window.removeEventListener('popstate', handleBack);
+        setSpecDialogOpen(false);
+        window.history.back();
+      } else {
+        window.history.pushState(sentinel, '');
+      }
+    }
+    window.addEventListener('popstate', handleBack);
+    return () => window.removeEventListener('popstate', handleBack);
+  }, [dirtySpec, taskId, t]);
 
   const [submitDialogOpen, setSubmitDialogOpen] = useState(false);
   const [submissionSummary, setSubmissionSummary] = useState('');
@@ -242,7 +293,7 @@ export function TaskPanel({ taskId }: { taskId: string }) {
     setPolicy({});
     setLoadError(null);
     setProjectName(null);
-    setTab(openLinks ? 'links' : 'overview');
+    setTab(initialTab);
     setSpecDialogOpen(false);
     setSpecBody('');
     setSpecError(null);
@@ -271,6 +322,8 @@ export function TaskPanel({ taskId }: { taskId: string }) {
     setCommandError(null);
     setMoreReason('');
   }, [taskId]);
+
+  useEffect(() => setTab(initialTab), [initialTab]);
 
   const loadPolicy = useCallback(
     async (currentTask: Task, attempt: number, actions: string[]) => {
@@ -381,6 +434,7 @@ export function TaskPanel({ taskId }: { taskId: string }) {
   const projectId = task?.project_id ?? null;
   useEffect(() => {
     setProjectRole('');
+    setProjectLeadId(null);
     if (!projectId) {
       setProjectName(null);
       return;
@@ -392,6 +446,7 @@ export function TaskPanel({ taskId }: { taskId: string }) {
         if (active) {
           setProjectName(project.name);
           setProjectRole(project.role ?? '');
+          setProjectLeadId(project.lead_id ?? null);
         }
       })
       .catch(() => {
@@ -533,12 +588,21 @@ export function TaskPanel({ taskId }: { taskId: string }) {
     await executeCommand(primaryCommand);
   }
 
-  function openSpecDialog() {
-    setSpecBody(revisions[0]?.body ?? '');
+  function openSpecDialog(revision = revisions[0], managed = false) {
+    const body = revision?.body ?? '';
+    const criteria = revision?.criteria ?? [];
+    setSpecBody(body);
     setSpecVersion(task?.version ?? 0);
-    setDraftCriteria(revisions[0]?.criteria ?? []);
+    setDraftCriteria(criteria);
+    setSpecBaseline(JSON.stringify([body, criteria]));
+    setUseSpecWorkflow(managed && task?.spec_state == null && projectRole === 'owner'
+      && (task?.state === 'idea' || task?.state === 'planned'));
     setSpecError(null);
     setSpecDialogOpen(true);
+  }
+
+  function closeSpecDialog() {
+    if (!dirtySpec || window.confirm(t('mgt02.unsavedSpec'))) setSpecDialogOpen(false);
   }
 
   async function onAddSpec(event: FormEvent) {
@@ -555,6 +619,7 @@ export function TaskPanel({ taskId }: { taskId: string }) {
       await client.createSpecRevision(task.id, {
         body: specBody.trim(),
         expected_version: specVersion,
+        ...(useSpecWorkflow ? { use_spec_workflow: true } : {}),
         ...(draftCriteria.length ? { criteria: draftCriteria } : {}),
       });
       if (!scopeMatches(scope)) {
@@ -568,6 +633,7 @@ export function TaskPanel({ taskId }: { taskId: string }) {
         return;
       }
       setSpecError(describeApiError(err, t).message);
+      await reload().catch(() => undefined);
     } finally {
       if (scopeMatches(scope)) {
         setAddingSpec(false);
@@ -576,7 +642,8 @@ export function TaskPanel({ taskId }: { taskId: string }) {
   }
 
   function openSubmitDialog() {
-    setSubmissionSpec(revisions[0] ?? null);
+    setSubmissionSpec(task?.spec_state == null ? revisions[0] ?? null
+      : revisions.find((item) => item.id === task.approved_spec_revision_id) ?? null);
     setSubmissionSummary('');
     setSubmissionLinks('');
     setSubmissionAdvanced(false);
@@ -854,6 +921,10 @@ export function TaskPanel({ taskId }: { taskId: string }) {
           {task.description ?? t('task.descriptionEmpty')}
         </p>
 
+        {task.spec_state ? <div className="row wrap">
+          <button type="button" className="button" onClick={() => setTab('spec')}>{t('task.tabSpec')}</button>
+          <span className="muted">{t(`mgt02.spec.${task.spec_state}`)}</span>
+        </div> : <>
         <h4>
           {t('task.specLatest')}
           {latestRevision ? ` · ${t('task.specRevisionN')} #${latestRevision.number}` : ''}
@@ -900,7 +971,7 @@ export function TaskPanel({ taskId }: { taskId: string }) {
             <button
               type="button"
               className="button"
-              onClick={openSpecDialog}
+              onClick={() => openSpecDialog()}
               disabled={!policyAllows('spec_revision')}
               title={
                 policyEntryFor('spec_revision').status === 'error'
@@ -913,6 +984,7 @@ export function TaskPanel({ taskId }: { taskId: string }) {
             <PolicyStatus action="spec_revision" />
           </div>
         ) : null}
+        </>}
       </section>
 
       <section className="card">
@@ -1066,13 +1138,13 @@ export function TaskPanel({ taskId }: { taskId: string }) {
           {events.map((event) => (
             <li key={event.id} className="event-item">
               <div className="event-head">
-                <strong>{event.command}</strong>
+                <strong>{event.command}{event.spec_revision_id && ` · #${revisions.find((item) => item.id === event.spec_revision_id)?.number ?? '—'}`}</strong>
                 <span className="muted">
                   {event.at ? new Date(event.at).toLocaleString() : '—'}
                 </span>
               </div>
               <div className="muted event-meta">
-                {event.from_state ?? '—'} → {event.to_state} · v
+                {nameFor(event.actor_participant_id)} · {event.from_state ?? '—'} → {event.to_state} · v
                 {event.version_before} → v{event.version_after}
               </div>
               {event.reason ? (
@@ -1271,13 +1343,20 @@ export function TaskPanel({ taskId }: { taskId: string }) {
       </div>
 
       <Tabs
-        tabs={TABS.map((entry) => ({ id: entry.id, label: t(entry.labelKey) }))}
+        tabs={TABS.filter((entry) => entry.id !== 'management' || projectRole === 'owner'
+          || projectLeadId === session?.participant.id).map((entry) => ({ id: entry.id, label: t(entry.labelKey) }))}
         active={tab}
         onChange={setTab}
         ariaLabel={t('task.title')}
       />
 
       {tab === 'overview' ? overviewTab : null}
+      {tab === 'spec' && <TaskSpecification key={task.id} task={task} revisions={revisions} events={events}
+        owner={projectRole === 'owner'} nameFor={nameFor} reload={reload}
+        canEdit={!task.archived && policyAllows('spec_revision')}
+        onEdit={(revision) => openSpecDialog(revision, true)} />}
+      {tab === 'management' && (projectRole === 'owner' || projectLeadId === session?.participant.id)
+        && <StrategyChat key={task.id} taskId={task.id} project={{ id: task.project_id }} onApplied={() => void reload()} />}
       {tab === 'activity' ? activityTab : null}
       {tab === 'results' ? resultsTab : null}
       {tab === 'runs' ? runsTab : null}
@@ -1315,12 +1394,16 @@ export function TaskPanel({ taskId }: { taskId: string }) {
 
       <Dialog
         open={specDialogOpen}
-        onClose={() => setSpecDialogOpen(false)}
+        onClose={closeSpecDialog}
         title={t('task.newRevisionTitle')}
       >
         <form className="form" onSubmit={onAddSpec}>
-          <p className="muted">{t('task.newRevisionHint')}</p>
+          <p className="muted">{t(task.spec_state || useSpecWorkflow ? 'mgt02.draftHint' : 'task.newRevisionHint')}</p>
           <ErrorBanner message={specError} />
+          {specError && task.version !== specVersion && <button type="button" className="button"
+            onClick={() => {
+              if (window.confirm(t('mgt02.useNewBase'))) { setSpecVersion(task.version); setSpecError(null); }
+            }}>{t('mgt02.rebaseDraft')}</button>}
           <FormField label={t('task.specBody')} htmlFor="task-spec-body">
             <textarea
               id="task-spec-body"
@@ -1342,7 +1425,7 @@ export function TaskPanel({ taskId }: { taskId: string }) {
             <button
               type="button"
               className="button"
-              onClick={() => setSpecDialogOpen(false)}
+              onClick={closeSpecDialog}
             >
               {t('common.cancel')}
             </button>

@@ -84,7 +84,9 @@ export function ContextDrawer() {
             >
               {expanded ? <IconCollapse size={16} /> : <IconExpand size={16} />}
             </IconButton>
-            <IconButton label={t('common.close')} onClick={closeEntity}>
+            <IconButton label={t('common.close')} onClick={() => {
+              if (window.dispatchEvent(new Event('apptrek:before-navigate', { cancelable: true }))) closeEntity();
+            }}>
               <IconClose size={16} />
             </IconButton>
           </div>

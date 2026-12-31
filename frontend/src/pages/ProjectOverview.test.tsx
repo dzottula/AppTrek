@@ -202,6 +202,7 @@ describe('project overview', () => {
         risk: 'low',
         autonomy: 'a1',
         formality: 'l1',
+        spec_workflow: true,
       }),
     );
     // The app navigated to the task card route.

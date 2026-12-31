@@ -190,7 +190,9 @@ export function ProjectOverview() {
     if (!id || !scopeMatches(scope)) {
       throw new ApiError(409, 'stale_version', 'project scope changed');
     }
-    const created = await client.createTask(id, payload);
+    const created = await client.createTask(id, {
+      ...payload, ...(project?.role === 'owner' ? { spec_workflow: true } : {}),
+    });
     if (!scopeMatches(scope)) {
       throw new ApiError(409, 'stale_version', 'project scope changed');
     }
