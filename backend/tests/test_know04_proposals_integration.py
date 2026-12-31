@@ -19,7 +19,7 @@ from test_dog01_colleague_lifecycle_integration import (
     _add_member, _create_participant,
 )
 from test_secretary_chat_integration import (
-    OTHER_PASSWORD, channel_path, headers, make_secretary,
+    OTHER_PASSWORD, _project_with_people, channel_path, headers, make_secretary,
 )
 
 pytestmark = pytest.mark.integration
@@ -543,3 +543,108 @@ def select_audit_actions(project_id):
     return select(AuditEvent.action).where(
         AuditEvent.project_id == uuid.UUID(project_id)
     )
+
+
+def test_channel_proposals_list_access_and_privacy(
+    client, csrf_and_owner, session_factory, settings, gateway
+):
+    csrf, owner = csrf_and_owner
+    make_secretary(client, csrf)
+    project, _people = _project_with_people(client, csrf, owner, slug="proplist")
+    _upload(client, csrf, project["id"], "docs/list.md", "List", "v1")
+    output = _make_proposal(client, csrf, session_factory, settings, gateway, project["id"], {
+        "action": "update_content",
+        "key": "docs/list.md",
+        "content": "v2",
+        "rationale": "Список предложений канала.",
+        "sources": [{"type": "document", "key": "docs/list.md"}],
+    })
+    proposal_id = output["proposal_id"]
+    path = channel_path(project["id"]) + "/proposals"
+
+    listed = client.get(path)
+    assert listed.status_code == 200, listed.text
+    rows = listed.json()["proposals"]
+    assert [row["id"] for row in rows] == [proposal_id]
+    row = rows[0]
+    assert row["status"] == "open"
+    assert row["knowledge"]["action"] == "update_content"
+    assert row["knowledge"]["digest"] == output["digest"]
+    assert row["knowledge"]["sources"]
+    assert "content" not in row
+
+    _login(client, email="lead@example.com", password=OTHER_PASSWORD)
+    lead_view = client.get(path)
+    assert lead_view.status_code == 200, lead_view.text
+    assert [item["id"] for item in lead_view.json()["proposals"]] == [proposal_id]
+
+    _login(client, email="plain@example.com", password=OTHER_PASSWORD)
+    assert client.get(path).status_code == 404
+    _login(client, email="watcher@example.com", password=OTHER_PASSWORD)
+    assert client.get(path).status_code == 404
+    _login(client, email="outsider@example.com", password=OTHER_PASSWORD)
+    assert client.get(path).status_code == 404
+
+
+def test_channel_proposals_empty_and_project_isolated(
+    client, csrf_and_owner, session_factory, settings, gateway, engine
+):
+    csrf, _ = csrf_and_owner
+    make_secretary(client, csrf)
+    alpha = _create_project(client, csrf, slug="alpha-list")
+    beta = _create_project(client, csrf, slug="beta-list")
+    beta_path = channel_path(beta["id"]) + "/proposals"
+
+    # The channel does not exist yet: an empty list and no channel created.
+    empty = client.get(beta_path)
+    assert empty.status_code == 200 and empty.json() == {"proposals": []}
+    with engine.connect() as conn:
+        assert conn.scalar(text(
+            "select count(*) from discussion where project_id = :p"), {"p": beta["id"]}) == 0
+
+    out_alpha = _make_proposal(client, csrf, session_factory, settings, gateway, alpha["id"], {
+        "action": "create_document",
+        "key": "docs/alpha.md",
+        "title": "Альфа",
+        "content": "# Альфа",
+        "rationale": "Только альфа.",
+    })
+    out_beta = _make_proposal(client, csrf, session_factory, settings, gateway, beta["id"], {
+        "action": "create_document",
+        "key": "docs/beta.md",
+        "title": "Бета",
+        "content": "# Бета",
+        "rationale": "Только бета.",
+    })
+    alpha_rows = client.get(channel_path(alpha["id"]) + "/proposals").json()["proposals"]
+    beta_rows = client.get(beta_path).json()["proposals"]
+    assert [row["id"] for row in alpha_rows] == [out_alpha["proposal_id"]]
+    assert [row["id"] for row in beta_rows] == [out_beta["proposal_id"]]
+
+
+def test_channel_proposals_reflect_defer(
+    client, csrf_and_owner, session_factory, settings, gateway
+):
+    csrf, _ = csrf_and_owner
+    make_secretary(client, csrf)
+    project = _create_project(client, csrf)
+    _upload(client, csrf, project["id"], "docs/defer-list.md", "Defer list", "v1")
+    output = _make_proposal(client, csrf, session_factory, settings, gateway, project["id"], {
+        "action": "update_content",
+        "key": "docs/defer-list.md",
+        "content": "v2",
+        "rationale": "Отложить и увидеть в списке.",
+    })
+    proposal_id = output["proposal_id"]
+    path = channel_path(project["id"]) + "/proposals"
+    assert [row["status"] for row in client.get(path).json()["proposals"]] == ["open"]
+
+    deferred = client.post(
+        f"/api/v1/proposals/{proposal_id}/defer",
+        headers={"X-CSRF-Token": csrf},
+        json={"rationale": "Нет времени смотреть."},
+    )
+    assert deferred.status_code == 200, deferred.text
+    rows = client.get(path).json()["proposals"]
+    assert [row["id"] for row in rows] == [proposal_id]
+    assert [row["status"] for row in rows] == ["deferred"]

@@ -20,7 +20,8 @@ from app.api.deps import (Principal, enforce_scope, get_db, get_principal,
 from app.api.v1.management_chat import managed_usage, project_messages, session_actor
 from app.config import Settings
 from app.core.errors import DomainError
-from app.models.collab import Message
+from app.api.v1.serializers import proposal_dict
+from app.models.collab import Message, Proposal
 from app.models.colleague_runtime import ColleagueRun
 from app.models.gateway import Colleague
 from app.models.participant import Participant
@@ -159,6 +160,23 @@ def read_channel(project_id: uuid.UUID, before: int | None = Query(None, ge=1),
     }
     db.commit()
     return result
+
+
+@router.get("/proposals")
+def list_proposals(project_id: uuid.UUID,
+                   principal: Principal = Depends(get_principal),
+                   db: Session = Depends(get_db)) -> dict:
+    """Proposal list of the secretary channel; owner and lead read."""
+    enforce_scope(principal, "discussions:read")
+    actor = session_actor(principal)
+    project, owner = svc.access(db, project_id, actor)
+    thread = svc.channel(db, project_id)
+    if thread is None:
+        return {"proposals": []}
+    rows = list(db.scalars(select(Proposal).where(
+        Proposal.discussion_id == thread.id).order_by(Proposal.created_at, Proposal.id)))
+    return {"proposals": [proposal_dict(p, db=db, viewer_id=principal.participant_id)
+                          for p in rows]}
 
 
 @router.post("/messages", status_code=201)
