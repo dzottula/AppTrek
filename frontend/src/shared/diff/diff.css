@@ -1,0 +1,71 @@
+/* KNOW-04: построчный дифф «было/стало». Только токены темы (tokens.css):
+   --green для добавленных, --danger для удалённых, --soft/--line/--mute для
+   нейтральных строк и нумерации. Светлая и тёмная темы различаются сами. */
+
+.line-diff {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-x: auto;
+}
+
+.line-diff__row {
+  display: grid;
+  grid-template-columns: 3em 3em 1.2em 1fr;
+  white-space: pre;
+  min-width: fit-content;
+}
+
+.line-diff__num {
+  color: var(--mute);
+  text-align: right;
+  padding: 0 6px;
+  user-select: none;
+  font-size: 11px;
+  line-height: inherit;
+}
+
+.line-diff__sign {
+  user-select: none;
+  padding: 0 2px;
+}
+
+.line-diff__text {
+  padding-right: 10px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.line-diff__row--added {
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+}
+
+.line-diff__row--added .line-diff__sign {
+  color: var(--green);
+  font-weight: 600;
+}
+
+.line-diff__row--removed {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+
+.line-diff__row--removed .line-diff__sign {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.line-diff__row--removed .line-diff__text {
+  color: color-mix(in srgb, var(--danger) 78%, var(--ink));
+}
+
+.line-diff__more {
+  border-top: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--mute);
+  padding: 6px 10px;
+  font-family: inherit;
+  font-size: 12px;
+}
