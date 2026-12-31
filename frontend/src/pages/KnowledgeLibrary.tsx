@@ -237,6 +237,27 @@ export function KnowledgeLibrary({ projectId, onDirtyChange }: KnowledgeLibraryP
     return () => document.removeEventListener('click', handler, true);
   }, [dirty, location.pathname, navigate, t]);
 
+  // The header project picker switches projects programmatically (a button,
+  // not an <a> link), so the click interceptor above never sees it. While
+  // dirty, the section also listens for the picker's cancelable
+  // apptrek:before-navigate event: an approval clears the dirty flags so the
+  // projectId reset effect passes cleanly, a denial cancels the navigation.
+  useEffect(() => {
+    if (!dirty) {
+      return;
+    }
+    const handler = (event: Event) => {
+      if (window.confirm(t('knowledge.editor.unsaved'))) {
+        setCreatingDirty(false);
+        setEditorDirty(false);
+      } else {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener('apptrek:before-navigate', handler);
+    return () => window.removeEventListener('apptrek:before-navigate', handler);
+  }, [dirty, t]);
+
   // Closing or reloading the tab: the browser's own guard.
   useBeforeUnload(
     (event) => {

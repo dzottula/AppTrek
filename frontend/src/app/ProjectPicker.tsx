@@ -87,14 +87,25 @@ export function ProjectPicker({ projects, currentProjectId }: ProjectPickerProps
   }, [open]);
 
   const selectProject = (id: string) => {
-    setOpen(false);
-    setQuery('');
     const { projectId, section } = resolveProjectSection(location.pathname);
     // Keep the current project section when switching projects.
     const target =
       projectId && section
         ? `/projects/${id}/${section}`
         : `/projects/${id}/overview`;
+    // Active forms (e.g. a dirty knowledge editor) may cancel the switch;
+    // the popup stays open when they do.
+    const proceed = window.dispatchEvent(
+      new CustomEvent('apptrek:before-navigate', {
+        detail: { to: target },
+        cancelable: true,
+      }),
+    );
+    if (!proceed) {
+      return;
+    }
+    setOpen(false);
+    setQuery('');
     navigate(target);
   };
 

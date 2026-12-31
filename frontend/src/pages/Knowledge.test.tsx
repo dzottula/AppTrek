@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { App } from '../App';
@@ -955,4 +955,83 @@ describe('knowledge history guard (KNOW-02.1 leftovers)', () => {
     expect(confirmSpy).not.toHaveBeenCalled();
     confirmSpy.mockRestore();
   }, 15000);
+});
+
+
+// --- KNOW-02.2 F-1: guard for the programmatic project switch via the
+// picker (it navigates with a button click, not an <a> link) ---
+
+
+describe('knowledge before-navigate guard (KNOW-02.2)', () => {
+  function dispatchBeforeNavigate(): boolean {
+    return window.dispatchEvent(
+      new CustomEvent('apptrek:before-navigate', {
+        detail: { to: '/projects/p2/knowledge' },
+        cancelable: true,
+      }),
+    );
+  }
+
+  it('cancels apptrek:before-navigate while the editor has unsaved text', async () => {
+    const document = knowledgeDocument();
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const client = makeApi({
+      getMe: vi.fn().mockResolvedValue(sessionWithRole('owner')),
+      listProjects: vi.fn().mockResolvedValue([makeProject()]),
+      listDocuments: vi.fn().mockResolvedValue([document]),
+      getDocument: vi.fn().mockResolvedValue(document),
+      listDocumentRevisions: vi.fn().mockResolvedValue([]),
+    });
+    renderKnowledge(client);
+    const user = userEvent.setup();
+    await user.click(await screen.findByText('Gateway decision'));
+    await user.click(
+      await screen.findByRole('button', { name: ru['knowledge.edit'] }),
+    );
+    const summaryField = (
+      screen.getAllByLabelText(ru['knowledge.create.summary']) as HTMLTextAreaElement[]
+    )[0];
+    await user.type(summaryField, 'Черновик перед сменой проекта');
+
+    // A denied confirmation cancels the picker's navigation.
+    let proceed = false;
+    act(() => {
+      proceed = dispatchBeforeNavigate();
+    });
+    expect(confirmSpy).toHaveBeenCalledWith(ru['knowledge.editor.unsaved']);
+    expect(proceed).toBe(false);
+
+    // An accepted confirmation lets the switch through.
+    confirmSpy.mockReturnValue(true);
+    act(() => {
+      proceed = dispatchBeforeNavigate();
+    });
+    expect(proceed).toBe(true);
+    expect(confirmSpy).toHaveBeenCalledTimes(2);
+
+    // The dirty flags are cleared: the subscription lives only while dirty,
+    // so a follow-up event no longer reaches the guard.
+    confirmSpy.mockClear();
+    act(() => {
+      proceed = dispatchBeforeNavigate();
+    });
+    expect(proceed).toBe(true);
+    expect(confirmSpy).not.toHaveBeenCalled();
+    confirmSpy.mockRestore();
+  });
+
+  it('does not interfere when there is no draft', async () => {
+    const client = makeApi({
+      getMe: vi.fn().mockResolvedValue(sessionWithRole('owner')),
+      listProjects: vi.fn().mockResolvedValue([makeProject()]),
+      listDocuments: vi.fn().mockResolvedValue([knowledgeDocument()]),
+    });
+    renderKnowledge(client);
+    await screen.findByRole('heading', { name: ru['knowledge.title'] });
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const proceed = dispatchBeforeNavigate();
+    expect(proceed).toBe(true);
+    expect(confirmSpy).not.toHaveBeenCalled();
+    confirmSpy.mockRestore();
+  });
 });
