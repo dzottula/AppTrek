@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { App } from '../App';
 import { I18nProvider } from '../i18n';
@@ -81,5 +82,61 @@ describe('project knowledge tab container (KNOW-02.2)', () => {
       await within(container).findByText(ru['knowledge.empty']),
     ).toBeInTheDocument();
     expect(within(container).queryByText('Паспорт проекта')).not.toBeInTheDocument();
+  });
+});
+
+describe('вкладки «Знания»: Библиотека и Даша (KNOW-04 этап 3)', () => {
+  it('по умолчанию открыта библиотека; вкладка «Даша» монтирует чат и предложения', async () => {
+    const user = userEvent.setup();
+    renderAt('/projects/p1/knowledge', clientWithDocuments([]));
+    const container = await screen.findByTestId('project-knowledge-tab');
+
+    // Библиотека видна, «Даша» ещё не смонтирована (чтение канала не начато).
+    expect(within(container).getByTestId('knowledge-view-library')).toBeVisible();
+    expect(within(container).queryByTestId('knowledge-view-dasha')).not.toBeInTheDocument();
+
+    await user.click(within(container).getByRole('tab', { name: ru['knowledgeTab.view.dasha'] }));
+
+    const dasha = within(container).getByTestId('knowledge-view-dasha');
+    expect(await within(dasha).findByTestId('secretary-chat')).toBeInTheDocument();
+    // Скрытое представление остаётся смонтированным и прячется CSS-классом.
+    expect(within(container).getByTestId('knowledge-view-library'))
+      .toHaveClass('knowledge-view--hidden');
+    expect(within(dasha).queryByTestId('knowledge-view--hidden')).not.toBeInTheDocument();
+  });
+
+  it('переключение вкладок не теряет несохранённый текст библиотеки', async () => {
+    const user = userEvent.setup();
+    renderAt(
+      '/projects/p1/knowledge',
+      clientWithDocuments([makeDocument({ title: 'Паспорт проекта' })]),
+    );
+    const container = await screen.findByTestId('project-knowledge-tab');
+    await within(container).findByText('Паспорт проекта');
+
+    // Открываем карточку, редактор и оставляем несохранённую правку заголовка.
+    await user.click(within(container).getByRole('button', { name: /Паспорт проекта/ }));
+    await user.click(await within(container).findByRole('button', { name: ru['knowledge.edit'] }));
+    const titleInput = await within(container).findByLabelText(ru['knowledge.editor.title']);
+    await user.type(titleInput, ' (черновик)');
+
+    await user.click(within(container).getByRole('tab', { name: ru['knowledgeTab.view.dasha'] }));
+    await user.click(within(container).getByRole('tab', { name: ru['knowledgeTab.view.library'] }));
+
+    // Библиотека оставалась смонтированной: правка на месте, confirm не нужен.
+    const sameInput = within(container).getByLabelText(ru['knowledge.editor.title']);
+    expect(sameInput).toHaveValue('Паспорт проекта (черновик)');
+  });
+
+  it('deep link ?document=<id> из предложения Даши открывает документ библиотеки', async () => {
+    renderAt(
+      '/projects/p1/knowledge?document=doc1',
+      clientWithDocuments([makeDocument({ title: 'Паспорт проекта' })]),
+    );
+    const container = await screen.findByTestId('project-knowledge-tab');
+    // Карточка документа открыта без ручного выбора в списке.
+    expect(
+      await within(container).findByRole('heading', { name: 'Паспорт проекта' }),
+    ).toBeInTheDocument();
   });
 });

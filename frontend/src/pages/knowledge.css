@@ -114,6 +114,108 @@
   color: var(--warn);
 }
 
+/* KNOW-04 (этап 3): представления вкладки «Знания» — Библиотека и Даша.
+   Скрытое представление остаётся смонтированным: несохранённый текст
+   библиотеки и черновик чата не теряются при переключении. */
+.knowledge-view--hidden {
+  display: none;
+}
+
+.secretary-chat .apptrek-chat {
+  min-height: 420px;
+}
+
+.knowledge-proposals {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.knowledge-proposals-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.knowledge-proposal {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+  gap: 8px;
+}
+
+.knowledge-proposal__head {
+  gap: 4px;
+}
+
+.knowledge-proposal__meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.knowledge-proposal__meta dt {
+  color: var(--mute);
+  font-size: 12px;
+}
+
+.knowledge-proposal__meta dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.knowledge-proposal__sources ul {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.knowledge-proposal__git {
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.knowledge-proposal__decision {
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 10px;
+  gap: 8px;
+}
+
+.knowledge-proposal__detail {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  gap: 8px;
+}
+
+.knowledge-proposal__metadata {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 13px;
+}
+
+.knowledge-proposal__metadata th,
+.knowledge-proposal__metadata td {
+  border: 1px solid var(--line);
+  padding: 6px 10px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.knowledge-proposal__metadata thead th {
+  background: var(--soft);
+}
+
+.knowledge-proposals__error {
+  margin: 0;
+  color: var(--danger);
+}
+
 /* Rendered Markdown (KNOW-02): read-only, safely generated elements. */
 .md-body {
   line-height: 1.6;
