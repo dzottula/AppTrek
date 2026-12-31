@@ -426,6 +426,10 @@ class DecisionCreateRequest(BaseModel):
     rationale: Annotated[str, Field(min_length=1, max_length=20000)]
 
 
+class ProposalStateRequest(BaseModel):
+    rationale: Annotated[str, Field(min_length=1, max_length=20000)]
+
+
 class VoteCreateRequest(BaseModel):
     weight: int = Field(default=1, ge=1)
 

@@ -97,9 +97,21 @@ def get_run(
     run = db.get(ColleagueRun, run_id)
     from app.models.collab import Discussion
 
-    if run is None or db.get(Discussion, run.discussion_id).kind != "ordinary":
+    discussion = (
+        db.get(Discussion, run.discussion_id) if run is not None else None
+    )
+    if run is None or discussion is None:
         raise _not_found("run")
-    _require_project_access(db, principal, run.project_id, write=False)
+    if discussion.kind == "secretary":
+        # KNOW-04: the channel run is readable by the owner and the lead,
+        # exactly like the channel itself; everyone else gets 404.
+        from app.services import secretary_chat
+
+        secretary_chat.access(db, run.project_id, principal.participant_id)
+    elif discussion.kind == "ordinary":
+        _require_project_access(db, principal, run.project_id, write=False)
+    else:
+        raise _not_found("run")
     manifests = list(
         db.execute(
             select(ContextManifest)

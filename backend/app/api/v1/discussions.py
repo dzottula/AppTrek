@@ -24,6 +24,7 @@ from app.api.v1.schemas import (
     MessageModerateRequest,
     MessagePatchRequest,
     ProposalCreateRequest,
+    ProposalStateRequest,
 )
 from app.api.v1.serializers import (
     decision_dict,
@@ -286,7 +287,9 @@ def list_proposals(
     proposals = service.list_proposals(
         db, actor_id=principal.participant_id, discussion_id=discussion_id
     )
-    return {"proposals": [proposal_dict(p) for p in proposals]}
+    return {"proposals": [
+        proposal_dict(p, db=db, viewer_id=principal.participant_id) for p in proposals
+    ]}
 
 
 @router.post("/discussions/{discussion_id}/proposals", status_code=201)
@@ -310,7 +313,7 @@ def create_proposal(
         ip=client_ip(request),
     )
     db.commit()
-    return {"proposal": proposal_dict(proposal)}
+    return {"proposal": proposal_dict(proposal, db=db, viewer_id=principal.participant_id)}
 
 
 @router.post("/proposals/{proposal_id}/decisions", status_code=201)
@@ -323,6 +326,95 @@ def decide_proposal(
     db: Session = Depends(get_db),
 ) -> dict:
     enforce_scope(principal, "discussions:write")
+    from sqlalchemy import select
+
+    from app.models.collab import Proposal
+    from app.models.gateway import Colleague
+    from app.services import documents, knowledge_changes, project_lead as lead
+
+    proposal = db.execute(
+        select(Proposal).where(Proposal.id == proposal_id).with_for_update()
+    ).scalar_one_or_none()
+    change = proposal.document_change if proposal else None
+    if change and change.get("v") == 2:
+        # KNOW-04 v2 flow: every application guard runs BEFORE the decision is
+        # written, so a conflicting proposal can never be accepted in-flight.
+        discussion = db.get(
+            Discussion, proposal.discussion_id, populate_existing=True, with_for_update=True
+        )
+        pid = discussion.project_id
+        from app.core.errors import DomainError
+        from app.services.membership import active_membership
+
+        if discussion is None or active_membership(
+            db, participant_id=principal.participant_id, scope_kind="project", scope_id=pid
+        ) is None:
+            raise DomainError(status_code=404, reason_code="not_found", message="proposal not found")
+        # Idempotency first: a retry of a settled decision reports the settled
+        # state instead of re-running application guards (KNOW-04.1 В4).
+        if proposal.status == "deferred":
+            raise DomainError(
+                status_code=409,
+                reason_code="invalid_proposal_state",
+                message="the proposal status does not allow this transition",
+            )
+        if proposal.status != "open":
+            raise DomainError(
+                status_code=409,
+                reason_code="already_decided",
+                message="the proposal already has a decision",
+            )
+        if principal.auth_kind != "session" or discussion.archived_at or change["project"] != str(pid):
+            lead.deny()
+        lead.lock_project(db, pid)
+        lead.check_owner(db, pid, principal.participant_id)
+        recomputed = knowledge_changes.canonical_digest(change)
+        if recomputed != change.get("digest") or body.document_digest != change.get("digest"):
+            lead.deny("stale_proposal", 409)
+        if body.decision == "accept":
+            enforce_scope(principal, "documents:write")
+            author = db.scalar(
+                select(Colleague)
+                .where(Colleague.participant_id == proposal.created_by)
+                .with_for_update(read=True)
+                .execution_options(populate_existing=True)
+            )
+            # The author is the system secretary of its own channel: no
+            # membership gate applies, the seat itself is the authority.
+            if (
+                author is None
+                or not author.is_system_secretary
+                or author.seat_version != change["version"]
+                or author.kind != "internal"
+                or author.status != "active"
+            ):
+                lead.deny("stale_proposal", 409)
+            if change.get("appliable") is False:
+                lead.deny("git_import_read_only", 422)
+            knowledge_changes.verify(db, project_id=pid, change=change)
+        decision = service.decide_proposal(
+            db,
+            actor_id=principal.participant_id,
+            proposal_id=proposal_id,
+            decision=body.decision,
+            rationale=body.rationale,
+            now=utcnow(),
+            request_id=request_id_var.get(),
+            ip=client_ip(request),
+        )
+        if body.decision == "accept":
+            knowledge_changes.apply(
+                db,
+                proposal=proposal,
+                change=change,
+                actor_id=principal.participant_id,
+                now=utcnow(),
+                max_bytes=settings.colleague_document_max_bytes,
+            )
+        db.commit()
+        proposal = db.get(Proposal, proposal_id)
+        return {"decision": decision_dict(decision), "proposal": proposal_dict(
+            proposal, db=db, viewer_id=principal.participant_id)}
     decision = service.decide_proposal(
         db,
         actor_id=principal.participant_id,
@@ -333,9 +425,6 @@ def decide_proposal(
         request_id=request_id_var.get(),
         ip=client_ip(request),
     )
-    from app.models.collab import Proposal
-    from app.models.gateway import Colleague
-    from app.services import documents, project_lead as lead
     proposal = db.get(Proposal, proposal_id)
     change = proposal.document_change
     if change and body.decision == "accept":
@@ -347,7 +436,6 @@ def decide_proposal(
         lead.lock_project(db, pid)
         lead.check_owner(db, pid, principal.participant_id)
         lead.eligible(db, pid, proposal.created_by, "internal")
-        from sqlalchemy import select
         author = db.scalar(select(Colleague).where(Colleague.participant_id == proposal.created_by))
         if (not author.is_system_secretary or author.seat_version != change["version"]
                 or body.document_digest != change["digest"] or documents.sha256_of(proposal.body) != change["digest"]):
@@ -362,3 +450,62 @@ def decide_proposal(
                          actor_id=proposal.created_by, now=utcnow(), max_bytes=settings.colleague_document_max_bytes)
     db.commit()
     return {"decision": decision_dict(decision)}
+
+
+@router.get("/proposals/{proposal_id}")
+def get_proposal(
+    proposal_id: uuid.UUID,
+    principal: Principal = Depends(get_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    enforce_scope(principal, "discussions:read")
+    from app.services import knowledge_changes
+
+    data = knowledge_changes.proposal_detail(
+        db, proposal_id=proposal_id, viewer_id=principal.participant_id
+    )
+    return {"proposal": data}
+
+
+@router.post("/proposals/{proposal_id}/defer", status_code=200)
+def defer_proposal(
+    proposal_id: uuid.UUID,
+    body: ProposalStateRequest,
+    request: Request,
+    principal: Principal = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> dict:
+    enforce_scope(principal, "discussions:write")
+    proposal = service.defer_proposal(
+        db,
+        actor_id=principal.participant_id,
+        proposal_id=proposal_id,
+        rationale=body.rationale,
+        now=utcnow(),
+        request_id=request_id_var.get(),
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {"proposal": proposal_dict(proposal, db=db, viewer_id=principal.participant_id)}
+
+
+@router.post("/proposals/{proposal_id}/reopen", status_code=200)
+def reopen_proposal(
+    proposal_id: uuid.UUID,
+    body: ProposalStateRequest,
+    request: Request,
+    principal: Principal = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> dict:
+    enforce_scope(principal, "discussions:write")
+    proposal = service.reopen_proposal(
+        db,
+        actor_id=principal.participant_id,
+        proposal_id=proposal_id,
+        rationale=body.rationale,
+        now=utcnow(),
+        request_id=request_id_var.get(),
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {"proposal": proposal_dict(proposal, db=db, viewer_id=principal.participant_id)}

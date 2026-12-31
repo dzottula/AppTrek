@@ -1,5 +1,7 @@
 """Small serializers shared by identity-related endpoints."""
 
+import uuid
+
 from sqlalchemy import select
 
 from app.models.work import Evidence, Submission
@@ -273,8 +275,8 @@ def message_revision_dict(revision) -> dict:
     }
 
 
-def proposal_dict(proposal) -> dict:
-    return {
+def proposal_dict(proposal, *, db=None, viewer_id=None) -> dict:
+    data = {
         "id": str(proposal.id),
         "discussion_id": str(proposal.discussion_id),
         "message_id": str(proposal.message_id) if proposal.message_id else None,
@@ -286,6 +288,33 @@ def proposal_dict(proposal) -> dict:
         "created_at": _iso(proposal.created_at),
         "decided_at": _iso(proposal.decided_at),
     }
+    change = proposal.document_change or {}
+    if change.get("v") == 2:
+        knowledge = {
+            "v": 2,
+            "action": change.get("action"),
+            "target": change.get("target"),
+            "title": change.get("title"),
+            "metadata": change.get("metadata"),
+            "links": change.get("links"),
+            "rationale": change.get("rationale"),
+            "digest": change.get("digest"),
+            "appliable": change.get("appliable", True),
+        }
+        sources = change.get("sources") or []
+        if db is not None:
+            from app.services import knowledge_sources
+
+            knowledge["sources"] = knowledge_sources.resolve_for_view(
+                db,
+                project_id=uuid.UUID(str(change.get("project"))),
+                viewer_id=viewer_id,
+                refs=sources,
+            )
+        else:
+            knowledge["sources"] = sources
+        data["knowledge"] = knowledge
+    return data
 
 
 def decision_dict(decision) -> dict:

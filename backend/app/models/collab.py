@@ -26,7 +26,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
 
-PROPOSAL_STATUSES = ("open", "accepted", "rejected")
+PROPOSAL_STATUSES = ("open", "accepted", "rejected", "deferred")
 DECISION_KINDS = ("accept", "reject")
 
 
@@ -149,7 +149,7 @@ class Proposal(Base):
     document_change: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     __table_args__ = (
         CheckConstraint(
-            "status IN ('open', 'accepted', 'rejected')",
+            "status IN ('open', 'accepted', 'rejected', 'deferred')",
             name="ck_proposal_status",
         ),
         Index("ix_proposal_discussion", "discussion_id"),
