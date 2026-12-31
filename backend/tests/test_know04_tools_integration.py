@@ -438,7 +438,7 @@ def test_propose_document_change_creates_v2_proposals(
             "title": "Отчёт о знаниях",
             "content": "# Отчёт\nСодержание.",
             "rationale": "Другое обоснование.",
-            "sources": [],
+            "sources": [{"type": "document", "key": "docs/note.md"}],
         }, call_id="c1")]},
         {"content": "ok"},
     ]
@@ -471,6 +471,7 @@ def test_propose_document_change_rejections(
             "title": "Duplicate",
             "content": "y",
             "rationale": "Второй документ с тем же ключом.",
+            "sources": [{"type": "document", "key": "docs/exists.md"}],
         }, call_id="c1")]},
         {"tool_calls": [_tool("propose_document_change", {
             "action": "create_document",
@@ -508,6 +509,146 @@ def test_propose_document_change_rejections(
     assert {item["key"] for item in proposals} == {"docs/exists.md"}
 
 
+def test_propose_document_change_requires_sources(
+    client, csrf_and_owner, session_factory, settings, gateway
+):
+    from types import SimpleNamespace
+
+    from app.models.collab import Discussion, Proposal
+    from app.models.colleague_runtime import ColleagueRun
+    from app.services import colleague_runtime
+    from app.services.auth import utcnow
+
+    csrf, _ = csrf_and_owner
+    make_secretary(client, csrf)
+    project = _create_project(client, csrf)
+    made = client.post(
+        f"/api/v1/projects/{project['id']}/documents",
+        json={"key": "docs/note.md", "title": "Заметки о знаниях", "content": "заметки"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert made.status_code == 201, made.text
+
+    def _proposal_count() -> int:
+        with session_factory() as db:
+            return len(db.scalars(select(Proposal)).all())
+
+    # One valid source: the proposal is created with the normalized record.
+    gateway.queue = [
+        {"tool_calls": [_tool("propose_document_change", {
+            "action": "update_content",
+            "key": "docs/note.md",
+            "content": "v2 с уточнениями",
+            "rationale": "Уточнить заметки по итогам обсуждения.",
+            "sources": [{"type": "document", "key": "docs/note.md"}],
+        }, call_id="c1")]},
+        {"content": "Предложение создано."},
+    ]
+    _run_id, detail = _run_turn(
+        client, csrf, session_factory, settings, gateway, project["id"],
+        body="Dasha, обнови заметки.",
+    )
+    call = detail["tool_calls"][0]
+    assert call["allowed"] is True, call
+    proposal_id = call["result"]["proposal_id"]
+    source_view = client.get(
+        f"/api/v1/proposals/{proposal_id}"
+    ).json()["proposal"]["knowledge"]["sources"][0]
+    assert source_view["type"] == "document"
+    assert source_view["key"] == "docs/note.md"
+    assert source_view["accessible"] is True
+    assert source_view["label"] == "Заметки о знаниях"
+    with session_factory() as db:
+        stored = db.get(Proposal, uuid.UUID(proposal_id))
+        source_entry = stored.document_change["sources"][0]
+    assert set(source_entry) == {
+        "type", "key", "project_id", "document_id",
+        "document_revision_id", "revision_number",
+    }
+    assert source_entry["type"] == "document"
+    assert source_entry["key"] == "docs/note.md"
+    assert source_entry["project_id"] == project["id"]
+    assert source_entry["revision_number"] == 1
+    assert uuid.UUID(source_entry["document_id"])
+    assert uuid.UUID(source_entry["document_revision_id"])
+    assert _proposal_count() == 1
+
+    # Over the channel the schema layer rejects the calls before any
+    # proposal handling: sources is a required, non-empty argument.
+    gateway.queue = [
+        {"tool_calls": [
+            _tool("propose_document_change", {
+                "action": "update_content",
+                "key": "docs/note.md",
+                "content": "v3",
+                "rationale": "Попытка без поля sources.",
+            }, call_id="c1"),
+            _tool("propose_document_change", {
+                "action": "update_content",
+                "key": "docs/note.md",
+                "content": "v3",
+                "rationale": "Попытка с пустым списком.",
+                "sources": [],
+            }, call_id="c2"),
+        ]},
+        {"content": "Отказ."},
+    ]
+    _run_id2, detail2 = _run_turn(
+        client, csrf, session_factory, settings, gateway, project["id"],
+        body="Dasha, ещё раз.",
+    )
+    calls = detail2["tool_calls"]
+    assert calls[0]["allowed"] is False
+    assert calls[0]["result"] == {"error": "invalid_arguments"}
+    assert calls[1]["allowed"] is False
+    assert calls[1]["result"] == {"error": "invalid_arguments"}
+    assert _proposal_count() == 1
+
+    # The trusted service itself refuses to create a proposal without
+    # sources (ТЗ §7.1/§10) — verified on the real secretary run.
+    no_sources = SimpleNamespace(
+        action="update_content",
+        key="docs/note.md",
+        title=None,
+        content="v3",
+        metadata=None,
+        links=[],
+        rationale="Совсем без поля sources.",
+        expected_row_version=None,
+    )
+    empty_sources = (
+        colleague_runtime._ProposeDocumentChangeArgs.model_construct(
+            action="update_content",
+            key="docs/note.md",
+            title=None,
+            content="v3",
+            metadata=None,
+            links=[],
+            rationale="Пустой список источников.",
+            sources=[],
+            expected_row_version=None,
+        )
+    )
+    with session_factory() as db:
+        run = db.execute(
+            select(ColleagueRun)
+            .join(Discussion, Discussion.id == ColleagueRun.discussion_id)
+            .where(
+                Discussion.project_id == uuid.UUID(project["id"]),
+                Discussion.kind == "secretary",
+            )
+        ).scalars().first()
+        assert run is not None
+        now = utcnow()
+        assert colleague_runtime._propose_document_change(
+            db, run=run, parsed=empty_sources, now=now
+        ) == (False, {"error": "sources_required"}, "sources_required")
+        assert colleague_runtime._propose_document_change(
+            db, run=run, parsed=no_sources, now=now
+        ) == (False, {"error": "sources_required"}, "sources_required")
+    assert _proposal_count() == 1
+
+
 def test_propose_update_content_version_and_git_import(
     client, csrf_and_owner, session_factory, settings, gateway, tmp_path
 ):
@@ -539,18 +680,21 @@ def test_propose_update_content_version_and_git_import(
             "content": "v2 text",
             "rationale": "Обновить содержание.",
             "expected_row_version": 999,
+            "sources": [{"type": "document", "key": "docs/spec.md"}],
         }, call_id="c1")]},
         {"tool_calls": [_tool("propose_document_change", {
             "action": "update_content",
             "key": "docs/spec.md",
             "content": "v2 text",
             "rationale": "Обновить содержание.",
+            "sources": [{"type": "document", "key": "docs/spec.md"}],
         }, call_id="c2")]},
         {"tool_calls": [_tool("propose_document_change", {
             "action": "update_content",
             "key": "gitdocs/repo.md",
             "content": "переписать импорт",
             "rationale": "Нельзя: git-import только читается.",
+            "sources": [{"type": "document", "key": "gitdocs/repo.md"}],
         }, call_id="c3")]},
         {"content": "Проверено."},
     ]

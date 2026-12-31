@@ -173,6 +173,7 @@ def test_apply_update_metadata_and_add_links(
         "key": "docs/meta.md",
         "metadata": {"title": "Meta renamed", "category": "decision", "tags": ["final"]},
         "rationale": "Документ стал решением.",
+        "sources": [{"type": "document", "key": "docs/meta.md"}],
     }, body="Dasha, обнови метаданные.")
     assert metadata_output["appliable"] is True
     decided = _decide(client, csrf, metadata_output["proposal_id"], "accept", metadata_output["digest"])
@@ -189,6 +190,7 @@ def test_apply_update_metadata_and_add_links(
         "key": "docs/meta.md",
         "links": ["docs/third.md"],
         "rationale": "Связать с новым документом.",
+        "sources": [{"type": "document", "key": "docs/meta.md"}],
     }, body="Dasha, добавь связь.")
     decided = _decide(client, csrf, links_output["proposal_id"], "accept", links_output["digest"])
     assert decided.status_code == 201, decided.text
@@ -210,6 +212,7 @@ def test_apply_conflicts_and_digest_mismatch(
         "key": "docs/compete.md",
         "content": "новая редакция",
         "rationale": "Актуализация.",
+        "sources": [{"type": "document", "key": "docs/compete.md"}],
     })
 
     wrong = _decide(client, csrf, output["proposal_id"], "accept", "0" * 64)
@@ -265,6 +268,7 @@ def test_reject_changes_nothing_and_replay_is_already_decided(
         "key": "docs/keep.md",
         "content": "v2",
         "rationale": "Не принимать.",
+        "sources": [{"type": "document", "key": "docs/keep.md"}],
     })
     rejected = _decide(client, csrf, output["proposal_id"], "reject", output["digest"])
     assert rejected.status_code == 201, rejected.text
@@ -298,6 +302,7 @@ def test_git_import_proposal_is_never_applied(
         "key": "gitdocs/imported.md",
         "content": "переписать импортированное",
         "rationale": "Нельзя применять: git-import.",
+        "sources": [{"type": "document", "key": "gitdocs/imported.md"}],
     })
     assert output["appliable"] is False
     refused = _decide(client, csrf, output["proposal_id"], "accept", output["digest"])
@@ -318,6 +323,7 @@ def test_foreign_project_and_non_owner_are_refused(
         "key": "docs/locked.md",
         "content": "v2",
         "rationale": "Проверка доступа.",
+        "sources": [{"type": "document", "key": "docs/locked.md"}],
     })
     proposal_id = output["proposal_id"]
 
@@ -375,6 +381,7 @@ def test_defer_reopen_lifecycle(
         "key": "docs/deferred.md",
         "content": "v2",
         "rationale": "Рассмотреть позже.",
+        "sources": [{"type": "document", "key": "docs/deferred.md"}],
     })
     proposal_id = output["proposal_id"]
     state_headers = {"X-CSRF-Token": csrf}
@@ -439,6 +446,7 @@ def test_deferred_events_and_audit_are_content_free(
         "key": "docs/events.md",
         "content": "v2 с длинным секретным содержимым",
         "rationale": "Проверка приватности событий.",
+        "sources": [{"type": "document", "key": "docs/events.md"}],
     })
     proposal_id = output["proposal_id"]
     deferred = client.post(
@@ -495,6 +503,7 @@ def test_migration_0052_downgrade_guard(
         "key": "docs/guard.md",
         "content": "v2",
         "rationale": "Сторожевой даунгрейд.",
+        "sources": [{"type": "document", "key": "docs/guard.md"}],
     })
     deferred = client.post(
         f"/api/v1/proposals/{output['proposal_id']}/defer",
@@ -602,12 +611,15 @@ def test_channel_proposals_empty_and_project_isolated(
         assert conn.scalar(text(
             "select count(*) from discussion where project_id = :p"), {"p": beta["id"]}) == 0
 
+    _upload(client, csrf, alpha["id"], "docs/base-alpha.md", "Base alpha", "base")
+    _upload(client, csrf, beta["id"], "docs/base-beta.md", "Base beta", "base")
     out_alpha = _make_proposal(client, csrf, session_factory, settings, gateway, alpha["id"], {
         "action": "create_document",
         "key": "docs/alpha.md",
         "title": "Альфа",
         "content": "# Альфа",
         "rationale": "Только альфа.",
+        "sources": [{"type": "document", "key": "docs/base-alpha.md"}],
     })
     out_beta = _make_proposal(client, csrf, session_factory, settings, gateway, beta["id"], {
         "action": "create_document",
@@ -615,6 +627,7 @@ def test_channel_proposals_empty_and_project_isolated(
         "title": "Бета",
         "content": "# Бета",
         "rationale": "Только бета.",
+        "sources": [{"type": "document", "key": "docs/base-beta.md"}],
     })
     alpha_rows = client.get(channel_path(alpha["id"]) + "/proposals").json()["proposals"]
     beta_rows = client.get(beta_path).json()["proposals"]
@@ -634,6 +647,7 @@ def test_channel_proposals_reflect_defer(
         "key": "docs/defer-list.md",
         "content": "v2",
         "rationale": "Отложить и увидеть в списке.",
+        "sources": [{"type": "document", "key": "docs/defer-list.md"}],
     })
     proposal_id = output["proposal_id"]
     path = channel_path(project["id"]) + "/proposals"

@@ -728,15 +728,36 @@ _PROPOSE_DOCUMENT_CHANGE_SPEC = {"type": "function", "function": {
                 "items": {"type": "string"},
                 "description": "Document keys to link (add_links) or to add to a new document.",
             },
-            "rationale": {"type": "string", "maxLength": 4000},
+            "rationale": {
+                "type": "string",
+                "maxLength": 4000,
+                "description": (
+                    "Justification of the change for the human reviewer."
+                ),
+            },
             "sources": {
                 "type": "array",
+                "minItems": 1,
                 "items": {"type": "object"},
-                "description": "Typed references backing the proposal.",
+                "description": (
+                    "Typed references backing the proposal; at least one is "
+                    "required. Allowed forms: "
+                    '{"type":"document","key":"..."}; '
+                    '{"type":"document_revision","document_id":"...",'
+                    '"revision_number":N}; '
+                    '{"type":"task","task_id":"..."}; '
+                    '{"type":"spec_revision","spec_revision_id":"..."}; '
+                    '{"type":"message","message_id":"..."}; '
+                    '{"type":"discussion","discussion_id":"..."}; '
+                    '{"type":"submission","submission_id":"..."}; '
+                    '{"type":"approval","approval_id":"..."}. '
+                    'String shortcuts "task:<uuid>", "document:<key>", '
+                    '"message:<uuid>" are accepted too.'
+                ),
             },
             "expected_row_version": {"type": "integer", "minimum": 1},
         },
-        "required": ["action", "key", "rationale"],
+        "required": ["action", "key", "rationale", "sources"],
         "additionalProperties": False,
     },
 }}
@@ -816,7 +837,7 @@ class _ProposeDocumentChangeArgs(BaseModel):
     metadata: dict | None = None
     links: list[str] = Field(default_factory=list)
     rationale: str = Field(min_length=1, max_length=4000)
-    sources: list[Any] = Field(default_factory=list)
+    sources: list[Any] = Field(min_length=1)
     expected_row_version: int | None = Field(default=None, ge=1)
 
 
@@ -1623,6 +1644,11 @@ def _propose_document_change(
                 change_links.append(link_doc.id)
             if not change_links:
                 return False, {"error": "invalid_arguments"}, "invalid_arguments"
+
+    # ТЗ §7.1/§10: a proposal always names its sources; without them nothing
+    # is created at all (invalid references still fail as invalid_source_ref).
+    if not getattr(parsed, "sources", None):
+        return False, {"error": "sources_required"}, "sources_required"
 
     try:
         sources = knowledge_sources.validate_and_normalize(
