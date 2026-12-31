@@ -21,6 +21,7 @@ from app.api.v1 import (
     participants,
     projects,
     repository,
+    secretary_chat,
     strategy_chat,
     system,
     task_structure,
@@ -38,6 +39,7 @@ api_router.include_router(projects.router, tags=["projects"])
 api_router.include_router(management.router, tags=["projects"])
 api_router.include_router(management_chat.router, tags=["projects"])
 api_router.include_router(strategy_chat.router, tags=["projects"])
+api_router.include_router(secretary_chat.router, tags=["secretary-chat"])
 api_router.include_router(tasks.router, tags=["tasks"])
 api_router.include_router(ideas.router, tags=["ideas"])
 api_router.include_router(task_structure.router, tags=["tasks"])

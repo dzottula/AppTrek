@@ -51,6 +51,7 @@ from app.models.participant import Participant
 from app.models.pipeline import OutboxEvent
 from app.services.auth import utcnow
 from app.services.management_chat import PRIVATE_EVENT, visible_project_ids
+from app.services.secretary_chat import EVENT as SECRETARY_EVENT
 
 router = APIRouter()
 
@@ -103,12 +104,13 @@ def _scope_filters(
     management_ids: set[uuid.UUID] | None = None,
 ) -> list:
     filters = []
+    private_types = (PRIVATE_EVENT, SECRETARY_EVENT)
     if include_instance:
-        filters.append(and_(OutboxEvent.project_id.is_(None), OutboxEvent.event_type != PRIVATE_EVENT))
+        filters.append(and_(OutboxEvent.project_id.is_(None), OutboxEvent.event_type.not_in(private_types)))
     if project_ids:
-        filters.append(and_(OutboxEvent.project_id.in_(project_ids), OutboxEvent.event_type != PRIVATE_EVENT))
+        filters.append(and_(OutboxEvent.project_id.in_(project_ids), OutboxEvent.event_type.not_in(private_types)))
     if management_ids:
-        filters.append(and_(OutboxEvent.project_id.in_(management_ids), OutboxEvent.event_type == PRIVATE_EVENT))
+        filters.append(and_(OutboxEvent.project_id.in_(management_ids), OutboxEvent.event_type.in_(private_types)))
     return filters
 
 

@@ -343,7 +343,7 @@ def build_context(
         blocks.append(_Block(kind="project_roles", item_id=str(project.id), revision=project.version,
                              sha256=_digest(roles_text), text=roles_text, priority=1,
                              order=1, section="document", mandatory=True))
-    if personal_chat or discussion.kind in ("management", "strategy"):
+    if personal_chat or discussion.kind in ("management", "strategy", "secretary"):
         history = history.where(Message.hidden_at.is_(None), Message.moderated_at.is_(None),
                                 Message.number <= trigger_message.number)
     recent = list(
@@ -414,7 +414,7 @@ def build_context(
         kept=kept,
         messages_by_id=messages_by_id,
         handles=handles,
-        chronological=discussion.kind in ("management", "strategy"),
+        chronological=discussion.kind in ("management", "strategy", "secretary"),
     )
 
     token_estimate = (_estimate_tokens(system_text, divisor) + _estimate_tokens(user_text, divisor)
