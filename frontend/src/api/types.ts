@@ -113,6 +113,61 @@ export interface StrategyChannel {
   turns: StrategyTurn[];
 }
 
+/**
+ * KNOW-04: постоянный канал Даши (системного секретаря) проекта — одно
+ * обсуждение kind='secretary'. Читают владелец и лид, пишет владелец.
+ */
+export type SecretaryTarget = 'owner' | 'lead' | 'secretary';
+
+export interface SecretaryParticipant {
+  target: SecretaryTarget;
+  participant_id: string | null;
+  name: string | null;
+  kind: string | null;
+  available: boolean;
+  reason: string | null;
+}
+
+export interface SecretaryMessage {
+  id: string;
+  discussion_id: string;
+  number: number;
+  author_participant_id: string;
+  author_name: string | null;
+  body: string;
+  created_at: string | null;
+  meta?: Record<string, unknown> | null;
+}
+
+export interface SecretaryTurn {
+  id: string;
+  target: 'secretary';
+  generation: string | null;
+  status: 'queued' | 'running' | 'blocked' | 'completed';
+  reason: string | null;
+  can_resume: boolean;
+  usage: NonNullable<ManagementChannel['turn']>['usage'];
+}
+
+export interface SecretaryChannel {
+  id: string;
+  kind: 'secretary';
+  title: string;
+  owner: boolean;
+  is_lead: boolean;
+  active: boolean;
+  lead_version: number;
+  lead_id: string | null;
+  participants: {
+    owner: SecretaryParticipant;
+    lead: SecretaryParticipant;
+    secretary: SecretaryParticipant;
+  };
+  messages: SecretaryMessage[];
+  before: number | null;
+  turns: SecretaryTurn[];
+}
+
 export interface PlanStage {
   stage_id: string;
   order: number;
@@ -559,7 +614,7 @@ export interface MessageRevision {
   created_at: string | null;
 }
 
-export type ProposalStatus = 'open' | 'accepted' | 'rejected';
+export type ProposalStatus = 'open' | 'accepted' | 'rejected' | 'deferred';
 export type ProposalDecision = 'accept' | 'reject';
 
 export interface Proposal {
@@ -584,6 +639,95 @@ export interface ProposalCreateRequest {
 export interface ProposalDecisionRequest {
   document_digest?:string;
   decision: ProposalDecision;
+  rationale: string;
+}
+
+/**
+ * KNOW-04 (этап 2): предмет предложения Даши v2 (Proposal.document_change с
+ * v=2)._digest накрывает согласуемый предмет целиком; appliable===false
+ * (git-import) — принятие запрещено на бэкенде (422 git_import_read_only).
+ */
+export type KnowledgeProposalAction =
+  | 'create_document'
+  | 'update_content'
+  | 'update_metadata'
+  | 'add_links';
+
+/** Источник в ответе API: resolve_for_view — недоступному остаётся только тип и id_tail. */
+export interface KnowledgeProposalSource {
+  type: string;
+  accessible: boolean;
+  label?: string;
+  id_tail?: string;
+  key?: string;
+  task_id?: string;
+  spec_revision_id?: string;
+  message_id?: string;
+  discussion_id?: string;
+  submission_id?: string;
+  approval_id?: string;
+}
+
+export interface KnowledgeProposalChange {
+  v: 2;
+  action: KnowledgeProposalAction;
+  project: string;
+  target: {
+    key: string;
+    document_id: string | null;
+    base_revision_id: string | null;
+    expected_row_version: number | null;
+  };
+  title: string | null;
+  content?: string | null;
+  metadata: {
+    category?: DocumentCategory;
+    summary?: string | null;
+    tags?: string[];
+  } | null;
+  links: string[];
+  rationale: string;
+  /** В ответе API — resolve_for_view (label/accessible), не сырые ссылки. */
+  sources: KnowledgeProposalSource[];
+  digest: string;
+  version: number;
+  appliable?: boolean;
+}
+
+export interface KnowledgeProposal {
+  id: string;
+  discussion_id: string;
+  message_id: string | null;
+  title: string;
+  body: string;
+  document_change?: Record<string, unknown>;
+  knowledge: KnowledgeProposalChange;
+  status: ProposalStatus;
+  created_by: string;
+  created_at: string | null;
+  decided_at: string | null;
+}
+
+/** GET /proposals/{id}: список + согласуемый текст и состояние целевого документа. */
+export interface KnowledgeProposalDetail extends KnowledgeProposal {
+  content: string | null;
+  target_document: {
+    document_id: string;
+    key: string;
+    title: string;
+    row_version: number;
+    latest_revision_id: string | null;
+  } | null;
+  base_revision: { id: string; number: number; content: string } | null;
+}
+
+export interface KnowledgeProposalDecisionRequest {
+  decision: ProposalDecision;
+  rationale: string;
+  document_digest?: string | null;
+}
+
+export interface ProposalStateRequest {
   rationale: string;
 }
 

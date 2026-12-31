@@ -1,6 +1,6 @@
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { EventStreamProvider, useManagementUpdates } from './EventStreamProvider';
+import { EventStreamProvider, useManagementUpdates, useSecretaryUpdates } from './EventStreamProvider';
 
 class TestStream extends EventTarget {
   static streams: TestStream[] = [];
@@ -16,6 +16,12 @@ class TestStream extends EventTarget {
   update(projectId: string) {
     this.dispatchEvent(new MessageEvent('management.channel_changed', {
       data: JSON.stringify({ id: 1, type: 'management.channel_changed', project_id: projectId }),
+    }));
+  }
+
+  secretaryUpdate(projectId: string) {
+    this.dispatchEvent(new MessageEvent('secretary.channel_changed', {
+      data: JSON.stringify({ id: 2, type: 'secretary.channel_changed', project_id: projectId }),
     }));
   }
 }
@@ -60,4 +66,27 @@ it('refreshes management through REST hints after reconnect and filters project 
   act(() => recovered.update('new'));
   expect(nextRefresh).toHaveBeenCalledTimes(2);
   expect(oldRefresh).toHaveBeenCalledTimes(3);
+});
+
+it('refreshes the secretary channel on secretary.channel_changed and filters other projects', () => {
+  vi.stubGlobal('EventSource', TestStream);
+  const refresh = vi.fn();
+
+  function Consumer({ projectId, onRefresh }: { projectId: string; onRefresh: () => void }) {
+    useSecretaryUpdates(projectId, onRefresh);
+    return null;
+  }
+
+  render(<EventStreamProvider><Consumer projectId="p1" onRefresh={refresh} /></EventStreamProvider>);
+  const stream = TestStream.streams[0];
+  act(() => stream.onopen?.());
+  // Reconnect (online) refreshes protected REST state once.
+  expect(refresh).toHaveBeenCalledTimes(1);
+
+  act(() => stream.update('p1'));
+  expect(refresh).toHaveBeenCalledTimes(1);
+  act(() => stream.secretaryUpdate('p2'));
+  expect(refresh).toHaveBeenCalledTimes(1);
+  act(() => stream.secretaryUpdate('p1'));
+  expect(refresh).toHaveBeenCalledTimes(2);
 });

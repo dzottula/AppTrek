@@ -27,6 +27,7 @@ const EVENT_TYPES = [
   'discussion.created',
   'message.created',
   'management.channel_changed',
+  'secretary.channel_changed',
   'project.management_changed',
   'proposal.created',
   'proposal.decided',
@@ -157,6 +158,26 @@ export function useManagementUpdates(projectId: string, refresh: () => void): vo
     if (event.project_id === projectId && (
       event.type === 'management.channel_changed' || event.type === 'project.management_changed'
     )) callback.current();
+  }), [subscribe, projectId]);
+  useEffect(() => {
+    if (status === 'online') callback.current();
+  }, [status, projectId]);
+}
+
+/**
+ * KNOW-04: события канала Даши (`secretary.channel_changed`) — подсказка
+ * перечитать канал по REST: ход начался, Даша ответила или ход заблокирован.
+ */
+export function useSecretaryUpdates(projectId: string, refresh: () => void): void {
+  const stream = useContext(EventStreamContext);
+  const callback = useRef(refresh);
+  callback.current = refresh;
+  const subscribe = stream?.subscribe;
+  const status = stream?.status;
+  useEffect(() => subscribe?.(event => {
+    if (event.project_id === projectId && event.type === 'secretary.channel_changed') {
+      callback.current();
+    }
   }), [subscribe, projectId]);
   useEffect(() => {
     if (status === 'online') callback.current();
