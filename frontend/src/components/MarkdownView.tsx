@@ -23,7 +23,9 @@ function isSafeUrl(url: string): boolean {
   if (
     trimmed.startsWith('javascript:') ||
     trimmed.startsWith('data:') ||
-    trimmed.startsWith('vbscript:')
+    trimmed.startsWith('vbscript:') ||
+    // Protocol-relative URLs leave the app's origin (//host/path).
+    trimmed.startsWith('//')
   ) {
     return false;
   }
