@@ -346,6 +346,9 @@ def test_migration_on_clean_database(postgres_url):
             clean.dispose()
 
             with pytest.raises(RuntimeError, match="secretary"):
+                # KNOW-04 stage 2 moved the head to 0052; step over it first
+                # (no v2 data on the clean database), then hit the 0051 guard.
+                command.downgrade(config, "0051_know04_secretary_channel")
                 command.downgrade(config, "-1")
 
             clean = create_engine(clean_url)
