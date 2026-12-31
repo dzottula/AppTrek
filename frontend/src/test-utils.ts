@@ -407,6 +407,35 @@ export function makeApi(
     }),
     getDocument: vi.fn().mockResolvedValue(makeDocument()),
     listDocumentRevisions: vi.fn().mockResolvedValue([]),
+    updateDocument: vi.fn().mockResolvedValue({
+      document: makeDocument(),
+      changed: false,
+    }),
+    approveDocument: vi.fn().mockResolvedValue({ document: makeDocument() }),
+    archiveDocument: vi.fn().mockResolvedValue({ document: makeDocument() }),
+    restoreDocumentRevision: vi.fn().mockResolvedValue({
+      document: makeDocument(),
+      revision: {
+        id: 'dr1',
+        document_id: 'doc1',
+        revision_number: 1,
+        sha256: 'a'.repeat(64),
+        source: 'upload',
+        created_by: testParticipant.id,
+        created_at: '2026-01-01T00:00:00+00:00',
+        content: '# Readme',
+      },
+    }),
+    getDocumentRevision: vi.fn().mockResolvedValue({
+      id: 'dr1',
+      document_id: 'doc1',
+      revision_number: 1,
+      sha256: 'a'.repeat(64),
+      source: 'upload',
+      created_by: testParticipant.id,
+      created_at: '2026-01-01T00:00:00+00:00',
+      content: '# Readme',
+    }),
     listDiscussionRuns: vi.fn().mockResolvedValue([]),
     getRun: vi.fn().mockResolvedValue({
       run: {
@@ -685,8 +714,15 @@ export function makeDocument(
     title: 'Readme',
     source_kind: 'upload',
     path: null,
+    // KNOW-01 catalog fields and the optimistic-concurrency state version.
+    category: 'main',
+    status: 'draft',
+    summary: null,
+    tags: [],
+    row_version: 1,
     created_by: testParticipant.id,
     created_at: '2026-01-01T00:00:00+00:00',
+    updated_at: '2026-01-01T00:00:00+00:00',
     latest: {
       id: 'dr1',
       document_id: 'doc1',

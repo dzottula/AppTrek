@@ -37,17 +37,16 @@ describe('skills page', () => {
 });
 
 describe('knowledge page', () => {
-  it('shows the honest state without fake entries or actions', async () => {
+  it('renders the real knowledge library with an honest empty state and no fake entries', async () => {
     renderAt('/knowledge');
 
-    const card = await screen.findByTestId('knowledge-unavailable');
+    // KNOW-02.2: the stub is replaced by the working library; without
+    // projects it shows the honest empty state instead of fabricated data.
     expect(
-      await screen.findByRole('heading', { name: ru['kn.title'], level: 1 }),
+      await screen.findByRole('heading', { name: ru['knowledge.title'], level: 1 }),
     ).toBeInTheDocument();
-    expect(screen.getByText(ru['kn.apiMissing'])).toBeInTheDocument();
-    expect(screen.getByText(ru['kn.pendingList'])).toBeInTheDocument();
-    expect(screen.getByText(ru['kn.emptyNote'])).toBeInTheDocument();
-    expect(within(card).queryByRole('table')).not.toBeInTheDocument();
-    expect(within(card).queryByRole('button')).not.toBeInTheDocument();
+    expect(screen.getByText(ru['knowledge.noProjects'])).toBeInTheDocument();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('knowledge-unavailable')).not.toBeInTheDocument();
   });
 });

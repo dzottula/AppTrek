@@ -1130,6 +1130,9 @@ export interface BudgetUpsertRequest {
 
 export type DocumentSourceKind = 'upload' | 'git_import';
 export type DocumentKind = 'document' | 'draft_tz';
+// KNOW-01: system knowledge categories and lifecycle statuses.
+export type DocumentCategory = 'main' | 'concept' | 'decision' | 'reference';
+export type DocumentStatus = 'draft' | 'approved' | 'archived';
 
 export interface DocumentRevisionSummary {
   id: string;
@@ -1138,6 +1141,15 @@ export interface DocumentRevisionSummary {
   sha256: string;
   source: string;
   created_by: string;
+  created_at: string | null;
+}
+
+export interface DocumentRevisionDetail extends DocumentRevisionSummary {
+  content: string;
+}
+
+export interface DocumentLinkInfo {
+  to_document_id: string;
   created_at: string | null;
 }
 
@@ -1152,10 +1164,61 @@ export interface ProjectDocument {
   import_batch?: string | null;
   path: string | null;
   sha256?: string | null;
+  // KNOW-01 catalog fields.
+  category: DocumentCategory;
+  status: DocumentStatus;
+  summary: string | null;
+  tags: string[];
+  // State version for optimistic concurrency control (KNOW-01.2).
+  row_version: number;
   created_by: string;
   created_at: string | null;
+  updated_at: string | null;
   latest: DocumentRevisionSummary | null;
   content: string | null;
+  links?: DocumentLinkInfo[] | null;
+}
+
+export interface DocumentLinkTarget {
+  to_document_id: string;
+  key?: string;
+  title?: string;
+}
+
+export interface DocumentCreateRequest {
+  key: string;
+  title: string;
+  content: string;
+  category?: DocumentCategory;
+  summary?: string | null;
+  tags?: string[];
+  // Mandatory when the document already exists (KNOW-01.1/01.2).
+  expected_row_version?: number;
+}
+
+export interface DocumentUpdateRequest {
+  title?: string | null;
+  summary?: string | null;
+  category?: DocumentCategory | null;
+  tags?: string[] | null;
+  links?: string[] | null;
+  content?: string | null;
+  expected_row_version: number;
+}
+
+export interface DocumentStatusRequest {
+  expected_row_version: number;
+}
+
+export interface DocumentRestoreRequest {
+  expected_row_version: number;
+}
+
+export interface DocumentListParams {
+  query?: string;
+  category?: DocumentCategory;
+  status?: DocumentStatus;
+  tags?: string[];
 }
 
 export interface DocumentImportItem {
@@ -1196,11 +1259,29 @@ export interface DocumentUploadRequest {
   key: string;
   title: string;
   content: string;
+  category?: DocumentCategory;
+  summary?: string | null;
+  tags?: string[];
+  expected_row_version?: number;
 }
 
 export interface DocumentUploadResult {
   document: ProjectDocument;
   changed: boolean;
+}
+
+export interface DocumentUpdateResult {
+  document: ProjectDocument;
+  changed: boolean;
+}
+
+export interface DocumentStatusResult {
+  document: ProjectDocument;
+}
+
+export interface DocumentRestoreResult {
+  document: ProjectDocument;
+  revision: DocumentRevisionDetail;
 }
 
 export type ColleagueRunStatus =

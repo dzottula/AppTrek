@@ -224,7 +224,7 @@ describe('profile menu (NAV-03)', () => {
 });
 
 describe('honest placeholders', () => {
-  it('skills and knowledge explain honestly that the server API is not connected', async () => {
+  it('keeps the skills placeholder honest, while knowledge renders the real library with an honest empty state', async () => {
     const { unmount } = renderAt('/skills', makeApi());
 
     const skills = await screen.findByTestId('skills-unavailable');
@@ -234,9 +234,13 @@ describe('honest placeholders', () => {
 
     renderAt('/knowledge', makeApi());
 
-    const knowledge = await screen.findByTestId('knowledge-unavailable');
-    expect(knowledge).toHaveTextContent(ru['kn.apiMissing']);
-    expect(knowledge).toHaveTextContent(ru['kn.emptyNote']);
+    // KNOW-02.2: the knowledge section is the working library now — with no
+    // projects it still refuses to show fabricated documents.
+    expect(
+      await screen.findByRole('heading', { name: ru['knowledge.title'] }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText(ru['knowledge.noProjects'])).toBeInTheDocument();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
   });
 
   it('the global overview shows the honest pulse state and no fake events', async () => {

@@ -26,7 +26,15 @@ import type {
   DiscussionPatchRequest,
   DocumentImportRequest,
   DocumentImportResult,
+  DocumentListParams,
+  DocumentRestoreRequest,
+  DocumentRestoreResult,
+  DocumentRevisionDetail,
   DocumentRevisionSummary,
+  DocumentStatusRequest,
+  DocumentStatusResult,
+  DocumentUpdateRequest,
+  DocumentUpdateResult,
   DocumentUploadRequest,
   DocumentUploadResult,
   Evidence,
@@ -254,7 +262,10 @@ export interface AppTrekApiClient extends SystemApiClient {
     body: ProposalDecisionRequest,
   ) => Promise<Decision>;
 
-  listDocuments: (projectId: string) => Promise<ProjectDocument[]>;
+  listDocuments: (
+    projectId: string,
+    params?: DocumentListParams,
+  ) => Promise<ProjectDocument[]>;
   uploadDocument: (
     projectId: string,
     body: DocumentUploadRequest,
@@ -267,6 +278,28 @@ export interface AppTrekApiClient extends SystemApiClient {
   listDocumentRevisions: (
     documentId: string,
   ) => Promise<DocumentRevisionSummary[]>;
+  // KNOW-01/KNOW-02: catalog editing, lifecycle and history.
+  updateDocument: (
+    documentId: string,
+    body: DocumentUpdateRequest,
+  ) => Promise<DocumentUpdateResult>;
+  approveDocument: (
+    documentId: string,
+    body: DocumentStatusRequest,
+  ) => Promise<DocumentStatusResult>;
+  archiveDocument: (
+    documentId: string,
+    body: DocumentStatusRequest,
+  ) => Promise<DocumentStatusResult>;
+  restoreDocumentRevision: (
+    documentId: string,
+    revisionNumber: number,
+    body: DocumentRestoreRequest,
+  ) => Promise<DocumentRestoreResult>;
+  getDocumentRevision: (
+    documentId: string,
+    revisionNumber: number,
+  ) => Promise<DocumentRevisionDetail>;
 
   listDiscussionRuns: (discussionId: string) => Promise<ColleagueRun[]>;
   getRun: (runId: string) => Promise<ColleagueRunDetail>;
@@ -986,13 +1019,28 @@ export const apiClient: AppTrekApiClient = {
       'decision',
     ),
 
-  listDocuments: async (projectId) =>
-    unwrap(
+  listDocuments: async (projectId, params) => {
+    const search = new URLSearchParams();
+    if (params?.query) {
+      search.set('query', params.query);
+    }
+    if (params?.category) {
+      search.set('category', params.category);
+    }
+    if (params?.status) {
+      search.set('status', params.status);
+    }
+    for (const tag of params?.tags ?? []) {
+      search.append('tag', tag);
+    }
+    const suffix = search.toString();
+    return unwrap(
       await request<{ documents: ProjectDocument[] }>(
-        `/api/v1/projects/${projectId}/documents`,
+        `/api/v1/projects/${projectId}/documents${suffix ? `?${suffix}` : ''}`,
       ),
       'documents',
-    ),
+    );
+  },
 
   uploadDocument: (projectId, body) =>
     request<DocumentUploadResult>(
@@ -1020,6 +1068,38 @@ export const apiClient: AppTrekApiClient = {
         `/api/v1/documents/${documentId}/revisions`,
       ),
       'revisions',
+    ),
+
+  updateDocument: (documentId, body) =>
+    request<DocumentUpdateResult>(`/api/v1/documents/${documentId}`, {
+      method: 'PATCH',
+      body,
+    }),
+
+  approveDocument: (documentId, body) =>
+    request<DocumentStatusResult>(
+      `/api/v1/documents/${documentId}/approve`,
+      { method: 'POST', body },
+    ),
+
+  archiveDocument: (documentId, body) =>
+    request<DocumentStatusResult>(
+      `/api/v1/documents/${documentId}/archive`,
+      { method: 'POST', body },
+    ),
+
+  restoreDocumentRevision: (documentId, revisionNumber, body) =>
+    request<DocumentRestoreResult>(
+      `/api/v1/documents/${documentId}/revisions/${revisionNumber}/restore`,
+      { method: 'POST', body },
+    ),
+
+  getDocumentRevision: async (documentId, revisionNumber) =>
+    unwrap(
+      await request<{ revision: DocumentRevisionDetail }>(
+        `/api/v1/documents/${documentId}/revisions/${revisionNumber}`,
+      ),
+      'revision',
     ),
 
   listDiscussionRuns: async (discussionId) =>

@@ -139,7 +139,13 @@ describe('project card (PRJ-01.2)', () => {
     ).toBeInTheDocument();
     const container = screen.getByTestId('project-knowledge-tab');
     expect(container).toHaveAttribute('data-project-id', 'p1');
-    expect(within(container).getByText(ru['knowledgeTab.placeholder'])).toBeInTheDocument();
+    // KNOW-02.2: the PRJ contract survives — the documents route stays a hint
+    // link, and the working library renders the project's document list.
+    expect(
+      within(container).getByRole('link', { name: ru['knowledgeTab.documentsLink'] }),
+    ).toHaveAttribute('href', '/projects/p1/documents');
+    expect(within(container).getByText(ru['knowledge.list'])).toBeInTheDocument();
+    expect(await within(container).findByText('Паспорт проекта')).toBeInTheDocument();
     expect(screen.queryByTestId('documents-page')).toBeNull();
   });
 

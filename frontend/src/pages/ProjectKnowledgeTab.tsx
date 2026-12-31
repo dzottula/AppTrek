@@ -1,13 +1,13 @@
 import { Link, useParams } from 'react-router-dom';
 import { useI18n } from '../i18n';
-import { EmptyState, Panel } from '../shared/ui';
+import { KnowledgeLibrary } from './KnowledgeLibrary';
 
 /**
- * Вкладка «Знания» (PRJ-01.6, §8). Готовит полноразмерный контейнер и
- * передаёт ему идентификатор текущего проекта; библиотека знаний
- * разрабатывается параллельно в направлении KNOW и подключается отдельной
- * интеграционной задачей. До подключения — нейтральное пустое состояние,
- * без повторной реализации хранения и поиска документов.
+ * Вкладка «Знания» карточки проекта (PRJ-01.6, KNOW-02.2 §8): полноразмерный
+ * контейнер с projectId из маршрута. Библиотека — единственная реализация
+ * (KnowledgeLibrary), своего выбора проекта внутри вкладки нет; ссылки на
+ * другие разделы и смена проекта защищены guard'ами библиотеки
+ * (несохранённый текст, история браузера, устаревшие ответы).
  */
 export function ProjectKnowledgeTab() {
   const { projectId } = useParams<{ projectId: string }>();
@@ -25,16 +25,14 @@ export function ProjectKnowledgeTab() {
           <p className="muted">{t('knowledgeTab.subtitle')}</p>
         </div>
       </div>
-      <Panel>
-        <EmptyState description={t('knowledgeTab.placeholder')} />
-        {projectId ? (
-          <p className="hint">
-            <Link className="link" to={`/projects/${projectId}/documents`}>
-              {t('knowledgeTab.documentsLink')}
-            </Link>
-          </p>
-        ) : null}
-      </Panel>
+      {projectId ? (
+        <p className="hint">
+          <Link className="link" to={`/projects/${projectId}/documents`}>
+            {t('knowledgeTab.documentsLink')}
+          </Link>
+        </p>
+      ) : null}
+      <KnowledgeLibrary projectId={projectId ?? ''} />
     </div>
   );
 }

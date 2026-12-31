@@ -1,0 +1,215 @@
+/* KNOW-02.2: knowledge library layout, transferred from the KNOW branch
+   (styles/app.css +233) into this component-local stylesheet. Only
+   component-scoped selectors live here (knowledge-*, md-*, chip modifiers);
+   the global app.css of main is not modified. The old `.knowledge-tab`
+   button rules were dropped: the tab strip is rendered by shared/ui Tabs
+   (design-system `.tabs`), and the name stays reserved for the PRJ
+   container hook `.knowledge-tab .panel` in app.css. */
+
+.knowledge-layout {
+  display: grid;
+  grid-template-columns: minmax(300px, 380px) 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.knowledge-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.knowledge-filters {
+  gap: 8px;
+}
+
+.knowledge-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+  text-align: left;
+}
+
+.knowledge-item .muted {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.chip-tag {
+  background: var(--soft);
+  color: var(--acc);
+}
+
+.chip-status-draft {
+  background: transparent;
+  color: var(--mute);
+  border: 1px solid var(--line);
+}
+
+.chip-status-approved {
+  background: var(--soft);
+  color: var(--acc);
+}
+
+.chip-status-archived {
+  background: transparent;
+  color: var(--mute);
+  text-decoration: line-through;
+}
+
+.knowledge-editor-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.knowledge-content-editor {
+  width: 100%;
+  font-family: ui-monospace, monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.knowledge-link-add {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.knowledge-link-add .field {
+  flex: 1;
+}
+
+.knowledge-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.knowledge-meta dt {
+  color: var(--mute);
+  font-size: 12px;
+}
+
+.knowledge-meta dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.notice-conflict {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid var(--warn);
+  color: var(--warn);
+}
+
+/* Rendered Markdown (KNOW-02): read-only, safely generated elements. */
+.md-body {
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.md-body h1,
+.md-body h2,
+.md-body h3,
+.md-body h4 {
+  margin: 16px 0 8px;
+}
+
+.md-body h1 {
+  font-size: 20px;
+}
+
+.md-body h2 {
+  font-size: 17px;
+}
+
+.md-body h3 {
+  font-size: 15px;
+}
+
+.md-body p {
+  margin: 8px 0;
+}
+
+.md-body ul,
+.md-body ol {
+  margin: 8px 0;
+  padding-left: 24px;
+}
+
+.md-body blockquote {
+  margin: 8px 0;
+  padding: 4px 12px;
+  border-left: 3px solid var(--acc);
+  color: var(--mute);
+}
+
+.md-body hr {
+  border: none;
+  border-top: 1px solid var(--line);
+  margin: 16px 0;
+}
+
+.md-pre {
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 10px 12px;
+  overflow-x: auto;
+  font-size: 13px;
+}
+
+.md-code {
+  background: var(--soft);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 13px;
+}
+
+.md-table-wrap {
+  overflow-x: auto;
+  margin: 8px 0;
+}
+
+.md-body table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 13px;
+}
+
+.md-body th,
+.md-body td {
+  border: 1px solid var(--line);
+  padding: 6px 10px;
+  text-align: left;
+}
+
+.md-body th {
+  background: var(--soft);
+}
+
+.md-link {
+  color: var(--blue);
+}
+
+@media (max-width: 900px) {
+  .knowledge-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .knowledge-editor-row {
+    grid-template-columns: 1fr;
+  }
+}
