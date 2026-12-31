@@ -448,6 +448,34 @@ def test_propose_document_change_creates_v2_proposals(
     )
     assert detail2["tool_calls"][0]["result"]["digest"] != digest
 
+    # Titles and source labels are shown to the owner in Russian (этап 4.2).
+    task = _create_task(client, csrf, project_id=project["id"])
+    gateway.queue = [
+        {"tool_calls": [_tool("propose_document_change", {
+            "action": "create_document",
+            "key": "docs/report3.md",
+            "title": "Отчёт о знаниях",
+            "content": "# Отчёт",
+            "rationale": "Вариант по итогам задачи.",
+            "sources": [{"type": "task", "task_id": task["id"]}],
+        }, call_id="c1")]},
+        {"content": "ok"},
+    ]
+    _run_id3, detail3 = _run_turn(
+        client, csrf, session_factory, settings, gateway, project["id"],
+        body="Dasha, ещё один вариант.",
+    )
+    call3 = detail3["tool_calls"][0]
+    assert call3["allowed"] is True, call3
+    proposal3 = client.get(
+        f"/api/v1/proposals/{call3['result']['proposal_id']}"
+    ).json()["proposal"]
+    assert proposal3["title"] == "Создать документ docs/report3.md"
+    source3 = proposal3["knowledge"]["sources"][0]
+    assert source3["accessible"] is True
+    assert source3["label"].startswith("Задача №")
+    assert f"№{task['number']}: {task['title']}" in source3["label"]
+
 
 def test_propose_document_change_rejections(
     client, csrf_and_owner, session_factory, settings, gateway

@@ -354,7 +354,9 @@ def resolve_for_view(
                     and _accessible_document(db, project_id, viewer_id)
                 )
                 if accessible:
-                    label = f"Task #{task.number}"
+                    label = f"Задача №{task.number}"
+                    if task.title:
+                        label += f": {task.title}"
                     view["task_id"] = str(task.id)
             elif ref_type == "spec_revision":
                 spec = db.get(SpecRevision, entry.get("spec_revision_id"))
@@ -365,7 +367,7 @@ def resolve_for_view(
                     and _accessible_document(db, project_id, viewer_id)
                 )
                 if accessible:
-                    label = f"Spec revision #{spec.number} of task #{task.number}"
+                    label = f"Ревизия ТЗ №{spec.number} задачи №{task.number}"
                     view["spec_revision_id"] = str(spec.id)
             elif ref_type == "message":
                 message = db.get(Message, entry.get("message_id"))
@@ -381,7 +383,7 @@ def resolve_for_view(
                 if accessible and discussion.kind in CLOSED_KINDS:
                     _closed_channel_access(db, project_id, viewer_id)
                 if accessible:
-                    label = f"Message #{message.number}"
+                    label = f"Сообщение №{message.number}"
                     view["message_id"] = str(message.id)
             elif ref_type == "discussion":
                 discussion = db.get(Discussion, entry.get("discussion_id"))
@@ -404,7 +406,7 @@ def resolve_for_view(
                     and _accessible_document(db, project_id, viewer_id)
                 )
                 if accessible:
-                    label = f"Submission of task #{task.number}"
+                    label = f"Отправка задачи №{task.number}"
                     view["submission_id"] = str(submission.id)
             elif ref_type == "approval":
                 approval = db.get(Approval, entry.get("approval_id"))
@@ -415,7 +417,12 @@ def resolve_for_view(
                     and _accessible_document(db, project_id, viewer_id)
                 )
                 if accessible:
-                    label = f"Approval ({approval.decision}) of task #{task.number}"
+                    decision_ru = {
+                        "approve": "принято",
+                        "reject": "отклонено",
+                        "changes_requested": "требуются изменения",
+                    }.get(approval.decision, approval.decision)
+                    label = f"Решение по задаче №{task.number}: {decision_ru}"
                     view["approval_id"] = str(approval.id)
             else:
                 accessible = False

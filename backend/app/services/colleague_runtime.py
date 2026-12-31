@@ -926,12 +926,12 @@ def _latest_revision_id(db: Session, document_id: uuid.UUID) -> str | None:
 
 def _proposal_title(action: str, key: str) -> str:
     titles = {
-        "create_document": f"Create document {key}",
-        "update_content": f"Update document {key}",
-        "update_metadata": f"Update metadata of {key}",
-        "add_links": f"Add links to {key}",
+        "create_document": f"Создать документ {key}",
+        "update_content": f"Обновить документ {key}",
+        "update_metadata": f"Изменить метаданные документа {key}",
+        "add_links": f"Добавить связи к документу {key}",
     }
-    return titles.get(action, f"Knowledge change for {key}")[:300]
+    return titles.get(action, f"Изменение знаний: {key}")[:300]
 
 
 def _possible_duplicates(db: Session, project_id: uuid.UUID, key: str, title: str | None) -> list[str]:
