@@ -7,7 +7,7 @@ import { useApiClient, useAuth } from '../auth/AuthProvider';
 import { useI18n } from '../i18n';
 import { useManagementUpdates } from '../realtime/EventStreamProvider';
 import { AppTrekChat } from '../shared/chat';
-import { ManagementProposalDialog } from './ManagementProposalDialog';
+import { ManagementProposalDialog, managementProposalTitle } from './ManagementProposalDialog';
 import {
   buildStrategyChatModel,
   STRATEGY_ACTIVE_STATUSES,
@@ -262,7 +262,7 @@ export function StrategyChat({ project, taskId, onApplied }: {
     const proposal = proposals.find((item) => item.id === proposalId);
     model.activity = [...(model.activity ?? []), ...proposals.slice(-5).map((item) => ({
       id: item.id,
-      label: t(item.payload.kind === 'draft_spec' ? 'mgt02.proposedSpec' : 'mgt02.proposedTasks'),
+      label: t(managementProposalTitle[item.payload.kind]),
       reason: t(`mgt02.proposal.${item.status}`),
       actions: [{ id: 'view', label: t('mgt02.viewProposal'), onClick: () => setProposalId(item.id) }],
     }))];

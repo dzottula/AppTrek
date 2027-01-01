@@ -305,6 +305,7 @@ def control(project_id: uuid.UUID, run_id: uuid.UUID, command: Literal["stop", "
 @router.post(TASK_MANAGEMENT + "/proposals/{proposal_id}/decision")
 def decide_proposal(project_id: uuid.UUID, proposal_id: uuid.UUID, body: ProposalDecision,
                     principal: Principal = Depends(require_csrf), db: Session = Depends(get_db),
+                    settings: Settings = Depends(get_settings),
                     task_id: uuid.UUID | None = None):
     actor = session_actor(principal)
     # Scope is checked against the project before any proposal IDs are resolved.
@@ -313,7 +314,7 @@ def decide_proposal(project_id: uuid.UUID, proposal_id: uuid.UUID, body: Proposa
         chat.deny("management_owner_required", 403)
     thread = chat.channel(db, project.id, kind, task_id)
     proposal = management_actions.decide(db, project, thread, principal.participant,
-                                         proposal_id, body.digest, body.decision, body.reason)
+                                         proposal_id, body.digest, body.decision, body.reason, settings=settings)
     response = {"proposal": management_actions.view(proposal)}
     db.commit()
     return response

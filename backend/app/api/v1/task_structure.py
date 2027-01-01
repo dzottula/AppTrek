@@ -13,10 +13,11 @@ from app.api.deps import (
     Principal, client_ip, enforce_scope, get_db, get_principal, get_settings, require_csrf,
 )
 from app.api.v1.serializers import task_dict
+from app.api.v1.management_chat import session_actor
 from app.config import Settings
 from app.core.logging import request_id_var
 from app.models.project import Project
-from app.services import project_activity, task_structure as service, tasks
+from app.services import manual_handoff, project_activity, task_structure as service, tasks
 from app.services.auth import utcnow
 
 router = APIRouter()
@@ -57,6 +58,14 @@ class ChangeLink(BaseModel):
     remove: bool = False
 
 
+class ManualHandoff(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(ge=1)
+    assignment_id: UUID
+    spec_revision_id: UUID
+
+
 def audit_context(request):
     return {"now": utcnow(), "request_id": request_id_var.get(), "ip": client_ip(request)}
 
@@ -92,6 +101,27 @@ def read_execution(
     enforce_scope(principal, "tasks:read")
     task, _ = tasks.get_task_for_actor(db, actor=principal.participant, task_id=task_id)
     return project_activity.execution(db, task, utcnow(), show_blocker_details=principal.auth_kind == "session")
+
+
+@router.get("/tasks/{task_id}/assignment-package")
+def read_assignment_package(
+    task_id: UUID, principal: Principal = Depends(get_principal), db: Session = Depends(get_db),
+):
+    session_actor(principal)
+    return manual_handoff.package(db, principal.participant, task_id)
+
+
+@router.post("/tasks/{task_id}/assignment-package/delivery")
+def confirm_assignment_delivery(
+    task_id: UUID, body: ManualHandoff, request: Request,
+    principal: Principal = Depends(require_csrf), db: Session = Depends(get_db),
+):
+    session_actor(principal)
+    event = manual_handoff.confirm(
+        db, actor=principal.participant, task_id=task_id, **body.model_dump(), **audit_context(request),
+    )
+    db.commit()
+    return {"event_id": str(event.id)}
 
 
 @router.post("/projects/{project_id}/directions", status_code=201)

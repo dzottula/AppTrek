@@ -4,6 +4,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api import idempotency as idem
@@ -21,6 +22,7 @@ from app.api.v1.schemas import (
     ApprovalCreateRequest,
     EvidenceCreateRequest,
     EvidenceResolveRequest,
+    ResultAcceptanceRequest,
     ReviewCreateRequest,
     ReviewResolveRequest,
     SpecDecisionRequest,
@@ -43,11 +45,21 @@ from app.api.v1.serializers import (
 )
 from app.config import Settings
 from app.core.logging import request_id_var
-from app.services import tasks as service
+from app.core.errors import DomainError
+from app.models.work import Review, SpecRevision, Submission
+from app.services import result_acceptance, result_review, tasks as service
 from app.services.auth import utcnow
+from app.services.context import review_markdown
 from app.services.specs import visible_management_origin
 
 router = APIRouter()
+
+
+def _result_task(db, principal, task_id):
+    task, _ = service.get_task_for_actor(db, actor=principal.participant, task_id=task_id)
+    if principal.token is not None and principal.token.project_id not in (None, task.project_id):
+        raise DomainError(status_code=404, reason_code="not_found", message="task not found")
+    return task
 
 
 @router.post("/projects/{project_id}/tasks", status_code=201)
@@ -348,12 +360,25 @@ def list_submissions(
     db: Session = Depends(get_db),
 ) -> dict:
     enforce_scope(principal, "tasks:read")
+    task = _result_task(db, principal, task_id)
     submissions = service.list_submissions(
         db, actor=principal.participant, task_id=task_id
     )
     evidence = service.evidence_by_submission(db, task_id=task_id, submissions=submissions)
+    reviews = {item.id: [] for item in submissions}
+    for review in db.scalars(select(Review).where(Review.submission_id.in_(reviews)).order_by(
+        Review.created_at, Review.id,
+    )):
+        reviews[review.submission_id].append(review_dict(review))
+    decisions = {}
+    for decision in db.scalars(result_acceptance.history(db, task_id)):
+        decisions.setdefault(decision.subject_snapshot["submission_id"], []).append(approval_dict(decision))
+    routed = result_review.history(db, task, [s.id for s in submissions])
     return {"submissions": [
-        {**submission_dict(s), "evidence": [evidence_dict(e) for e in evidence[s.id]]}
+        {**submission_dict(s), "evidence": [evidence_dict(e) for e in evidence[s.id]],
+         "reviews": reviews[s.id], "acceptance": decisions.get(str(s.id), []),
+         "assigned_reviewer_id": routed.get((str(s.id), "assign_reviewer")),
+         "rework": routed.get((str(s.id), "request_revision"))}
         for s in submissions
     ]}
 
@@ -367,6 +392,7 @@ def create_review(
     db: Session = Depends(get_db),
 ) -> dict:
     enforce_scope(principal, "tasks:write")
+    _result_task(db, principal, task_id)
     review = service.create_review(
         db,
         actor=principal.participant,
@@ -380,6 +406,50 @@ def create_review(
     )
     db.commit()
     return {"review": review_dict(review)}
+
+
+@router.get("/tasks/{task_id}/result-acceptance")
+def read_result_acceptance(
+    task_id: uuid.UUID,
+    principal: Principal = Depends(get_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    enforce_scope(principal, "tasks:read")
+    _result_task(db, principal, task_id)
+    return {"decisions": [approval_dict(row) for row in db.scalars(result_acceptance.history(db, task_id))]}
+
+
+@router.post("/tasks/{task_id}/result-acceptance")
+def accept_result(
+    task_id: uuid.UUID,
+    body: ResultAcceptanceRequest,
+    request: Request,
+    principal: Principal = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> dict:
+    session_actor(principal)
+    result = result_acceptance.accept(
+        db, actor=principal.participant, task_id=task_id, now=utcnow(),
+        request_id=request_id_var.get(), ip=client_ip(request), **body.model_dump(),
+    )
+    db.commit()
+    return {"decision": approval_dict(result)}
+
+
+@router.get("/tasks/{task_id}/submissions/{submission_id}/review-package")
+def read_review_package(
+    task_id: uuid.UUID,
+    submission_id: uuid.UUID,
+    principal: Principal = Depends(get_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    enforce_scope(principal, "tasks:read")
+    task = _result_task(db, principal, task_id)
+    submission = db.get(Submission, submission_id)
+    if submission is None or submission.task_id != task.id:
+        raise DomainError(status_code=404, reason_code="not_found", message="submission not found")
+    spec = db.get(SpecRevision, submission.spec_revision_id)
+    return {"markdown": review_markdown(db, task, spec, submission)}
 
 
 @router.post(

@@ -222,6 +222,10 @@ export function makeApi(
     sendStrategyMessage: vi.fn().mockResolvedValue({ message: {}, turns: [] }),
   controlStrategyTurn: vi.fn(),
   decideManagementProposal: vi.fn(),
+  acceptTaskResult: vi.fn(),
+  getReviewPackage: vi.fn(),
+  getAssignmentPackage: vi.fn(),
+  confirmAssignmentDelivery: vi.fn(),
   getStrategyChannel: vi.fn().mockResolvedValue({
     id: null, owner: true, active: true, lead_version: 1, advisor_version: 0,
     lead_id: null, advisor_id: null,

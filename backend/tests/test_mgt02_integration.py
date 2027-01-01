@@ -1,15 +1,20 @@
 """Owner workflow through the management worker, PostgreSQL and REST L1."""
 
 import json
+import uuid
 
 import pytest
 from sqlalchemy import text
+from app.models.repository import RepositoryBinding
 
 from test_strategy_chat_integration import (
     _clean_database, _create_project, _project_with_roles, _run_worker, app, client, csrf_and_owner,
     engine, gateway, headers, send, session_factory, settings,
 )
-from test_tz03_d1_integration import _assignment_id, _auth, _claim, _command, _issue_token, _submit
+from test_tz03_d1_integration import (
+    MEMBER_EMAIL, MEMBER_PASSWORD, _add_member, _assignment_id, _auth, _claim, _command,
+    _create_participant, _issue_token, _login, _submit,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -154,3 +159,160 @@ def test_direct_task_edits_keep_execution_pinned(client, csrf_and_owner, app):
     refreshed = _claim(client, token, assignment_id, 2)
     assert refreshed.status_code == 200, refreshed.text
     assert refreshed.json()["assignment"]["claim_spec_revision_id"] == second["id"]
+
+
+def test_executor_proposal_uses_approved_spec_and_applies_once(
+    client, csrf_and_owner, app, session_factory, settings, gateway, engine,
+):
+    csrf, owner = csrf_and_owner
+    setup = _project_with_roles(client, csrf, owner)
+    path = setup["path"]
+    task = client.post(path + "/tasks", headers=headers(csrf),
+                       json={"title": "Executor proposal", "spec_workflow": True}).json()["task"]
+    task_id = task["id"]
+    planned = _command(client, csrf, task_id, "plan", task["version"]).json()["task"]
+    first = _draft(client, csrf, planned, "# Approved assignment requirements")
+    assert _spec_decision(client, csrf, _current(client, task_id), first["id"]).status_code == 200
+    _draft(client, csrf, _current(client, task_id), "# New working draft")
+    channel = path + f"/tasks/{task_id}/management/channel"
+    worker = (session_factory, settings, gateway)
+    action = {"kind": "assign_executor", "participant_id": owner, "reason": "Owner can deliver this pilot."}
+
+    stale = _reply(client, channel, csrf, worker, action)["proposals"][-1]
+    assert stale["payload"]["spec_revision_id"] == first["id"]
+    assert "Approved assignment requirements" in gateway.calls[-1]["messages"][1]["content"]
+    _draft(client, csrf, _current(client, task_id), "# Another draft")
+    assert _proposal_decision(client, channel, csrf, stale).status_code == 409
+    declined = _reply(client, channel, csrf, worker, action)["proposals"][-1]
+    assert _proposal_decision(client, channel, csrf, declined, "reject").status_code == 200
+    with engine.connect() as conn:
+        assert conn.scalar(text("select count(*) from assignment")) == 0
+
+    proposal = _reply(client, channel, csrf, worker, action)["proposals"][-1]
+    assigned = _proposal_decision(client, channel, csrf, proposal)
+    assert assigned.status_code == 200, assigned.text
+    assert assigned.json() == _proposal_decision(client, channel, csrf, proposal).json()
+    assignment_id = _assignment_id(app, task_id)
+    assert str(assignment_id) == assigned.json()["proposal"]["result"]["assignment_id"]
+    assert _current(client, task_id)["assignee_participant_id"] == owner
+    task_path = f"/api/v1/tasks/{task_id}"
+    assert client.get(task_path + "/execution").json()["state"] == "assigned"
+    pack = client.get(task_path + "/assignment-package")
+    assert pack.status_code == 200, pack.text
+    package = pack.json()
+    assert package["spec_revision_id"] == first["id"]
+    assert "# Approved assignment requirements" in package["markdown"]
+    assert "Another draft" not in package["markdown"]
+    body = {"expected_version": package["task_version"], "assignment_id": assignment_id,
+            "spec_revision_id": package["spec_revision_id"]}
+    delivery = task_path + "/assignment-package/delivery"
+    sent = client.post(delivery, headers=headers(csrf), json=body)
+    assert sent.status_code == 200, sent.text
+    assert client.post(delivery, headers=headers(csrf), json=body).json() == sent.json()
+    assert client.get(task_path + "/execution").json()["state"] == "assigned"
+    with engine.connect() as conn:
+        assert conn.scalar(text("select count(*) from assignment")) == 1
+
+
+def test_review_and_acceptance_follow_the_exact_submission(
+    client, csrf_and_owner, app, session_factory, settings, gateway,
+):
+    from fastapi.testclient import TestClient
+
+    csrf, owner = csrf_and_owner
+    setup = _project_with_roles(client, csrf, owner)
+    project_id, path = setup["project"]["id"], setup["path"]
+    executor_id = setup["advisor"]["participant_id"]
+    reviewer_id = _create_participant(client, csrf)
+    _add_member(client, csrf, project_id=project_id, participant_id=reviewer_id)
+    task = client.post(path + "/tasks", headers=headers(csrf),
+                       json={"title": "Versioned result", "spec_workflow": True}).json()["task"]
+    task_id = task["id"]
+    base = f"/api/v1/tasks/{task_id}"
+    planned = _command(client, csrf, task_id, "plan", task["version"]).json()["task"]
+    spec_response = client.post(base + "/spec-revisions", headers=headers(csrf), json={
+        "body": "Demonstrate the sample output.", "expected_version": planned["version"],
+        "criteria": [{"key": "sample", "title": "Check sample output"}],
+    })
+    assert spec_response.status_code == 201, spec_response.text
+    spec_id = spec_response.json()["spec_revision"]["id"]
+    approved = _spec_decision(client, csrf, _current(client, task_id), spec_id).json()["task"]
+    started = _command(client, csrf, task_id, "start", approved["version"], assignee_participant_id=executor_id)
+    assert started.status_code == 200, started.text
+    channel = path + f"/tasks/{task_id}/management/channel"
+    worker = (session_factory, settings, gateway)
+
+    def submit(summary):
+        response = client.post(base + "/submissions", headers=headers(csrf), json={
+            "summary": summary, "spec_revision_id": spec_id, "on_behalf_of": executor_id,
+            "payload": {"report_markdown": f"## {summary}"},
+        })
+        assert response.status_code == 201, response.text
+        row = response.json()["submission"]
+        assert row["created_by"] == owner
+        assert row["on_behalf_of"] == executor_id
+        evidence = client.post(base + "/evidence", headers=headers(csrf), json={
+            "submission_id": row["id"], "criterion": "sample", "status": "passed",
+            "kind": "manual", "uri_or_text": "Recorded local output",
+        })
+        assert evidence.status_code == 201, evidence.text
+        return row["id"]
+
+    def route_review(submission_id):
+        action = {"kind": "assign_reviewer", "submission_id": submission_id,
+                  "participant_id": reviewer_id, "reason": "The project reviewer is independent."}
+        proposal = _reply(client, channel, csrf, worker, action)["proposals"][-1]
+        assert proposal["payload"]["submission_id"] == submission_id
+        applied = _proposal_decision(client, channel, csrf, proposal)
+        assert applied.status_code == 200, applied.text
+        assert _current(client, task_id)["state"] == "in_review"
+
+    with TestClient(app) as reviewer:
+        reviewer_csrf = _login(reviewer, email=MEMBER_EMAIL, password=MEMBER_PASSWORD)
+        first = submit("First result")
+        route_review(first)
+        feedback = reviewer.post(base + "/reviews", headers=headers(reviewer_csrf), json={
+            "submission_id": first, "verdict": "request_changes", "comment": "Handle an empty value.",
+        })
+        assert feedback.status_code == 201, feedback.text
+        old_review_id = feedback.json()["review"]["id"]
+        correction = {"kind": "request_revision", "submission_id": first, "review_id": old_review_id,
+                      "reason": "Correct the empty value. " + "The reported sample check did not cover it. " * 7,
+                      "findings": [{"criterion": "sample",
+                          "basis": "Empty value returned an error", "expected": "Return an empty result",
+                          "verification": "Check the empty sample"}]}
+        proposed = _reply(client, channel, csrf, worker, correction)["proposals"][-1]
+        applied = _proposal_decision(client, channel, csrf, proposed)
+        assert applied.status_code == 200, applied.text
+        second = submit("Corrected result")
+        route_review(second)
+        checked = reviewer.post(base + "/reviews", headers=headers(reviewer_csrf), json={
+            "submission_id": second, "verdict": "approve", "comment": "Both sample cases passed.",
+        })
+        assert checked.status_code == 201, checked.text
+
+    current = _current(client, task_id)
+    accepted_data = {"expected_version": current["version"], "submission_id": second,
+                     "reason": "Independent review passed.", "limitations": "Scope is the two sample cases."}
+    endpoint = base + "/result-acceptance"
+    assert client.post(endpoint, headers=headers(csrf), json={
+        **accepted_data, "review_id": old_review_id,
+    }).status_code == 409
+    accepted_data["review_id"] = checked.json()["review"]["id"]
+    accepted = client.post(endpoint, headers=headers(csrf), json=accepted_data)
+    assert accepted.status_code == 200, accepted.text
+    assert client.post(endpoint, headers=headers(csrf), json=accepted_data).json() == accepted.json()
+    assert accepted.json()["decision"]["subject_snapshot"]["submission_id"] == second
+    assert _current(client, task_id)["state"] == "in_review"
+    assert client.get(base + "/execution").json()["state"] == "accepted"
+    history = client.get(base + "/submissions").json()["submissions"]
+    assert [row["id"] for row in history] == [first, second]
+    assert history[0]["rework"] == correction["findings"]
+    assert history[1]["acceptance"][0]["id"] == accepted.json()["decision"]["id"]
+    with session_factory() as db:
+        db.add(RepositoryBinding(project_id=uuid.UUID(project_id), owner="fixture", name="result",
+                                 created_by=uuid.UUID(owner)))
+        db.commit()
+    close = _command(client, csrf, task_id, "approve", _current(client, task_id)["version"])
+    assert close.status_code == 409 and close.json()["reason_code"] == "publication_required"
+    assert _current(client, task_id)["state"] == "in_review"

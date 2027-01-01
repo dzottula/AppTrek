@@ -204,6 +204,10 @@ export interface AppTrekApiClient extends SystemApiClient {
   getTaskStructure: (projectId: string) => Promise<ProjectTaskStructure>;
   getProjectActivity: (projectId: string) => Promise<{ events: ProjectActivity[] }>;
   getTaskExecution: (taskId: string) => Promise<TaskExecution>;
+  getAssignmentPackage: (taskId: string) => Promise<import('./types').AssignmentPackage>;
+  confirmAssignmentDelivery: (taskId: string, body: {
+    expected_version: number; assignment_id: string; spec_revision_id: string;
+  }) => Promise<unknown>;
   resolveAssignmentBlocker: (projectId: string, assignmentId: string, blockerId: string, comment: string) => Promise<unknown>;
   createDirection: (projectId: string, input: DirectionInput, key: string) => Promise<{ direction: Direction }>;
   updateDirection: (projectId: string, id: string, body: {
@@ -231,6 +235,8 @@ export interface AppTrekApiClient extends SystemApiClient {
     body: SubmissionCreateRequest,
   ) => Promise<Submission>;
   listTaskSubmissions: (taskId: string) => Promise<Submission[]>;
+  acceptTaskResult: (taskId: string, body: import('./types').ResultAcceptanceRequest) => Promise<unknown>;
+  getReviewPackage: (taskId: string, submissionId: string) => Promise<{ markdown: string }>;
   createReview: (taskId: string, body: ReviewCreateRequest) => Promise<Review>;
   createApproval: (
     taskId: string,
@@ -789,6 +795,10 @@ export const apiClient: AppTrekApiClient = {
     request<{ events: ProjectActivity[] }>(`/api/v1/projects/${projectId}/activity`),
   getTaskExecution: (taskId) =>
     request<TaskExecution>(`/api/v1/tasks/${taskId}/execution`),
+  getAssignmentPackage: (taskId) =>
+    request<import('./types').AssignmentPackage>(`/api/v1/tasks/${taskId}/assignment-package`),
+  confirmAssignmentDelivery: (taskId, body) =>
+    request<unknown>(`/api/v1/tasks/${taskId}/assignment-package/delivery`, { method: 'POST', body }),
   resolveAssignmentBlocker: (projectId, assignmentId, blockerId, comment) =>
     request<unknown>(`/api/v1/projects/${projectId}/assignments/${assignmentId}/blockers/${blockerId}/resolve`, {
       method: 'POST', body: { comment },
@@ -893,6 +903,10 @@ export const apiClient: AppTrekApiClient = {
       `/api/v1/tasks/${taskId}/policy-decisions?action=${encodeURIComponent(action)}`,
     ),
 
+  acceptTaskResult: (taskId, body) =>
+    request<unknown>(`/api/v1/tasks/${taskId}/result-acceptance`, { method: 'POST', body }),
+  getReviewPackage: (taskId, submissionId) =>
+    request<{ markdown: string }>(`/api/v1/tasks/${taskId}/submissions/${submissionId}/review-package`),
   createSubmission: async (taskId, body) =>
     unwrap(
       await request<{ submission: Submission }>(

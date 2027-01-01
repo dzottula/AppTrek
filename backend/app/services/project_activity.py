@@ -9,16 +9,20 @@ from app.models.participant import Participant
 from app.models.task import Task
 from app.models.work import Assignment, AssignmentBlocker, Run, Submission, TaskEvent
 from app.services.harness import assignment_state
+from app.services import result_acceptance
+from app.services.specs import execution_revision_id
 from app.services.task_dependencies import blocking_predecessors
 
 
 _TASK_EVENTS = {
-    "start": "started",
+    "assignment_delivered": "delivered",
     "submission": "submitted",
     "submit_review": "review_started",
     "review": "reviewed",
     "request_changes": "changes_requested",
-    "approve": "accepted",
+    "approve": "closed",
+    "result_accepted": "accepted",
+    "reviewer_assigned": "reviewer_assigned",
     "structure_changed": "structure_changed",
     "links_changed": "structure_changed",
 }
@@ -36,8 +40,6 @@ def project_activity(db, project_id, show_plan):
         ).order_by(TaskEvent.at.desc(), TaskEvent.id.desc()).limit(60)
     ):
         kind = _TASK_EVENTS[row.command]
-        if kind == "accepted" and row.to_state != "done":
-            continue
         add(str(row.id), kind, row.at, row.actor_participant_id, task_id=str(row.task_id))
 
     for row in db.scalars(
@@ -104,10 +106,18 @@ def execution(db, task, now, *, show_blocker_details):
         TaskEvent.task_id == task.id,
         TaskEvent.command.in_(("start", "request_changes", "submission", "submit_review", "reopen")),
     ).order_by(TaskEvent.at.desc(), TaskEvent.version_after.desc()).limit(1))
-    submitted = assignment is not None and db.scalar(select(Submission.id).where(
-        Submission.task_id == task.id, Submission.created_at >= assignment.assigned_at,
-    ).limit(1)) is not None
-    if task.state == "done":
+    current_submission_id = db.scalar(
+        select(Submission.id).join(Run, Run.id == Submission.run_id).where(
+            Submission.task_id == task.id,
+            Submission.spec_revision_id == select(execution_revision_id()).where(
+                Task.id == task.id,
+            ).scalar_subquery(),
+            Run.assignment_id == assignment.id,
+            Submission.team_revision == task.team_revision,
+        ).order_by(Submission.created_at.desc(), Submission.id.desc()).limit(1)
+    ) if assignment is not None else None
+    accepted = current_submission_id and result_acceptance.active_decision(db, task.id, current_submission_id)
+    if task.state == "done" or (task.state == "in_review" and accepted):
         state = "accepted"
     elif blockers or predecessors:
         state = "blocked"
@@ -117,18 +127,18 @@ def execution(db, task, now, *, show_blocker_details):
         assignment and assignment_state(assignment, now) == "claimed" and assignment.work_started_at
     ):
         state = "changes_requested"
-    elif submitted and last == "submission":
+    elif current_submission_id and last == "submission":
         state = "submitted"
     elif assignment is not None:
         colleague_kind = db.scalar(select(Colleague.kind).where(
             Colleague.participant_id == assignment.participant_id,
         ))
-        if colleague_kind != "external":
-            state = "running"
-        elif assignment_state(assignment, now) == "claimed":
+        if assignment_state(assignment, now) == "claimed":
             state = "running" if assignment.work_started_at is not None else "received"
-        else:
+        elif colleague_kind == "external":
             state = "awaiting_claim"
+        else:
+            state = "assigned"
     else:
         state = "assigned" if (task.team or {}).get("coder") else "unassigned"
     return {

@@ -122,6 +122,15 @@ export interface ManagementProposal {
   digest: string;
   status: 'open' | 'accepted' | 'rejected';
   payload: { kind: 'draft_spec'; body: string; criteria: SpecCriterion[] | null } | {
+    kind: 'assign_executor'; participant_id: string; participant_name: string; reason: string; spec_revision_id: string;
+  } | {
+    kind: 'assign_reviewer'; submission_id: string; participant_id: string; participant_name: string; reason: string;
+  } | {
+    kind: 'assess_result'; submission_id: string; recommendation: 'review' | 'revise' | 'clarify' | 'accept' | 'escalate';
+    findings: { criterion: string; status: 'confirmed' | 'unfulfilled' | 'unverified' | 'contradiction' | 'new_requirement'; basis: string }[];
+  } | {
+    kind: 'request_revision'; submission_id: string; review_id: string; reason: string; findings: RevisionFinding[];
+  } | {
     kind: 'create_tasks';
     directions: { ref: string; code: string; name: string; description?: string | null }[];
     tasks: {
@@ -129,7 +138,14 @@ export interface ManagementProposal {
       risk: RiskLevel; direction_ref: string | null; parent_ref: string | null; depends_on: string[];
     }[];
   };
-  result: { task_ids?: string[]; direction_ids?: string[]; task_id?: string; spec_revision_id?: string } | null;
+  result: { task_ids?: string[]; direction_ids?: string[]; task_id?: string; spec_revision_id?: string; assignment_id?: string } | null;
+}
+
+export interface RevisionFinding {
+  criterion: string;
+  basis: string;
+  expected: string;
+  verification: string;
 }
 
 export interface PlanStage {
@@ -477,6 +493,13 @@ export interface TaskExecution {
   runs: { id: string; kind: string; started_at: string; finished_at: string | null; outcome: string | null }[];
 }
 
+export interface AssignmentPackage {
+  markdown: string;
+  task_version: number;
+  assignment_id: string;
+  spec_revision_id: string;
+}
+
 export interface TaskCommandRequest {
   command: TaskCommand;
   expected_version: number;
@@ -642,9 +665,14 @@ export interface VoteResult {
 }
 
 export interface Submission {
+  reviews?: Review[];
+  acceptance?: Approval[];
+  assigned_reviewer_id?: string | null;
+  rework?: RevisionFinding[] | null;
   team_revision?: number;
   repository_snapshot?: (RepositoryIdentity & { base_sha: string }) | null;
   executor_participant_id?: string | null;
+  on_behalf_of?: string | null;
   evidence?: Array<Evidence & {
     submission_id: string;
     criterion: string | null;
@@ -666,6 +694,7 @@ export interface Submission {
 export interface SubmissionCreateRequest {
   spec_revision_id?: string;
   summary: string;
+  on_behalf_of?: string;
   payload?: Record<string, unknown>;
 }
 
@@ -698,6 +727,15 @@ export interface Approval {
   comment: string | null;
   created_at: string | null;
   invalidated_at: string | null;
+  subject_snapshot?: { limitations?: string | null } | null;
+}
+
+export interface ResultAcceptanceRequest {
+  expected_version: number;
+  submission_id: string;
+  review_id: string;
+  reason: string;
+  limitations?: string;
 }
 
 export interface ApprovalCreateRequest {

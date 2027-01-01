@@ -1086,6 +1086,35 @@ def _check_unresolved_reviews(
         )
 
 
+def independent_approving_review(db, task, submission, review_id=None):
+    from app.services.result_review import assigned_reviewer
+
+    executor_id = submission.executor_participant_id or submission.created_by
+    selected = assigned_reviewer(db, task, submission.id)
+    reviewer_id = selected or (task.team or {}).get("reviewer")
+    query = (
+        select(Review.id)
+        .join(Membership, Membership.participant_id == Review.reviewer_participant_id)
+        .join(Participant, Participant.id == Membership.participant_id)
+        .where(
+            Review.submission_id == submission.id,
+            Review.verdict == "approve",
+            Membership.scope_kind == "project",
+            Membership.scope_id == task.project_id,
+            Membership.role != "viewer",
+            Membership.archived_at.is_(None),
+            Participant.archived_at.is_(None),
+            Participant.stopped.is_(False),
+            Review.reviewer_participant_id.notin_([submission.created_by, executor_id]),
+        )
+    )
+    if reviewer_id:
+        query = query.where(Review.reviewer_participant_id == uuid.UUID(str(reviewer_id)))
+    if review_id is not None:
+        query = query.where(Review.id == review_id)
+    return db.scalar(query.order_by(Review.created_at.desc(), Review.id.desc()).limit(1))
+
+
 def _policy_rules(db: Session, project_id: uuid.UUID) -> dict:
     from app.models.project_policy import ProjectPolicy
 
@@ -1478,37 +1507,29 @@ def run_command(
             )
         _check_evidence_gate(db, task=task, submission=submission)
         _check_unresolved_reviews(db, task=task, submission=submission)
-        executor_id = (
-            submission.executor_participant_id or submission.created_by
-        )
-        reviewer = (task.team or {}).get("reviewer")
-        independent = db.execute(
-            select(Review.id)
-            .join(Membership, Membership.participant_id == Review.reviewer_participant_id)
-            .join(Participant, Participant.id == Membership.participant_id)
-            .where(
-                Review.submission_id == submission.id,
-                Review.verdict == "approve",
-                Membership.scope_kind == "project",
-                Membership.scope_id == task.project_id,
-                Membership.role != "viewer",
-                Membership.archived_at.is_(None),
-                Participant.archived_at.is_(None),
-                Participant.stopped.is_(False),
-                *([Review.reviewer_participant_id == uuid.UUID(reviewer)] if reviewer else []),
-                Review.reviewer_participant_id.notin_(
-                    [submission.created_by, executor_id]
-                ),
-            )
-            .limit(1)
-        ).first()
-        if independent is None:
+        if independent_approving_review(db, task, submission) is None:
             raise _invalid_transition(
                 "approve requires an independent approving review"
             )
         _require_publication(db, task, submission)
+        if task.spec_state is not None:
+            from app.services.result_acceptance import active_decision
+
+            if active_decision(db, task.id, submission.id) is None:
+                raise _evidence_conflict("result_acceptance_required", "accept this result before closing the task")
         task.done_at = now
     elif command == "request_changes":
+        from app.services.result_acceptance import SUBJECT_KIND
+
+        db.execute(update(Approval).where(
+            Approval.task_id == task.id,
+            Approval.subject_kind == SUBJECT_KIND,
+            Approval.invalidated_at.is_(None),
+        ).values(invalidated_at=now, invalidated_reason="changes_requested"))
+        db.execute(update(Assignment).where(
+            Assignment.task_id == task.id,
+            Assignment.released_at.is_(None),
+        ).values(work_started_at=None))
         task.done_at = None
     elif command == "reopen":
         _release_active_assignments(db, task_id=task.id, now=now)
@@ -1825,6 +1846,10 @@ def create_submission(
             )
 
     spec_criteria = spec.criteria if isinstance(spec.criteria, list) else []
+    report = payload.get("report_markdown")
+    if report is not None and (not isinstance(report, str) or len(report) > 30000):
+        raise DomainError(status_code=422, reason_code="invalid_report",
+                          message="report_markdown must be text of at most 30000 characters")
     provided = payload.get("criteria") if isinstance(payload, dict) else None
     if provided is not None:
         expected_keys = {
@@ -1932,8 +1957,8 @@ def create_submission(
         assignment_id=assignment.id if assignment is not None else None,
         kind="external" if external_run else "manual",
         started_at=run_started_at or now,
-        finished_at=now if external_run else None,
-        outcome="submitted" if external_run else None,
+        finished_at=now,
+        outcome="submitted",
         notes=None,
         external_ref=None,
     )
@@ -2022,6 +2047,12 @@ def create_review(
         )
     if submission.team_revision != task.team_revision:
         raise _invalid_transition("submission belongs to an earlier team")
+    from app.services.result_review import assigned_reviewer
+
+    assigned = assigned_reviewer(db, task, submission.id)
+    if assigned is not None and actor.id != assigned:
+        raise DomainError(status_code=403, reason_code="reviewer_required",
+                          message="this submission has an assigned reviewer")
     executor_id = submission.executor_participant_id or submission.created_by
     if actor.id in {submission.created_by, executor_id}:
         _audit(
@@ -2239,6 +2270,7 @@ def create_approval(
         .where(
             Approval.task_id == task.id,
             Approval.kind == kind,
+            Approval.subject_kind == "task_profile",
             Approval.invalidated_at.is_(None),
         )
         .values(invalidated_at=now, invalidated_reason="superseded")

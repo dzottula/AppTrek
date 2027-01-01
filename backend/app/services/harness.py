@@ -1457,6 +1457,10 @@ def submit_assignment(
         "evidence": [item.model_dump(mode="json") for item in body.evidence],
         "source": "harness",
     }
+    if body.report_markdown is not None:
+        payload["report_markdown"] = body.report_markdown
+    if body.links:
+        payload["links"] = body.links
     summary = body.summary or f"{body.branch}@{body.head_sha[:12]}"
     submission = task_service.create_submission(
         db,
@@ -1744,6 +1748,8 @@ def assignment_status(
     if not waiting:
         waiting.append("none")
 
+    from app.services.result_review import instructions
+
     return {
         "assignment": assignment_summary(db, assignment, task, now),
         "task": {
@@ -1754,6 +1760,7 @@ def assignment_status(
         },
         "submission": submission_dict(submission),
         "reviews": [review_dict(review) for review in reviews],
+        "rework": instructions(db, task, submission.id) if submission is not None else None,
         "publication": publication_dict(publication),
         "blockers": [blocker_dict(blocker) for blocker in blockers],
         "waiting": waiting,

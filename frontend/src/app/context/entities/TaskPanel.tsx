@@ -22,6 +22,9 @@ import { useApiClient, useAuth } from '../../../auth/AuthProvider';
 import { ErrorBanner } from '../../../components/ErrorBanner';
 import { CriteriaEditor } from '../../../components/CriteriaEditor';
 import { SubmissionFacts } from '../../../components/SubmissionFacts';
+import { TaskResultDecision } from '../../../components/TaskResultDecision';
+import { TaskAssignmentPackage } from '../../../components/TaskAssignmentPackage';
+import { MarkdownView } from '../../../components/MarkdownView';
 import { GitPanel } from '../../../components/GitPanel';
 import { useI18n } from '../../../i18n';
 import type { TranslationKey } from '../../../i18n/ru';
@@ -218,6 +221,7 @@ export function TaskPanel({ taskId }: { taskId: string }) {
 
   const [submitDialogOpen, setSubmitDialogOpen] = useState(false);
   const [submissionSummary, setSubmissionSummary] = useState('');
+  const [submissionReport, setSubmissionReport] = useState('');
   const [submissionLinks, setSubmissionLinks] = useState('');
   const [submissionAdvanced, setSubmissionAdvanced] = useState(false);
   const [submissionPayload, setSubmissionPayload] = useState('');
@@ -686,7 +690,8 @@ export function TaskPanel({ taskId }: { taskId: string }) {
         return;
       }
     }
-    if (submissionSpec?.id !== revisions[0]?.id) {
+    const executionSpec = task.spec_state == null ? revisions[0]?.id : task.approved_spec_revision_id;
+    if (submissionSpec?.id !== executionSpec) {
       setSubmissionError(t('facts.older'));
       return;
     }
@@ -695,13 +700,17 @@ export function TaskPanel({ taskId }: { taskId: string }) {
     try {
       await client.createSubmission(task.id, {
         summary: submissionSummary.trim(),
-        ...(submissionSpec?.criteria?.length ? { spec_revision_id: submissionSpec.id } : {}),
-        ...(Object.keys(payload).length > 0 ? { payload } : {}),
+        ...(submissionSpec && (task.spec_state != null || submissionSpec.criteria?.length)
+          ? { spec_revision_id: submissionSpec.id } : {}),
+        ...(submitForExecutor && task.assignee_participant_id ? { on_behalf_of: task.assignee_participant_id } : {}),
+        ...(submissionReport.trim() ? { payload: { ...payload, report_markdown: submissionReport.trim() } } :
+          Object.keys(payload).length > 0 ? { payload } : {}),
       });
       if (!scopeMatches(scope)) {
         return;
       }
       setSubmissionSummary('');
+      setSubmissionReport('');
       setSubmissionLinks('');
       setSubmissionPayload('');
       await reload();
@@ -904,8 +913,11 @@ export function TaskPanel({ taskId }: { taskId: string }) {
   const submitBlockedByPolicy =
     policyEntryFor('create_submission').status === 'error' ||
     (submitDecision !== null && submitDecision.decision !== 'allow');
+  const submitForExecutor = task.spec_state != null && projectRole === 'owner' &&
+    !!task.assignee_participant_id && task.assignee_participant_id !== session?.participant.id;
   const submitAssignedElsewhere =
     canOpenSubmit &&
+    !submitForExecutor &&
     task.assignee_participant_id !== null &&
     task.assignee_participant_id !== session?.participant.id;
   const submissionAuthorLabel = (item: Submission) =>
@@ -1002,7 +1014,8 @@ export function TaskPanel({ taskId }: { taskId: string }) {
                 onClick={() => void runPrimary()}
                 disabled={!policyAllows(primaryCommand) || pendingCommand !== null}
               >
-                {t(`command.${primaryCommand}` as TranslationKey)}
+                {t(primaryCommand === 'approve' && task.spec_state != null
+                  ? 'mgt03.closeTask' : `command.${primaryCommand}` as TranslationKey)}
               </button>
               <PolicyStatus action={primaryCommand} />
             </div>
@@ -1215,7 +1228,9 @@ export function TaskPanel({ taskId }: { taskId: string }) {
                 </div>
                 <div className="muted">
                   {t('task.submissionAuthor')}: {submissionAuthorLabel(item)}
+                  {item.on_behalf_of && <p>{t('mgt03.reportOnBehalf')} · {nameFor(item.on_behalf_of)}</p>}
                 </div>
+                {typeof item.payload.report_markdown === 'string' && <MarkdownView source={item.payload.report_markdown} />}
                 <SubmissionFacts item={item} revisions={revisions}
                   onCi={(item.team_revision ?? 0) === (task.team_revision ?? 0) && policyAllows('create_evidence') ? async (key) => {
                     await client.verifyCiEvidence(task.id, item.id, key);
@@ -1225,6 +1240,11 @@ export function TaskPanel({ taskId }: { taskId: string }) {
                 {reviewDoneFor === item.id ? (
                   <div className="muted">{t('task.review')} ✓</div>
                 ) : null}
+                <TaskResultDecision task={task} item={item} nameFor={nameFor} reload={reload}
+                  canAccept={task.state === 'in_review' && !task.archived && policyAllows('approve') &&
+                    (item.team_revision ?? 0) === (task.team_revision ?? 0) &&
+                    (!task.approved_spec_revision_id || task.approved_spec_revision_id === item.spec_revision_id) &&
+                    (item.executor_participant_id ?? item.created_by) !== session?.participant.id} />
                 {(item.team_revision ?? 0) === (task.team_revision ?? 0) && item.created_by !== session?.participant.id &&
                  item.executor_participant_id !== session?.participant.id ? (
                   <div className="form-actions">
@@ -1233,7 +1253,8 @@ export function TaskPanel({ taskId }: { taskId: string }) {
                       className="button"
                       onClick={() => openReviewDialog(item)}
                       disabled={
-                        !policyAllows('create_review') || savingReview
+                        !policyAllows('create_review') || savingReview ||
+                        (!!item.assigned_reviewer_id && item.assigned_reviewer_id !== session?.participant.id)
                       }
                     >
                       {t('task.reviewAction')}
@@ -1356,7 +1377,12 @@ export function TaskPanel({ taskId }: { taskId: string }) {
         canEdit={!task.archived && policyAllows('spec_revision')}
         onEdit={(revision) => openSpecDialog(revision, true)} />}
       {tab === 'management' && (projectRole === 'owner' || projectLeadId === session?.participant.id)
-        && <StrategyChat key={task.id} taskId={task.id} project={{ id: task.project_id }} onApplied={() => void reload()} />}
+        && <>
+          {projectRole === 'owner' && task.state === 'in_progress' && task.approved_spec_revision_id &&
+            execution?.assignment_id &&
+            <TaskAssignmentPackage key={execution.assignment_id} taskId={task.id} taskNumber={task.number} reload={reload} />}
+          <StrategyChat key={task.id} taskId={task.id} project={{ id: task.project_id }} onApplied={() => void reload()} />
+        </>}
       {tab === 'activity' ? activityTab : null}
       {tab === 'results' ? resultsTab : null}
       {tab === 'runs' ? runsTab : null}
@@ -1440,6 +1466,7 @@ export function TaskPanel({ taskId }: { taskId: string }) {
       >
         <form className="form" onSubmit={onCreateSubmission}>
           <p className="muted">{t('task.submitResultHint')}</p>
+          {submitForExecutor && task.assignee_participant_id && <p>{t('mgt03.reportOnBehalf')} · {nameFor(task.assignee_participant_id)}</p>}
           <ErrorBanner message={submissionError} />
           <FormField label={t('task.submissionSummary')} htmlFor="task-submission-summary">
             <textarea
@@ -1449,6 +1476,10 @@ export function TaskPanel({ taskId }: { taskId: string }) {
               rows={3}
               required
             />
+          </FormField>
+          <FormField label={t('mgt03.reportMarkdown')} htmlFor="task-submission-report">
+            <textarea id="task-submission-report" value={submissionReport} maxLength={30000}
+              onChange={(event) => setSubmissionReport(event.target.value)} rows={6} />
           </FormField>
           <FormField
             label={t('task.submissionLinks')}

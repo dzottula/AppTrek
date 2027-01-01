@@ -106,6 +106,7 @@ class Settings(BaseSettings):
     # the proxy resolves provider names on its side. Empty = connect directly
     # to the pinned address (the default, unchanged behaviour).
     gateway_egress_proxy: str = ""
+    mgt_revision_limit: int = Field(default=3, ge=1, le=20)
     # Loopback browser origin for an SSH-forwarded sign-in to the personal server.
     diagnostic_retention_days: int = Field(default=30, ge=1, le=3650)
     chatgpt_local_origin: str = ""

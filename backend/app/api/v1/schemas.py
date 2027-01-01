@@ -184,6 +184,8 @@ class HarnessSubmissionRequest(BaseModel):
         str, StringConstraints(pattern=r"^[0-9a-fA-F]{7,64}$")
     ]
     summary: Annotated[str, Field(min_length=1, max_length=20000)] | None = None
+    report_markdown: Annotated[str, Field(min_length=1, max_length=30000)] | None = None
+    links: list[Annotated[str, Field(min_length=1, max_length=1000)]] = Field(default_factory=list, max_length=20)
     criteria: list[HarnessCriterionReport] = Field(default_factory=list)
     evidence: list[HarnessEvidenceReport] = Field(default_factory=list)
 
@@ -369,6 +371,16 @@ class ApprovalCreateRequest(BaseModel):
     kind: Literal["risk", "review", "merge"]
     decision: Literal["approve", "reject"]
     comment: str | None = Field(default=None, max_length=20000)
+
+
+class ResultAcceptanceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    expected_version: int = Field(ge=1)
+    submission_id: uuid.UUID
+    review_id: uuid.UUID | None = None
+    reason: str = Field(min_length=1, max_length=4000)
+    limitations: str | None = Field(default=None, max_length=4000)
 
 
 class EvidenceCreateRequest(BaseModel):
