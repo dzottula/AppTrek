@@ -473,6 +473,35 @@ describe('Стратегическая сессия (PRJ-01.4)', () => {
     expect(within(chat).getByTestId('chat-send')).toBeEnabled();
   });
 
+  it('вложения: vision_unsupported при отправке — понятный текст вместо сырого кода', async () => {
+    const uploadAttachment = vi.fn().mockResolvedValue(uploadedAttachment());
+    const sendStrategyMessage = vi.fn()
+      .mockRejectedValue(new ApiError(422, 'vision_unsupported', 'vision_unsupported'));
+    const chat = await openStrategyChatWith({ uploadAttachment, sendStrategyMessage });
+
+    chooseFiles(chat, [new File(['hello world'], 'brief.txt', { type: 'text/plain' })]);
+    await waitFor(() => expect(uploadAttachment).toHaveBeenCalledTimes(1));
+
+    const user = userEvent.setup();
+    const textarea = within(chat).getByLabelText(ru['strategy.message']);
+    await user.type(textarea, 'Смотрите вложение');
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+
+    expect(await within(chat).findByRole('alert')).toHaveTextContent(s.visionUnsupported);
+    expect(within(chat).getByRole('alert')).not.toHaveTextContent('vision_unsupported');
+    // Черновик и текст не потеряны; после снятия pending отправка доступна.
+    expect(within(chat).getByTestId('chat-attachments')).toHaveTextContent('brief.txt');
+    expect(textarea).toHaveValue('Смотрите вложение');
+    await waitFor(() => expect(within(chat).getByTestId('chat-send')).toBeEnabled());
+
+    // Удаление черновика возвращает прежнее поведение: отправка по тексту.
+    fireEvent.click(within(chat).getByTestId('chat-attachment-remove'));
+    await waitFor(() =>
+      expect(within(chat).queryByTestId('chat-attachments')).toBeNull(),
+    );
+    expect(within(chat).getByTestId('chat-send')).toBeEnabled();
+  });
+
   it('вложения: сообщения истории с attachments попадают в ленту со ссылками на содержимое', async () => {
     const messageWithFiles = {
       id: 'm3',

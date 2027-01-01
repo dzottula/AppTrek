@@ -375,7 +375,9 @@ export function StrategyChat({ project, taskId, onApplied }: {
       await action();
       await refresh(epoch);
     } catch (err) {
-      if (generation.current === epoch) setActionError(describeApiError(err, t).message);
+      if (generation.current === epoch) {
+        setActionError(chatErrorText(chatStrings(lang), apiReasonCode(err), describeApiError(err, t).message));
+      }
       await refresh(epoch);
     } finally {
       busy.current = false;
