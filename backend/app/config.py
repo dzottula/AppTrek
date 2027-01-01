@@ -129,6 +129,9 @@ class Settings(BaseSettings):
     # per-call context manifest is checked; overflow blocks before the call.
     colleague_context_reserve_tokens: int = 512
     colleague_tool_max_steps: int = 6
+    # KNOW-04.2 F2: the system secretary needs a deeper tool loop than an
+    # ordinary colleague; the global bound stays colleague_tool_max_steps.
+    secretary_tool_max_steps: int = 12
     colleague_document_max_bytes: int = 2 * 1024 * 1024
     # Optional override for document import roots (comma/OS-path separated).
     # When empty the repository ``docs`` directory is used.

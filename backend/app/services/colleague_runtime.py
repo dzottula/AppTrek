@@ -433,7 +433,68 @@ def _append_message(
     return message
 
 
-def _block_message(colleague: Colleague | None, code: str) -> str:
+_SECRETARY_BLOCK_MESSAGES: dict[str, str] = {
+    # KNOW-04.2 F2: the owner of the secretary channel reads human phrases,
+    # not internal reason codes. Ordinary colleague runs keep the coded text.
+    "turn_stopped": (
+        "Ход остановлен. Автоматический ответ не сформирован."
+    ),
+    "max_steps": (
+        "Достигнут лимит шагов анализа. Поручение не завершено — "
+        "уточните вопрос или разбейте его на части."
+    ),
+    "budget_exceeded": (
+        "Исчерпан установленный лимит/бюджет вызовов модели: ответ не сформирован."
+    ),
+    "model_unavailable": (
+        "Провайдер модели недоступен: ответ не сформирован."
+    ),
+    "config_disabled": (
+        "Провайдер модели недоступен: ответ не сформирован."
+    ),
+    "delegation_revoked": (
+        "Доступ к материалу поручения отозван или остановлен: анализ прекращён."
+    ),
+    "inactive_project": (
+        "Доступ к материалу поручения отозван или остановлен: анализ прекращён."
+    ),
+    "membership_revoked": (
+        "Доступ к материалу поручения отозван или остановлен: анализ прекращён."
+    ),
+    "stopped_installation": (
+        "Доступ к материалу поручения отозван или остановлен: анализ прекращён."
+    ),
+    "stopped_project": (
+        "Доступ к материалу поручения отозван или остановлен: анализ прекращён."
+    ),
+    "stopped_participant": (
+        "Доступ к материалу поручения отозван или остановлен: анализ прекращён."
+    ),
+    "stale_assignment": (
+        "Системный секретарь недоступен или переназначен: ход остановлен."
+    ),
+    "colleague_disabled": (
+        "Системный секретарь недоступен или переназначен: ход остановлен."
+    ),
+    "context_overflow": (
+        "Размер контекста превышает лимит модели: анализ остановлен."
+    ),
+    "worker_interrupted": (
+        "Выполнение хода прервано: отправьте сообщение ещё раз."
+    ),
+}
+
+
+def _block_message(
+    colleague: Colleague | None, code: str, *, secretary: bool = False
+) -> str:
+    if secretary:
+        # Budget/limit codes beyond the listed ones keep the same human phrase.
+        phrase = _SECRETARY_BLOCK_MESSAGES.get(code)
+        if phrase is None and (code.startswith("budget_") or code.startswith("limit_")):
+            phrase = _SECRETARY_BLOCK_MESSAGES["budget_exceeded"]
+        if phrase is not None:
+            return phrase
     handle = f"@{colleague.handle}" if colleague is not None else "Коллега"
     return (
         f"{handle} переведён в ручной режим: {code}. "
@@ -450,6 +511,18 @@ def _finalize_blocked(
     code: str,
     now: datetime,
 ) -> None:
+    # KNOW-04.2 F2: the discussion kind is resolved before the message is
+    # formed, so a secretary run receives the human block phrase.
+    kind = getattr(run, "_discussion_kind", None)
+    if kind is None:
+        kind = db.execute(
+            select(Discussion.kind).where(Discussion.id == run.discussion_id)
+        ).scalar_one_or_none()
+        try:
+            run._discussion_kind = kind
+        except (AttributeError, ValueError):
+            pass
+    secretary_run = kind == "secretary"
     run.status = "blocked"
     run.error_code = code
     run.updated_at = now
@@ -458,7 +531,7 @@ def _finalize_blocked(
             db,
             discussion_id=run.discussion_id,
             author_id=participant.id,
-            body=_block_message(colleague, code),
+            body=_block_message(colleague, code, secretary=secretary_run),
             meta={
                 "source": "system",
                 "reason": code,
@@ -468,12 +541,7 @@ def _finalize_blocked(
             now=now,
         )
         run.response_message_id = message.id
-    if getattr(run, "_discussion_kind", None) == "secretary" or (
-        db.execute(
-            select(Discussion.kind).where(Discussion.id == run.discussion_id)
-        ).scalar_one_or_none()
-        == "secretary"
-    ):
+    if secretary_run:
         from app.services import secretary_chat
 
         secretary_chat.notify(db, run.project_id)
@@ -1911,8 +1979,15 @@ def _run_loop(
     trigger: Message,
     lease: _JobLease | None = None,
 ) -> None:
-    max_steps = max(1, settings.colleague_tool_max_steps)
     secretary_run = _is_secretary_run(db, run)
+    # KNOW-04.2 F2: the system secretary gets its own deeper tool-loop bound;
+    # an ordinary colleague keeps the global colleague_tool_max_steps.
+    max_steps = max(
+        1,
+        settings.secretary_tool_max_steps
+        if secretary_run
+        else settings.colleague_tool_max_steps,
+    )
     for step in range(1, max_steps + 1):
         stop = check_stop(
             db,
@@ -2114,6 +2189,9 @@ def _run_loop(
                 db,
                 run=run,
                 colleague=colleague,
+                # KNOW-04.2 F1: only the per-run stop switch posts the chat
+                # reason line; the pre-existing installation/project/participant
+                # stop flags keep their old no-final-message behaviour.
                 participant=None,
                 code=stopped_mid_turn,
                 now=now,
@@ -2127,7 +2205,7 @@ def _run_loop(
         db,
         discussion_id=run.discussion_id,
         author_id=participant.id,
-        body=_block_message(colleague, "max_steps"),
+        body=_block_message(colleague, "max_steps", secretary=secretary_run),
         meta={
             "source": "system",
             "reason": "max_steps",
