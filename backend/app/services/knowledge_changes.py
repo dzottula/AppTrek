@@ -102,11 +102,15 @@ def apply(
     actor_id: uuid.UUID,
     now,
     max_bytes: int,
+    closed_sources_confirmed: bool = False,
 ) -> tuple[Document, object | None]:
     """Apply an accepted v2 proposal; return ``(document, revision|None)``.
 
     The checks run again inside the caller's transaction immediately before
     the write, so the decision and the application are atomic (KNOW-04.1 п.2).
+    ``closed_sources_confirmed`` records in the audit that the owner
+    explicitly confirmed the publication of closed-channel materials
+    (KNOW-04.2 §5.3).
     """
 
     project_id = uuid.UUID(str(change["project"]))
@@ -223,6 +227,7 @@ def apply(
             "proposal_id": str(proposal.id),
             "action": action,
             "row_version": document.row_version,
+            "closed_sources_confirmed": bool(closed_sources_confirmed),
         },
     )
     return document, revision
@@ -231,16 +236,17 @@ def apply(
 def proposal_detail(
     db: Session, *, proposal_id: uuid.UUID, viewer_id: uuid.UUID
 ) -> dict:
-    """Serializer payload for ``GET /proposals/{id}`` (owner/lead only).
+    """Serializer payload for ``GET /proposals/{id}`` (owner only).
 
     Adds the stored content (for the UI diff), the current state of the
-    target document and the pinned base revision. Access mirrors the
-    secretary channel: owner and project lead, everybody else gets 404.
+    target document, the pinned base revision and the ``closed_sources``
+    flag. Access mirrors the secretary channel: only the project owner,
+    everybody else gets 404 (KNOW-04.2 §5.3).
     """
 
     from app.api.v1.serializers import proposal_dict
     from app.models.document import DocumentRevision
-    from app.services import secretary_chat
+    from app.services import knowledge_sources, secretary_chat
 
     proposal = db.get(Proposal, proposal_id)
     if proposal is None:
@@ -254,6 +260,9 @@ def proposal_detail(
     data = proposal_dict(proposal, db=db, viewer_id=viewer_id)
     data["content"] = change.get("content") if change.get("v") == 2 else proposal.body
     if change.get("v") == 2:
+        data["closed_sources"] = bool(
+            knowledge_sources.closed_source_refs(db, change.get("sources"))
+        )
         target = change.get("target") or {}
         state = None
         document_id = target.get("document_id")

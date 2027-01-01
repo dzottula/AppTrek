@@ -330,7 +330,8 @@ def decide_proposal(
 
     from app.models.collab import Proposal
     from app.models.gateway import Colleague
-    from app.services import documents, knowledge_changes, project_lead as lead
+    from app.services import documents, knowledge_changes, knowledge_sources
+    from app.services import project_lead as lead
 
     proposal = db.execute(
         select(Proposal).where(Proposal.id == proposal_id).with_for_update()
@@ -392,6 +393,19 @@ def decide_proposal(
             if change.get("appliable") is False:
                 lead.deny("git_import_read_only", 422)
             knowledge_changes.verify(db, project_id=pid, change=change)
+            # KNOW-04.2 §5.3: agreement is not an automatic licence to publish
+            # closed-channel materials; the owner must confirm explicitly,
+            # before any decision is written.
+            if knowledge_sources.closed_source_refs(db, change.get("sources")):
+                if not body.confirm_closed_sources:
+                    raise DomainError(
+                        status_code=422,
+                        reason_code="closed_sources_confirmation_required",
+                        message=(
+                            "the proposal relies on closed-channel materials; "
+                            "confirm publication explicitly"
+                        ),
+                    )
         decision = service.decide_proposal(
             db,
             actor_id=principal.participant_id,
@@ -410,6 +424,7 @@ def decide_proposal(
                 actor_id=principal.participant_id,
                 now=utcnow(),
                 max_bytes=settings.colleague_document_max_bytes,
+                closed_sources_confirmed=bool(body.confirm_closed_sources),
             )
         db.commit()
         proposal = db.get(Proposal, proposal_id)

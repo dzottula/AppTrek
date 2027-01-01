@@ -881,6 +881,12 @@ def _defer_transition(
     discussion, membership = _load_proposal_discussion(
         db, actor_id=actor_id, proposal=proposal
     )
+    if discussion.kind == "secretary":
+        # KNOW-04.2 §5.3: secretary-channel materials are owner-only, the
+        # policy gate alone (owner/admin) is not enough here.
+        from app.services import secretary_chat
+
+        secretary_chat.access(db, discussion.project_id, actor_id)
     actor = db.get(Participant, actor_id)
     if actor is None:
         raise _not_found("participant")

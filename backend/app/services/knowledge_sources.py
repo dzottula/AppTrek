@@ -291,6 +291,37 @@ def validate_and_normalize(
     ]
 
 
+def closed_source_refs(db: Session, sources) -> list[dict]:
+    """Stored normalized sources, part of which belong to closed channels.
+
+    Returns the entries of type ``message``/``discussion`` whose discussion
+    sits on a channel of ``CLOSED_KINDS`` (management, strategy, secretary).
+    Entries whose rows no longer exist or were removed (hidden, moderated,
+    archived) are skipped: they cannot carry closed content anymore. Used to
+    gate the publication of a proposal behind an explicit owner confirmation
+    (KNOW-04.2 §5.3).
+    """
+
+    closed: list[dict] = []
+    for entry in sources or []:
+        ref_type = entry.get("type")
+        if ref_type == "message":
+            message = db.get(Message, entry.get("message_id"))
+            if message is None or message.hidden_at is not None or message.moderated_at is not None:
+                continue
+            discussion = db.get(Discussion, message.discussion_id)
+        elif ref_type == "discussion":
+            discussion = db.get(Discussion, entry.get("discussion_id"))
+        else:
+            continue
+        if discussion is None or discussion.kind not in CLOSED_KINDS:
+            continue
+        if getattr(discussion, "archived_at", None) is not None:
+            continue
+        closed.append(entry)
+    return closed
+
+
 def _id_tail(entry: dict) -> str | None:
     for key in (
         "document_revision_id",
