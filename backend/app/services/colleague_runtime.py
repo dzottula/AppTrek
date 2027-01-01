@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.core.errors import DomainError
-from app.models.collab import Discussion, Message, MessageRevision
+from app.models.collab import Decision, Discussion, Message, MessageRevision, Proposal
 from app.models.colleague_runtime import (
     ColleagueRun,
     ColleagueToolCall,
@@ -736,6 +736,16 @@ _GET_TASK_RESULTS_SPEC = {"type": "function", "function": {
     },
 }}
 
+_LIST_PROPOSALS_SPEC = {"type": "function", "function": {
+    "name": "list_proposals",
+    "description": "List knowledge proposals of the project with their status and the owner's decision (if any).",
+    "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": False,
+    },
+}}
+
 _READ_CHANNEL_SPEC = {"type": "function", "function": {
     "name": "read_channel",
     "description": (
@@ -837,6 +847,7 @@ SECRETARY_TOOLS: list[dict] = [
     _tool_spec("get_task"),
     _tool_spec("get_spec_revisions"),
     _GET_TASK_RESULTS_SPEC,
+    _LIST_PROPOSALS_SPEC,
     _SEARCH_DOCUMENTS_SPEC,
     _READ_DOCUMENT_SPEC,
     _LIST_DOCUMENT_REVISIONS_SPEC,
@@ -952,6 +963,7 @@ ARG_MODELS: dict[str, type[BaseModel]] = {
     "get_task": _TaskArgs,
     "get_spec_revisions": _TaskArgs,
     "get_task_results": _TaskArgs,
+    "list_proposals": _NoArgs,
     "list_documents": _NoArgs,
     "search_documents": _SearchDocumentsArgs,
     "read_document": _ReadDocumentArgs,
@@ -1360,12 +1372,83 @@ def _dispatch(
                     }
                     for approval in approvals
                 ],
-                # MGT-02 owns spec approval; until it lands no spec of this
-                # task may be presented as approved (§11.2).
-                "spec_approval": None,
+                "spec": {
+                    "state": task.spec_state,
+                    "working_revision_number": spec_numbers.get(
+                        task.working_spec_revision_id
+                    ),
+                    "approved_revision_number": spec_numbers.get(
+                        task.approved_spec_revision_id
+                    ),
+                    "approved_revision_id": (
+                        str(task.approved_spec_revision_id)
+                        if task.approved_spec_revision_id is not None
+                        else None
+                    ),
+                },
             },
             None,
         )
+
+    if name == "list_proposals":
+        try:
+            knowledge_delegation.delegate(db, run)
+        except DomainError as exc:
+            return False, {"error": exc.reason_code}, exc.reason_code
+        rows = list(
+            db.execute(
+                select(Proposal, Discussion)
+                .join(Discussion, Proposal.discussion_id == Discussion.id)
+                .where(Discussion.project_id == run.project_id)
+                .order_by(Proposal.created_at, Proposal.id)
+                .limit(50)
+            ).all()
+        )
+        proposal_ids = [proposal.id for proposal, _ in rows]
+        decisions: dict[uuid.UUID, Decision] = {}
+        if proposal_ids:
+            for decision in db.execute(
+                select(Decision)
+                .where(Decision.proposal_id.in_(proposal_ids))
+                .order_by(Decision.created_at, Decision.id)
+            ).scalars():
+                decisions[decision.proposal_id] = decision
+        proposals: list[dict] = []
+        for proposal, discussion in rows:
+            change = proposal.document_change or {}
+            is_v2 = change.get("v") == 2
+            decision = decisions.get(proposal.id)
+            proposals.append(
+                {
+                    "id": str(proposal.id),
+                    "status": proposal.status,
+                    "title": proposal.title,
+                    "discussion_kind": discussion.kind,
+                    "action": (
+                        change.get("action")
+                        if is_v2
+                        else ("management" if proposal.management_action else None)
+                    ),
+                    "target_key": ((change.get("target") or {}).get("key")),
+                    "rationale": change.get("rationale") if is_v2 else None,
+                    "created_at": proposal.created_at.isoformat(),
+                    "decided_at": (
+                        proposal.decided_at.isoformat()
+                        if proposal.decided_at is not None
+                        else None
+                    ),
+                    "decision": (
+                        {
+                            "decision": decision.decision,
+                            "rationale": decision.rationale,
+                            "created_at": decision.created_at.isoformat(),
+                        }
+                        if decision is not None
+                        else None
+                    ),
+                }
+            )
+        return True, {"proposals": proposals}, None
 
     if name == "read_channel":
         from app.services import management_chat
@@ -1543,6 +1626,12 @@ def _dispatch(
     if name == "get_task":
         payload = _task_summary(task)
         payload["description"] = task.description
+        payload["spec_state"] = task.spec_state
+        payload["approved_spec_revision_id"] = (
+            str(task.approved_spec_revision_id)
+            if task.approved_spec_revision_id is not None
+            else None
+        )
         return True, payload, None
     revisions = list(
         db.execute(
@@ -1551,22 +1640,39 @@ def _dispatch(
             .order_by(SpecRevision.number.desc())
         ).scalars()
     )
-    secretary_specs = secretary_run
+    if secretary_run:
+        numbers = {revision.id: revision.number for revision in revisions}
+        return (
+            True,
+            {
+                "task": {
+                    "number": task.number,
+                    "state": task.state,
+                    "spec_state": task.spec_state,
+                    "working_spec_revision_number": numbers.get(
+                        task.working_spec_revision_id
+                    ),
+                    "approved_spec_revision_number": numbers.get(
+                        task.approved_spec_revision_id
+                    ),
+                },
+                "revisions": [
+                    {
+                        "number": revision.number,
+                        "body": revision.body,
+                        "working": revision.id == task.working_spec_revision_id,
+                        "approved": revision.id == task.approved_spec_revision_id,
+                    }
+                    for revision in revisions
+                ],
+            },
+            None,
+        )
     return (
         True,
         {
             "revisions": [
-                {
-                    "number": revision.number,
-                    "body": revision.body,
-                    # MGT-02 owns spec approval; until it lands a spec
-                    # revision is never presented as approved (§11.2).
-                    **(
-                        {"approval": None, "approved": False}
-                        if secretary_specs
-                        else {}
-                    ),
-                }
+                {"number": revision.number, "body": revision.body}
                 for revision in revisions
             ]
         },

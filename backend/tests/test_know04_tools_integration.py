@@ -64,6 +64,7 @@ def test_secretary_toolset_excludes_task_management(
     assert "propose_task" not in tool_names
     assert "propose_document_change" in tool_names
     assert "read_document" in tool_names and "search_documents" in tool_names
+    assert "list_proposals" in tool_names
 
     call = detail["tool_calls"][0]
     assert call["allowed"] is False
@@ -190,7 +191,7 @@ def test_document_read_tools_are_project_scoped(
     assert read_calls[3]["result"]["error"] == "document_not_found"
 
 
-def test_get_task_results_and_spec_approval_are_neutral(
+def test_task_results_and_spec_revisions_show_real_state(
     client, csrf_and_owner, session_factory, settings, gateway
 ):
     from app.models.work import Approval, Review, Run, SpecRevision, Submission
@@ -233,6 +234,7 @@ def test_get_task_results_and_spec_approval_are_neutral(
             _tool("get_task_results", {"task_id": busy["id"]}, call_id="c1"),
             _tool("get_task_results", {"task_id": empty["id"]}, call_id="c2"),
             _tool("get_spec_revisions", {"task_id": busy["id"]}, call_id="c3"),
+            _tool("get_task", {"task_id": busy["id"]}, call_id="c4"),
         ]},
         {"content": "Результаты собраны."},
     ]
@@ -252,20 +254,232 @@ def test_get_task_results_and_spec_approval_are_neutral(
     assert submission_payload["spec_revision_number"] == 1
     assert busy_payload["reviews"][0]["verdict"] == "approve"
     assert busy_payload["approvals"][0]["decision"] == "approve"
-    assert busy_payload["spec_approval"] is None
 
     empty_payload = calls[("get_task_results", empty["id"])]["result"]
     assert empty_payload["submissions"] == []
     assert empty_payload["reviews"] == []
     assert empty_payload["approvals"] == []
-    assert empty_payload["spec_approval"] is None
 
-    spec_call = next(
-        c for c in detail["tool_calls"] if c["tool_name"] == "get_spec_revisions"
-    )
-    revision_payload = spec_call["result"]["revisions"][0]
-    assert revision_payload["approval"] is None
+    # Задачи созданы без spec-workflow: состояние ТЗ отсутствует, поля null.
+    no_spec = {
+        "state": None,
+        "working_revision_number": None,
+        "approved_revision_number": None,
+        "approved_revision_id": None,
+    }
+    assert busy_payload["spec"] == no_spec
+    assert empty_payload["spec"] == no_spec
+    assert "spec_approval" not in busy_payload
+
+    spec_payload = results["get_spec_revisions"]["result"]
+    assert spec_payload["task"]["number"] == busy["number"]
+    assert spec_payload["task"]["state"] == busy["state"]
+    assert spec_payload["task"]["spec_state"] is None
+    assert spec_payload["task"]["working_spec_revision_number"] is None
+    assert spec_payload["task"]["approved_spec_revision_number"] is None
+    revision_payload = spec_payload["revisions"][0]
+    assert revision_payload["number"] == 1
+    assert revision_payload["body"] == "ТЗ: собрать отчёт"
+    assert revision_payload["working"] is False
     assert revision_payload["approved"] is False
+    assert "approval" not in revision_payload
+
+    task_payload = calls[("get_task", busy["id"])]["result"]
+    assert task_payload["state"] == busy["state"]
+    assert task_payload["spec_state"] is None
+    assert task_payload["approved_spec_revision_id"] is None
+
+
+def test_spec_state_visible_after_real_approval(
+    client, csrf_and_owner, session_factory, settings, gateway
+):
+    from test_mgt02_integration import _command, _draft, _spec_decision
+
+    csrf, _ = csrf_and_owner
+    make_secretary(client, csrf)
+    project = _create_project(client, csrf)
+
+    made = client.post(
+        f"/api/v1/projects/{project['id']}/tasks",
+        json={"title": "С утверждённым ТЗ", "spec_workflow": True},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert made.status_code == 201, made.text
+    approved_task = made.json()["task"]
+    assert approved_task["spec_state"] == "empty"
+    planned = _command(
+        client, csrf, approved_task["id"], "plan", approved_task["version"]
+    ).json()["task"]
+    first = _draft(client, csrf, planned, "# Требования: собрать отчёт")
+    current = client.get(f"/api/v1/tasks/{approved_task['id']}").json()["task"]
+    decided = _spec_decision(client, csrf, current, first["id"])
+    assert decided.status_code == 200, decided.text
+    approved_task = decided.json()["task"]
+    assert approved_task["spec_state"] == "approved"
+
+    draft_made = client.post(
+        f"/api/v1/projects/{project['id']}/tasks",
+        json={"title": "С черновиком ТЗ", "spec_workflow": True},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert draft_made.status_code == 201, draft_made.text
+    draft_task = draft_made.json()["task"]
+    _command(client, csrf, draft_task["id"], "plan", draft_task["version"])
+    _draft(
+        client, csrf,
+        client.get(f"/api/v1/tasks/{draft_task['id']}").json()["task"],
+        "# Черновик требований",
+    )
+
+    gateway.queue = [
+        {"tool_calls": [
+            _tool("get_spec_revisions", {"task_id": approved_task["id"]}, call_id="c1"),
+            _tool("get_spec_revisions", {"task_id": draft_task["id"]}, call_id="c2"),
+            _tool("get_task_results", {"task_id": approved_task["id"]}, call_id="c3"),
+            _tool("get_task", {"task_id": approved_task["id"]}, call_id="c4"),
+        ]},
+        {"content": "Состояние ТЗ показано."},
+    ]
+    _run_id, detail = _run_turn(
+        client, csrf, session_factory, settings, gateway, project["id"],
+        body="Dasha, какое ТЗ утверждено?",
+    )
+    calls = {
+        (c["tool_name"], c["arguments"].get("task_id")): c for c in detail["tool_calls"]
+    }
+
+    approved_spec = calls[("get_spec_revisions", approved_task["id"])]["result"]
+    assert approved_spec["task"]["number"] == approved_task["number"]
+    assert approved_spec["task"]["spec_state"] == "approved"
+    assert approved_spec["task"]["working_spec_revision_number"] == 1
+    assert approved_spec["task"]["approved_spec_revision_number"] == 1
+    revision = approved_spec["revisions"][0]
+    assert revision["number"] == 1
+    assert revision["body"] == "# Требования: собрать отчёт"
+    assert revision["approved"] is True
+    assert revision["working"] is True
+
+    draft_spec = calls[("get_spec_revisions", draft_task["id"])]["result"]
+    assert draft_spec["task"]["spec_state"] == "draft"
+    assert draft_spec["task"]["approved_spec_revision_number"] is None
+    draft_revision = draft_spec["revisions"][0]
+    assert draft_revision["number"] == 1
+    assert draft_revision["approved"] is False
+    assert draft_revision["working"] is True
+
+    results_payload = calls[("get_task_results", approved_task["id"])]["result"]
+    assert results_payload["spec"] == {
+        "state": "approved",
+        "working_revision_number": 1,
+        "approved_revision_number": 1,
+        "approved_revision_id": first["id"],
+    }
+
+    task_payload = calls[("get_task", approved_task["id"])]["result"]
+    assert task_payload["state"] == approved_task["state"]
+    assert task_payload["spec_state"] == "approved"
+    assert task_payload["approved_spec_revision_id"] == first["id"]
+
+
+def test_list_proposals_shows_decisions_and_stays_project_scoped(
+    client, csrf_and_owner, session_factory, settings, gateway
+):
+    csrf, _ = csrf_and_owner
+    make_secretary(client, csrf)
+    project = _create_project(client, csrf)
+    foreign = _create_project(client, csrf, slug="proposals-foreign")
+    task = _create_task(client, csrf, project_id=project["id"])
+
+    discussion = client.post(
+        f"/api/v1/projects/{project['id']}/discussions",
+        json={"title": "Обсуждение задачи", "task_id": task["id"]},
+        headers={"X-CSRF-Token": csrf},
+    ).json()["discussion"]
+    made = client.post(
+        f"/api/v1/discussions/{discussion['id']}/proposals",
+        json={
+            "title": "Обычное предложение",
+            "body": "Полный текст обычного предложения",
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert made.status_code == 201, made.text
+    ordinary = made.json()["proposal"]
+    rejected = client.post(
+        f"/api/v1/proposals/{ordinary['id']}/decisions",
+        headers={"X-CSRF-Token": csrf},
+        json={"decision": "reject", "rationale": "Не согласуется с целями."},
+    )
+    assert rejected.status_code == 201, rejected.text
+
+    foreign_discussion = _create_discussion(client, csrf, foreign["id"])
+    foreign_made = client.post(
+        f"/api/v1/discussions/{foreign_discussion['id']}/proposals",
+        json={"title": "Чужое предложение", "body": "Чужой текст"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert foreign_made.status_code == 201, foreign_made.text
+
+    note = client.post(
+        f"/api/v1/projects/{project['id']}/documents",
+        json={"key": "docs/note.md", "title": "Note", "content": "v1"},
+        headers={"X-CSRF-Token": csrf},
+    ).json()["document"]
+    assert note["key"] == "docs/note.md"
+
+    gateway.queue = [
+        {"tool_calls": [_tool("propose_document_change", {
+            "action": "update_content",
+            "key": "docs/note.md",
+            "content": "v2 с обновлёнными фактами",
+            "rationale": "Обновить факты в заметке.",
+            "sources": [{"type": "document", "key": "docs/note.md"}],
+        }, call_id="c1")]},
+        {"content": "Предложение создано."},
+    ]
+    _run_id, detail = _run_turn(
+        client, csrf, session_factory, settings, gateway, project["id"],
+        body="Dasha, обнови заметку.",
+    )
+    assert detail["tool_calls"][0]["allowed"] is True, detail["tool_calls"][0]
+    v2_id = detail["tool_calls"][0]["result"]["proposal_id"]
+
+    gateway.queue = [
+        {"tool_calls": [_tool("list_proposals", {}, call_id="c1")]},
+        {"content": "Список предложений показан."},
+    ]
+    _run_id2, detail2 = _run_turn(
+        client, csrf, session_factory, settings, gateway, project["id"],
+        body="Dasha, какие предложения есть?",
+    )
+    call = detail2["tool_calls"][0]
+    assert call["allowed"] is True, call
+    rows = call["result"]["proposals"]
+    assert [row["id"] for row in rows] == [ordinary["id"], v2_id]
+
+    ordinary_row = rows[0]
+    assert ordinary_row["status"] == "rejected"
+    assert ordinary_row["title"] == "Обычное предложение"
+    assert ordinary_row["discussion_kind"] == "ordinary"
+    assert ordinary_row["action"] is None
+    assert ordinary_row["target_key"] is None
+    assert ordinary_row["rationale"] is None
+    assert ordinary_row["created_at"]
+    assert ordinary_row["decided_at"] is not None
+    assert ordinary_row["decision"]["decision"] == "reject"
+    assert ordinary_row["decision"]["rationale"] == "Не согласуется с целями."
+    assert ordinary_row["decision"]["created_at"]
+    assert "body" not in ordinary_row and "content" not in ordinary_row
+
+    v2_row = rows[1]
+    assert v2_row["status"] == "open"
+    assert v2_row["discussion_kind"] == "secretary"
+    assert v2_row["action"] == "update_content"
+    assert v2_row["target_key"] == "docs/note.md"
+    assert v2_row["rationale"] == "Обновить факты в заметке."
+    assert v2_row["decided_at"] is None
+    assert v2_row["decision"] is None
+    assert "body" not in v2_row and "content" not in v2_row
 
 
 def _strategy_messages(session_factory, project_id, owner):
