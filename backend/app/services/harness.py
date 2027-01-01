@@ -1457,10 +1457,12 @@ def submit_assignment(
         "evidence": [item.model_dump(mode="json") for item in body.evidence],
         "source": "harness",
     }
-    if body.report_markdown is not None:
-        payload["report_markdown"] = body.report_markdown
-    if body.links:
-        payload["links"] = body.links
+    report_markdown = getattr(body, "report_markdown", None)
+    if report_markdown is not None:
+        payload["report_markdown"] = report_markdown
+    links = getattr(body, "links", None)
+    if links:
+        payload["links"] = links
     summary = body.summary or f"{body.branch}@{body.head_sha[:12]}"
     submission = task_service.create_submission(
         db,
