@@ -124,9 +124,16 @@ def test_owner_message_runs_secretary_turn(client, csrf_and_owner, session_facto
     assert view["messages"][-1]["author_participant_id"] == secretary["participant_id"]
     assert view["turns"][-1]["status"] == "completed"
     assert view["turns"][-1]["reason"] is None
-    # colleague_turn runs are journalled by the Gateway without a run link, so
-    # the channel reports no per-turn usage (unlike management/strategy turns).
-    assert view["turns"][-1]["usage"] is None
+    # KNOW-04.2 F3: every call is journalled against the run via
+    # chat_run_id, so the channel reports the per-turn usage aggregate.
+    usage = view["turns"][-1]["usage"]
+    assert usage["calls"] == 1 and usage["status"] == "ok"
+    assert usage["prompt_tokens"] == 10 and usage["completion_tokens"] == 5
+    assert usage["cost_amount"] == "0.000000" and usage["currency"] == "USD"
+    assert usage["cost_unknown"] is False and usage["error_code"] is None
+    assert isinstance(usage["latency_ms"], int)
+    assert view["turns"][-1]["stop_requested"] is False
+    assert view["turns"][-1]["can_resume"] is False
     with engine.connect() as conn:
         status = conn.scalar(text(
             "select status from colleague_run where discussion_id = :d"), {"d": thread_id})
