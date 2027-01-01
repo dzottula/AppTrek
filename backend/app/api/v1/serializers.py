@@ -267,6 +267,24 @@ def message_dict(message) -> dict:
     }
 
 
+def message_attachments(db, messages) -> dict:
+    """Batch-loaded attachment views keyed by message id (UX-CHAT-02 C1).
+
+    Both chat serializers use this one helper so history and send responses
+    render attachments identically; ``text_content`` never leaves the server.
+    """
+
+    from app.services import attachments
+
+    if not messages:
+        return {}
+    grouped = attachments.for_messages(db, [message.id for message in messages])
+    return {
+        message_id: [attachments.public(attachment) for attachment in rows]
+        for message_id, rows in grouped.items()
+    }
+
+
 def message_revision_dict(revision) -> dict:
     return {
         "id": str(revision.id),

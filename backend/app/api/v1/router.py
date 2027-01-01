@@ -4,6 +4,7 @@ from fastapi import APIRouter
 
 from app.api.v1 import (
     admin,
+    attachments,
     auth,
     colleague_runtime,
     discussions,
@@ -38,6 +39,7 @@ api_router.include_router(projects.router, tags=["projects"])
 api_router.include_router(management.router, tags=["projects"])
 api_router.include_router(management_chat.router, tags=["projects"])
 api_router.include_router(strategy_chat.router, tags=["projects"])
+api_router.include_router(attachments.router, tags=["attachments"])
 api_router.include_router(tasks.router, tags=["tasks"])
 api_router.include_router(ideas.router, tags=["ideas"])
 api_router.include_router(task_structure.router, tags=["tasks"])

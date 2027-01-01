@@ -35,6 +35,9 @@ x-backend-env: &backend-env
   # Draft import roots seen by the backend inside the container
   # (semicolon-separated; see the read-only /docs mounts below).
   APPTREK_DOCS_PATH: ${APPTREK_DOCS_PATH:-}
+  # Chat attachments storage root inside the backend containers
+  # (backed by the ``attachments_data`` named volume).
+  ATTACHMENTS_DIR: ${ATTACHMENTS_DIR:-/data/attachments}
   # Publication reconciliation polling (see .env.example).
   PUBLICATION_POLL_INTERVAL: ${PUBLICATION_POLL_INTERVAL:-60}
   PUBLICATION_POLL_BATCH: ${PUBLICATION_POLL_BATCH:-10}
@@ -90,6 +93,7 @@ services:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     volumes: &docs-mounts
       - ./docs:/docs:ro
+      - attachments_data:/data/attachments
     depends_on:
       db:
         condition: service_healthy
@@ -133,3 +137,4 @@ services:
 
 volumes:
   postgres_data:
+  attachments_data:

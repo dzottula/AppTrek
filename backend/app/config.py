@@ -134,6 +134,11 @@ class Settings(BaseSettings):
     # When empty the repository ``docs`` directory is used.
     apptrek_docs_path: str = ""
 
+    # Chat attachments (UX-CHAT-02 C1). Binary payloads live on disk under
+    # this directory; the database keeps only metadata. In Compose this is a
+    # named volume mounted into the api and worker services.
+    attachments_dir: str = "/data/attachments"
+
     # GitHub adapter (ТЗ-03 stage 3). The adapter never calls the real GitHub in
     # tests: ``api_base_url`` may point at a local fake listed in the egress
     # allowlist. Diff payloads are truncated at ``github_max_diff_files``.

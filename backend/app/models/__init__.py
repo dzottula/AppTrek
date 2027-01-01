@@ -5,6 +5,7 @@ autogeneration and migrations see the complete schema.
 """
 
 from app.models.ai_profile import AIProfile
+from app.models.attachment import ATTACHMENT_KINDS, Attachment
 from app.models.audit import AuditEvent
 from app.models.auth import (
     ApiToken,
@@ -115,6 +116,8 @@ __all__ = [
     "Approval",
     "APPROVAL_DECISIONS",
     "APPROVAL_KINDS",
+    "ATTACHMENT_KINDS",
+    "Attachment",
     "Assignment",
     "AssignmentBlocker",
     "AuditEvent",

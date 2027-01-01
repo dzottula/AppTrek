@@ -10,14 +10,14 @@ import uuid
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api import idempotency
 from app.api.deps import Principal, get_db, get_principal, get_settings, require_csrf
 from app.api.v1.management_chat import managed_usage, session_actor
-from app.api.v1.serializers import message_dict
+from app.api.v1.serializers import message_attachments, message_dict
 from app.config import Settings
 from app.models.collab import Message, Proposal
 from app.models.colleague_runtime import ColleagueRun
@@ -30,6 +30,7 @@ from app.models.task import Task
 from app.policy.engine import evaluate
 from app.services import management_chat as chat
 from app.services import management_actions
+from app.services import attachments
 from app.services.audit import record_audit
 from app.services.membership import active_membership
 from app.services.specs import visible_management_origin
@@ -43,10 +44,18 @@ TARGETS = ("lead", "advisor")
 
 class PostStrategyMessage(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30000)]
+    # Either a non-empty body or at least one attachment is required.
+    body: Annotated[str, StringConstraints(strip_whitespace=True, max_length=30000)]
+    attachment_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)
     target: Literal["lead", "advisor", "all"]
     lead_version: int
     advisor_version: int
+
+    @model_validator(mode="after")
+    def _body_or_attachments(self):
+        if not self.body and not self.attachment_ids:
+            raise ValueError("body or attachment_ids is required")
+        return self
 
 
 class TurnControl(BaseModel):
@@ -115,6 +124,7 @@ def message_cards(db, project, messages):
         select(Participant).where(Participant.id.in_(ids)).execution_options(populate_existing=True))} if ids else {}
     colleagues = {colleague.participant_id: colleague for colleague in db.scalars(
         select(Colleague).where(Colleague.participant_id.in_(ids)))} if ids else {}
+    attachments_by_message = message_attachments(db, messages)
     cards = []
     for message in messages:
         person = people.get(message.author_participant_id)
@@ -128,7 +138,8 @@ def message_cards(db, project, messages):
         else:
             role = "member"
         name = colleague.name if colleague else (person.display_name if person else None)
-        cards.append({**message_dict(message), "author_name": name, "author_role": role})
+        cards.append({**message_dict(message), "author_name": name, "author_role": role,
+                      "attachments": attachments_by_message.get(message.id, [])})
     return cards
 
 
@@ -249,6 +260,10 @@ def send(project_id: uuid.UUID, body: PostStrategyMessage, request: Request,
     if task is not None:
         meta["task_version"] = task.version
     message = chat.append(db, thread, actor, body.body, meta=meta, action=f"{kind}.message")
+    # Bind the staged uploads before the turns are scheduled; a bind failure
+    # rolls the whole transaction back, so the message never exists alone.
+    attachments.bind(db, project_id=project_id, message=message,
+                     attachment_ids=body.attachment_ids)
     runs = [chat.schedule_strategy(db, project, thread, message, settings, target)
             for target in targets]
     result = {"message": message_cards(db, project, [message])[0],

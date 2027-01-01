@@ -3,13 +3,13 @@ import uuid
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api import idempotency
 from app.api.deps import Principal, get_db, get_principal, get_settings, require_csrf
-from app.api.v1.serializers import message_dict, model_run_dict
+from app.api.v1.serializers import message_attachments, message_dict, model_run_dict
 from app.config import Settings
 from app.models.collab import Message
 from app.models.colleague_runtime import ColleagueRun
@@ -20,6 +20,7 @@ from app.models.management import ManagementConsultation, ManagementTaskBatch, P
 from app.models.project import Project
 from app.models.instance_settings import InstanceSettings
 from app.policy.engine import evaluate
+from app.services import attachments
 from app.services import management_chat as chat, management_plan, plan_versions, task_batches
 from app.services.audit import record_audit
 from app.services.membership import active_membership
@@ -29,10 +30,18 @@ router = APIRouter(prefix="/projects/{project_id}/management/channel")
 
 class PostMessage(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30000)]
+    # Either a non-empty body or at least one attachment is required.
+    body: Annotated[str, StringConstraints(strip_whitespace=True, max_length=30000)]
+    attachment_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)
     intent: Literal["note", "request_reply", "reply"]
     lead_version: int
     run_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def _body_or_attachments(self):
+        if not self.body and not self.attachment_ids:
+            raise ValueError("body or attachment_ids is required")
+        return self
 
 
 class TurnControl(BaseModel):
@@ -103,7 +112,9 @@ def project_messages(db, messages):
     authors = dict(db.execute(select(Participant.id, Participant.display_name).where(
         Participant.id.in_({message.author_participant_id for message in messages})
     )).all()) if messages else {}
-    return [{**message_dict(message), "author_name": authors.get(message.author_participant_id)}
+    attachments_by_message = message_attachments(db, messages)
+    return [{**message_dict(message), "author_name": authors.get(message.author_participant_id),
+             "attachments": attachments_by_message.get(message.id, [])}
             for message in messages]
 
 
@@ -606,6 +617,10 @@ def send(project_id: uuid.UUID, body: PostMessage, request: Request,
         if result.decision != "allow":
             chat.deny(result.reason_code)
     message = chat.append(db, thread, actor, body.body)
+    # Bind before the schedule/reply branches; a bind failure rolls the
+    # transaction back, so the message and the turn never diverge.
+    attachments.bind(db, project_id=project_id, message=message,
+                     attachment_ids=body.attachment_ids)
     if body.intent == "request_reply":
         current = chat.schedule(db, project, thread, message, settings)
     elif body.intent == "reply":
