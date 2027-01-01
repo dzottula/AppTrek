@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { Project } from '../api/types';
 import { useI18n } from '../i18n';
-import { IconChevronDown, cx } from '../shared/ui';
+import { IconChevronDown, IconStar, cx } from '../shared/ui';
+import { IconButton, Popover, SearchInput } from '../shared/ds';
 import {
   FAV_PROJECTS_KEY,
   PROJECT_RECENCY_KEY,
@@ -26,6 +27,12 @@ export function resolveProjectSection(pathname: string): {
   return { projectId: match[1], section: match[2] ?? null };
 }
 
+/**
+ * Выбор проекта на общем `Popover` дизайн-системы: поиск, избранные и
+ * недавние проекты, переход с сохранением раздела и защита несохранённых
+ * изменений через отменяемое событие `apptrek:before-navigate` (при отмене
+ * слой остаётся открытым и адрес не меняется).
+ */
 export function ProjectPicker({ projects, currentProjectId }: ProjectPickerProps) {
   const { t } = useI18n();
   const navigate = useNavigate();
@@ -35,8 +42,6 @@ export function ProjectPicker({ projects, currentProjectId }: ProjectPickerProps
   const [favorites, setFavorites] = useState<string[]>(() =>
     readStringArray(FAV_PROJECTS_KEY),
   );
-  const containerRef = useRef<HTMLDivElement>(null);
-  const searchRef = useRef<HTMLInputElement>(null);
 
   const current = projects.find((project) => project.id === currentProjectId);
   const available = useMemo(
@@ -53,38 +58,6 @@ export function ProjectPicker({ projects, currentProjectId }: ProjectPickerProps
       return next;
     });
   };
-
-  useEffect(() => {
-    if (open) {
-      searchRef.current?.focus();
-    }
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const handlePointerDown = (event: MouseEvent) => {
-      if (
-        containerRef.current &&
-        event.target instanceof Node &&
-        !containerRef.current.contains(event.target)
-      ) {
-        setOpen(false);
-      }
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [open]);
 
   const selectProject = (id: string) => {
     const { projectId, section } = resolveProjectSection(location.pathname);
@@ -144,76 +117,81 @@ export function ProjectPicker({ projects, currentProjectId }: ProjectPickerProps
   }
 
   const renderRow = (project: Project) => (
-    <div className="project-option" key={project.id}>
+    <div className="ds-picker-row" key={project.id}>
       <button
         type="button"
-        className={cx('nav', project.id === currentProjectId && 'active')}
+        className={cx(
+          'ds-menu-item',
+          'ds-picker-item',
+          project.id === currentProjectId && 'is-active',
+        )}
         onClick={() => selectProject(project.id)}
         title={project.name}
+        aria-current={project.id === currentProjectId ? 'page' : undefined}
       >
-        {project.name}
+        <span className="ds-menu-item-label">{project.name}</span>
       </button>
-      <button
-        type="button"
-        className={cx('fav-toggle', favorites.includes(project.id) && 'on')}
-        onClick={() => toggleFavorite(project.id)}
-        aria-label={
+      <IconButton
+        size="sm"
+        variant="ghost"
+        className={cx('ds-picker-fav', favorites.includes(project.id) && 'is-on')}
+        label={
           favorites.includes(project.id)
             ? t('shell.favoriteRemove')
             : t('shell.favoriteAdd')
         }
         aria-pressed={favorites.includes(project.id)}
-        title={
-          favorites.includes(project.id)
-            ? t('shell.favoriteRemove')
-            : t('shell.favoriteAdd')
-        }
+        onClick={() => toggleFavorite(project.id)}
       >
-        {favorites.includes(project.id) ? '★' : '☆'}
-      </button>
+        <IconStar size={14} />
+      </IconButton>
     </div>
   );
 
   return (
-    <div className="projectpicker" ref={containerRef}>
-      <button
-        type="button"
-        className="row between"
-        onClick={() => {
-          setOpen((value) => !value);
+    <Popover
+      label={t('shell.switchProject')}
+      className="ds-picker"
+      triggerClassName="ds-picker-trigger"
+      align="start"
+      width={300}
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) {
           setQuery('');
-        }}
-        aria-expanded={open}
-        aria-haspopup="true"
-        title={t('shell.switchProject')}
-      >
-        <span className="selected-project">
-          {current?.name ?? currentProjectId}
-        </span>
-        <IconChevronDown size={15} />
-      </button>
-      <div className="projectpop" hidden={!open} role="group" aria-label={t('shell.switchProject')}>
-        <input
-          ref={searchRef}
-          type="search"
+        }
+      }}
+      initialFocus
+      trigger={
+        <>
+          <span className="ds-picker-current">{current?.name ?? currentProjectId}</span>
+          <IconChevronDown size={15} />
+        </>
+      }
+    >
+      <div className="ds-picker-content">
+        <SearchInput
+          ariaLabel={t('shell.projectSearch')}
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={setQuery}
           placeholder={t('shell.projectSearch')}
-          aria-label={t('shell.projectSearch')}
         />
         {ordered.favoriteProjects.length > 0 ? (
           <>
-            <div className="section">{t('shell.favorites')}</div>
+            <div className="ds-picker-section">{t('shell.favorites')}</div>
             {ordered.favoriteProjects.map(renderRow)}
           </>
         ) : null}
-        <div className="section">{t('shell.recents')}</div>
-        {ordered.otherProjects.length > 0 ? (
-          ordered.otherProjects.map(renderRow)
-        ) : (
-          <small>{t('shell.noProjects')}</small>
-        )}
+        <div className="ds-picker-section">{t('shell.recents')}</div>
+        <div className="ds-picker-list">
+          {ordered.otherProjects.length > 0 ? (
+            ordered.otherProjects.map(renderRow)
+          ) : (
+            <small className="ds-picker-empty">{t('shell.noProjects')}</small>
+          )}
+        </div>
       </div>
-    </div>
+    </Popover>
   );
 }

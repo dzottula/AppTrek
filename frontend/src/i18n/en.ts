@@ -2138,6 +2138,8 @@ export const en: Record<TranslationKey, string> = {
   'shell.projectsLabel': 'Projects',
   'shell.projectsList': 'Project list',
   'shell.projectsArchive': 'Project archive',
+  'shell.globalSection': 'Sections',
+  'shell.breadcrumbs': 'Breadcrumbs',
 
   'strategy.title': 'Strategy session',
   'strategy.subtitle': 'Discuss goals and development with the project manager and the technical advisor.',

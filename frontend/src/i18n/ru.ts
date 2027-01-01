@@ -2140,6 +2140,8 @@ export const ru = {
   'shell.projectsLabel': 'Проекты',
   'shell.projectsList': 'Список проектов',
   'shell.projectsArchive': 'Архив проектов',
+  'shell.globalSection': 'Разделы',
+  'shell.breadcrumbs': 'Хлебные крошки',
 
   // PRJ-01.4: стратегическая сессия (вкладка «Стратегия»)
   'strategy.title': 'Стратегическая сессия',

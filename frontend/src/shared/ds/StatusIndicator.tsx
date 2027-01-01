@@ -7,16 +7,24 @@ export interface StatusIndicatorProps {
   tone: StatusIndicatorTone;
   label: ReactNode;
   className?: string;
+  /** Подсказка при наведении (когда подпись скрыта на узком экране). */
+  title?: string;
 }
 
 /**
  * Индикатор состояния потока/соединения (SSE, фоновая задача): точка или
  * спиннер плюс текст — смысл не передаётся одним цветом. role="status".
  */
-export function StatusIndicator({ tone, label, className }: StatusIndicatorProps) {
+export function StatusIndicator({
+  tone,
+  label,
+  className,
+  title,
+}: StatusIndicatorProps) {
   return (
     <span
       role="status"
+      title={title}
       className={cx('ds-status-indicator', `ds-status-indicator--${tone}`, className)}
     >
       {tone === 'pending' ? (

@@ -48,7 +48,9 @@ describe('project card (PRJ-01.2)', () => {
   it('shows the common header and the primary tabs with stable URLs', async () => {
     renderAt('/projects/p1/overview', twoProjects());
 
-    const tabs = await screen.findByTestId('project-tabs');
+    const tabs = await screen.findByRole('navigation', {
+      name: ru['projectTab.aria'],
+    });
     const links = within(tabs)
       .getAllByRole('link')
       .map((link) => link.getAttribute('href'));
@@ -63,7 +65,7 @@ describe('project card (PRJ-01.2)', () => {
       '/projects/p1/settings',
     ]);
     expect(within(tabs).getByRole('link', { name: ru['projectTab.overview'] }))
-      .toHaveClass('active');
+      .toHaveAttribute('aria-current', 'page');
     expect(
       await screen.findByRole('heading', { name: 'Альфа', level: 1 }),
     ).toBeInTheDocument();
@@ -76,7 +78,9 @@ describe('project card (PRJ-01.2)', () => {
 
     // Переход на вкладку «Знания» запоминает раздел p1.
     await user.click(
-      within(screen.getByTestId('project-tabs')).getByRole('link', {
+      within(
+        screen.getByRole('navigation', { name: ru['projectTab.aria'] }),
+      ).getByRole('link', {
         name: ru['projectTab.knowledge'],
       }),
     );
@@ -153,17 +157,23 @@ describe('project card (PRJ-01.2)', () => {
     renderAt('/projects/p1/ideas', twoProjects());
     expect(await screen.findByTestId('project-ideas')).toBeInTheDocument();
     expect(await screen.findByText(ru['ideas.empty'])).toBeInTheDocument();
-    expect(screen.queryByTestId('plan-subnav')).toBeNull();
+    expect(
+      screen.queryByRole('navigation', { name: ru['plan.subnavAria'] }),
+    ).toBeNull();
   });
 
   it('keeps the plan workspace sub-navigation on plan and board sections', async () => {
     renderAt('/projects/p1/board', twoProjects());
-    const subnav = await screen.findByTestId('plan-subnav');
+    const subnav = await screen.findByRole('navigation', {
+      name: ru['plan.subnavAria'],
+    });
     expect(within(subnav).getAllByRole('link').map((link) => link.getAttribute('href')))
       .toEqual(['/projects/p1/plan', '/projects/p1/board']);
-    const tabs = screen.getByTestId('project-tabs');
+    const tabs = screen.getByRole('navigation', { name: ru['projectTab.aria'] });
     expect(within(tabs).getByRole('link', { name: ru['projectTab.plan'] }))
-      .toHaveClass('active');
+      .toHaveAttribute('aria-current', 'page');
+    expect(within(subnav).getByRole('link', { name: ru['plan.subnavTasks'] }))
+      .toHaveAttribute('aria-current', 'page');
   });
 
   it('shows documents on the legacy documents route too', async () => {

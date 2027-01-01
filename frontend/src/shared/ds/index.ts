@@ -77,6 +77,11 @@ export {
   type NavSectionProps,
 } from './Nav';
 export {
+  Breadcrumbs,
+  type BreadcrumbItem,
+  type BreadcrumbsProps,
+} from './Breadcrumbs';
+export {
   Menu,
   Popover,
   type MenuProps,

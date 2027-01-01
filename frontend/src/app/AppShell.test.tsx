@@ -98,8 +98,8 @@ describe('sidebar project list (PRJ-01.2)', () => {
       expect(within(list).getByRole('link', { name })).toBeInTheDocument();
     }
     expect(within(list).queryByText(archived.name)).not.toBeInTheDocument();
-    expect(within(list).getByRole('link', { name: p1.name })).toHaveClass('active');
-    expect(within(list).getByRole('link', { name: p2.name })).not.toHaveClass('active');
+    expect(within(list).getByRole('link', { name: p1.name })).toHaveClass('is-active');
+    expect(within(list).getByRole('link', { name: p2.name })).not.toHaveClass('is-active');
   });
 
   it('provides project creation and archive entry points', async () => {
@@ -173,14 +173,19 @@ describe('profile menu (NAV-03)', () => {
   });
 
   it('highlights the current route in the profile menu like the sidebar', async () => {
+    const user = userEvent.setup();
     renderAt('/settings', clientWith(vi.fn().mockResolvedValue(undefined)));
 
+    await user.click(
+      await screen.findByRole('button', { name: ru['shell.profileMenu'] }),
+    );
     const settingsItem = await screen.findByRole('menuitem', {
       name: ru['nav.settings'],
     });
-    expect(settingsItem).toHaveClass('nav', 'active');
+    expect(settingsItem).toHaveClass('ds-menu-item', 'is-active');
+    expect(settingsItem).toHaveAttribute('aria-current', 'page');
     const teamItem = screen.getByRole('menuitem', { name: ru['nav.team'] });
-    expect(teamItem).not.toHaveClass('active');
+    expect(teamItem).not.toHaveClass('is-active');
   });
 
   it('moves the keyboard focus through the menu with arrow keys', async () => {
@@ -190,18 +195,33 @@ describe('profile menu (NAV-03)', () => {
     await user.click(
       await screen.findByRole('button', { name: ru['shell.profileMenu'] }),
     );
-    await user.keyboard('{ArrowDown}');
-
-    const firstItem = screen.getByRole('menu', {
-      name: ru['shell.profileMenu'],
-    }).querySelector('a');
-    expect(firstItem).toHaveFocus();
+    const menu = screen.getByRole('menu', { name: ru['shell.profileMenu'] });
+    const items = Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+    // Общий Menu фокусирует первый пункт при открытии; стрелки/Home/End ходят по кругу.
+    expect(items[0]).toHaveFocus();
 
     await user.keyboard('{ArrowDown}');
-    const items = screen
-      .getByRole('menu', { name: ru['shell.profileMenu'] })
-      .querySelectorAll('a, button');
     expect(items[1]).toHaveFocus();
+    await user.keyboard('{End}');
+    expect(items[items.length - 1]).toHaveFocus();
+    await user.keyboard('{Home}');
+    expect(items[0]).toHaveFocus();
+  });
+
+  it('closes the profile menu on an outside click', async () => {
+    const user = userEvent.setup();
+    renderAt('/projects', clientWith(vi.fn().mockResolvedValue(undefined)));
+
+    await user.click(
+      await screen.findByRole('button', { name: ru['shell.profileMenu'] }),
+    );
+    expect(
+      screen.getByRole('menu', { name: ru['shell.profileMenu'] }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('main'));
+    expect(
+      screen.queryByRole('menu', { name: ru['shell.profileMenu'] }),
+    ).not.toBeInTheDocument();
   });
 
   it('logs out through the real logout() and lands on /login', async () => {
@@ -250,5 +270,90 @@ describe('honest placeholders', () => {
       await screen.findByText(ru['go.pulseNotConnected']),
     ).toBeInTheDocument();
     expect(screen.queryByTestId('overview-placeholder')).not.toBeInTheDocument();
+  });
+});
+
+describe('shell chrome (UX-01.5.4.2)', () => {
+  const project = makeProject({ id: 'p1', name: 'Альфа', description: 'Первый' });
+
+  function shellClient() {
+    return makeApi({
+      listProjects: vi.fn().mockResolvedValue([project]),
+      getProject: vi.fn().mockResolvedValue(project),
+      listTasks: vi.fn().mockResolvedValue([]),
+      listDocuments: vi.fn().mockResolvedValue([]),
+    });
+  }
+
+  it('groups global sections separately from the project list', async () => {
+    renderAt('/projects/p1/board', shellClient());
+
+    const nav = await screen.findByRole('navigation', { name: ru['nav.primary'] });
+    expect(within(nav).getByText(ru['shell.globalSection'])).toBeInTheDocument();
+    const projects = await screen.findByTestId('sidebar-projects');
+    expect(within(projects).getByText(ru['shell.projectsLabel'])).toBeInTheDocument();
+  });
+
+  it('shows design-system breadcrumbs for global routes', async () => {
+    renderAt('/projects', shellClient());
+
+    const crumbs = await screen.findByRole('navigation', {
+      name: ru['shell.breadcrumbs'],
+    });
+    expect(within(crumbs).getByRole('link', { name: ru['app.name'] })).toHaveAttribute(
+      'href',
+      '/',
+    );
+    expect(within(crumbs).getByText(ru['nav.projects'])).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+  });
+
+  it('shows project breadcrumbs with a link back to the project overview', async () => {
+    renderAt('/projects/p1/board', shellClient());
+
+    const crumbs = await screen.findByRole('navigation', {
+      name: ru['shell.breadcrumbs'],
+    });
+    expect(within(crumbs).getByRole('link', { name: 'Альфа' })).toHaveAttribute(
+      'href',
+      '/projects/p1/overview',
+    );
+    expect(within(crumbs).getByText(ru['nav.board'])).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+  });
+
+  it('renders the connection status through the design-system indicator', async () => {
+    renderAt('/projects', shellClient());
+    await screen.findByRole('navigation', { name: ru['shell.breadcrumbs'] });
+
+    const indicator = document.querySelector('.ds-status-indicator');
+    expect(indicator).not.toBeNull();
+    expect(indicator).toHaveAttribute('role', 'status');
+    expect(indicator).toHaveTextContent(ru['realtime.offline']);
+  });
+
+  it('opens and closes the mobile sidebar from the top bar', async () => {
+    const user = userEvent.setup();
+    renderAt('/projects', shellClient());
+
+    const toggle = await screen.findByRole('button', { name: ru['shell.menu'] });
+    expect(toggle).toHaveAttribute('aria-controls', 'app-sidebar');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+    await user.click(toggle);
+    expect(
+      screen.getByRole('button', { name: ru['shell.closeMenu'] }),
+    ).toHaveAttribute('aria-expanded', 'true');
+    expect(document.getElementById('app-sidebar')).toHaveClass('is-open');
+
+    await user.keyboard('{Escape}');
+    expect(
+      screen.getByRole('button', { name: ru['shell.menu'] }),
+    ).toHaveAttribute('aria-expanded', 'false');
+    expect(document.getElementById('app-sidebar')).not.toHaveClass('is-open');
   });
 });

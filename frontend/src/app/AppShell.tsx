@@ -5,7 +5,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { NavLink, Link, useLocation } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { describeApiError } from '../api/errors';
 import { useApiClient, useAuth } from '../auth/AuthProvider';
 import { useI18n } from '../i18n';
@@ -17,16 +17,28 @@ import {
 } from '../realtime/EventStreamProvider';
 import { useTheme } from '../theme/ThemeProvider';
 import {
-  Avatar,
-  BrandLogo,
-  IconButton,
-  IconPlus,
   cx,
   IconLanguage,
   IconMenu,
+  IconOverview,
+  IconPlus,
+  IconProjects,
+  IconTasks,
   IconTheme,
 } from '../shared/ui';
 import { DASHA_PORTRAIT } from '../shared/ui/portraits';
+import {
+  Alert,
+  Avatar,
+  Breadcrumbs,
+  Button,
+  IconButton,
+  NavItem,
+  NavSection,
+  StatusIndicator,
+  type BreadcrumbItem,
+} from '../shared/ds';
+import { BrandLogo } from '../shared/ui';
 import { ProfileMenu } from './ProfileMenu';
 import { resolveProjectSection } from './ProjectPicker';
 import { ProjectsProvider, useProjects } from './ProjectsProvider';
@@ -46,9 +58,19 @@ import {
 } from './storage';
 
 const TOP_ITEMS = [
-  { to: '/', labelKey: 'nav.home', end: true },
-  { to: '/my-work', labelKey: 'nav.myWork', end: false },
-  { to: '/projects', labelKey: 'nav.projects', end: true },
+  { to: '/', labelKey: 'nav.home', end: true, icon: <IconOverview size={16} /> },
+  {
+    to: '/my-work',
+    labelKey: 'nav.myWork',
+    end: false,
+    icon: <IconTasks size={16} />,
+  },
+  {
+    to: '/projects',
+    labelKey: 'nav.projects',
+    end: true,
+    icon: <IconProjects size={16} />,
+  },
 ] as const;
 
 /** Подписи маршрутов проекта для хлебных крошек (PRJ-01.2: 8 вкладок + старые адреса). */
@@ -103,7 +125,24 @@ function statusKey(status: StreamStatus) {
   return 'realtime.offline' as const;
 }
 
-function useBreadcrumbs(): { rootLabel: string; sectionLabel: string } {
+function statusTone(status: StreamStatus): 'online' | 'pending' | 'offline' {
+  if (status === 'online') {
+    return 'online';
+  }
+  if (status === 'connecting' || status === 'reconnecting') {
+    return 'pending';
+  }
+  return 'offline';
+}
+
+function isTopItemActive(pathname: string, to: string, end: boolean): boolean {
+  if (end) {
+    return pathname === to;
+  }
+  return pathname === to || pathname.startsWith(`${to}/`);
+}
+
+function useBreadcrumbs(): { items: BreadcrumbItem[] } {
   const { t } = useI18n();
   const { projects } = useProjects();
   const { pathname } = useLocation();
@@ -113,15 +152,22 @@ function useBreadcrumbs(): { rootLabel: string; sectionLabel: string } {
     const project = projects.find((entry) => entry.id === projectId);
     const sectionLabelKey = section ? PROJECT_SECTION_LABELS[section] : undefined;
     return {
-      rootLabel: project?.name ?? projectId,
-      sectionLabel: t(sectionLabelKey ?? 'nav.projectOverview'),
+      items: [
+        {
+          label: project?.name ?? projectId,
+          to: `/projects/${projectId}/overview`,
+        },
+        { label: t(sectionLabelKey ?? 'nav.projectOverview') },
+      ],
     };
   }
 
   const match = GLOBAL_SECTIONS.find((entry) => entry.pattern.test(pathname));
   return {
-    rootLabel: t('app.name'),
-    sectionLabel: match ? t(match.labelKey) : t('app.name'),
+    items: [
+      { label: t('app.name'), to: '/' },
+      { label: match ? t(match.labelKey) : t('app.name') },
+    ],
   };
 }
 
@@ -166,15 +212,9 @@ function StopBanner() {
   }
 
   return (
-    <div className="notice stop-banner" role="status">
-      <strong>{t('stop.banner')}</strong>
-      {stopReason ? (
-        <span>
-          {' '}
-          {t('stop.bannerReason')}: {stopReason}
-        </span>
-      ) : null}
-    </div>
+    <Alert tone="warning" title={t('stop.banner')} className="ds-shell-stop">
+      {stopReason ? `${t('stop.bannerReason')}: ${stopReason}` : undefined}
+    </Alert>
   );
 }
 
@@ -184,17 +224,17 @@ function DashaButton() {
   const chatVisible = chatOpen && !entity;
 
   return (
-    <button
-      type="button"
-      className="icon-button dasha-btn"
+    <Button
+      variant="secondary"
+      className="ds-shell-dasha"
       onClick={() => (chatVisible ? closeChat() : openChat())}
       aria-label={t('shell.openDasha')}
       title={t('shell.openDasha')}
       aria-expanded={chatVisible}
+      icon={<Avatar name={t('shell.dasha')} size={24} portrait={DASHA_PORTRAIT} />}
     >
-      <Avatar name={t('shell.dasha')} size={30} portrait={DASHA_PORTRAIT} />
       <span aria-hidden="true">{t('shell.dasha')}</span>
-    </button>
+    </Button>
   );
 }
 
@@ -207,48 +247,48 @@ function SidebarProjects(props: {
   const active = projects.filter((project) => !project.archived);
 
   return (
-    <div className="side-projects" data-testid="sidebar-projects">
-      <div className="side-label row between">
-        <span>{t('shell.projectsLabel')}</span>
-        <Link
-          className="icon-button side-add"
-          to="/projects?create=1"
-          onClick={props.onNavigate}
-          aria-label={t('projects.new')}
-          title={t('projects.new')}
-        >
-          <IconPlus size={14} />
-        </Link>
-      </div>
-      <nav aria-label={t('shell.projectsList')}>
-        {active.map((project) => (
-          <NavLink
-            key={project.id}
-            to={`/projects/${project.id}`}
-            end
+    <div className="ds-shell-projects" data-testid="sidebar-projects">
+      <NavSection
+        title={t('shell.projectsLabel')}
+        action={
+          <Link
+            className="ds-icon-btn ds-icon-btn--ghost ds-icon-btn--sm"
+            to="/projects?create=1"
             onClick={props.onNavigate}
-            className={({ isActive }) =>
-              cx(
-                'nav project-link',
-                (isActive || project.id === props.projectId) && 'active',
-              )
-            }
-            title={project.name}
+            aria-label={t('projects.new')}
+            title={t('projects.new')}
           >
-            <span className="project-initial" aria-hidden="true">
-              {project.name.slice(0, 1).toUpperCase()}
-            </span>
-            <span className="grow">{project.name}</span>
-          </NavLink>
-        ))}
-      </nav>
-      <Link
-        className="nav project-archive"
-        to="/projects?filter=archive"
-        onClick={props.onNavigate}
+            <IconPlus size={14} />
+          </Link>
+        }
       >
-        {t('shell.projectsArchive')}
-      </Link>
+        <nav
+          aria-label={t('shell.projectsList')}
+          className="ds-shell-project-list"
+        >
+          {active.map((project) => (
+            <NavItem
+              key={project.id}
+              to={`/projects/${project.id}`}
+              icon={
+                <span className="ds-nav-initial" aria-hidden="true">
+                  {project.name.slice(0, 1).toUpperCase()}
+                </span>
+              }
+              label={project.name}
+              title={project.name}
+              active={project.id === props.projectId}
+              onClick={props.onNavigate}
+            />
+          ))}
+        </nav>
+        <NavItem
+          className="ds-shell-archive-link"
+          to="/projects?filter=archive"
+          label={t('shell.projectsArchive')}
+          onClick={props.onNavigate}
+        />
+      </NavSection>
     </div>
   );
 }
@@ -260,28 +300,30 @@ function Sidebar(props: {
 }) {
   const { t } = useI18n();
   const { error } = useProjects();
+  const { pathname } = useLocation();
 
   return (
     <aside
       id="app-sidebar"
-      className={cx('side', props.open && 'open')}
+      className={cx('ds-shell-side', props.open && 'is-open')}
     >
-      <div className="brand">
-        <BrandLogo variant="horizontal" className="brand-full" />
-        <BrandLogo variant="mark" className="brand-compact" />
+      <div className="ds-shell-brand">
+        <BrandLogo variant="horizontal" className="ds-shell-brand-full" />
+        <BrandLogo variant="mark" className="ds-shell-brand-mark" />
       </div>
-      <nav aria-label={t('nav.primary')}>
-        {TOP_ITEMS.map((item) => (
-          <NavLink
-            key={item.to}
-            to={item.to}
-            end={item.end}
-            onClick={props.onNavigate}
-            className={({ isActive }) => cx('nav', isActive && 'active')}
-          >
-            {t(item.labelKey)}
-          </NavLink>
-        ))}
+      <nav aria-label={t('nav.primary')} className="ds-shell-nav">
+        <NavSection title={t('shell.globalSection')}>
+          {TOP_ITEMS.map((item) => (
+            <NavItem
+              key={item.to}
+              to={item.to}
+              icon={item.icon}
+              label={t(item.labelKey)}
+              active={isTopItemActive(pathname, item.to, item.end)}
+              onClick={props.onNavigate}
+            />
+          ))}
+        </NavSection>
       </nav>
       {props.projectId ? (
         <SidebarProjects
@@ -290,9 +332,9 @@ function Sidebar(props: {
         />
       ) : null}
       {error ? (
-        <div className="alert-banner" role="alert">
+        <Alert tone="warning">
           {t('shell.projectsError')} {error}
-        </div>
+        </Alert>
       ) : null}
       <ProfileMenu />
     </aside>
@@ -307,7 +349,7 @@ function ShellFrame({ children }: { children: ReactNode }) {
   const { projectId: pathProjectId } = resolveProjectSection(location.pathname);
   const { projects, loading: projectsLoading } = useProjects();
   const { chatOpen, chatPinned, entity, expanded } = useContextPanel();
-  const { rootLabel, sectionLabel } = useBreadcrumbs();
+  const { items: crumbs } = useBreadcrumbs();
 
   const [sideOpen, setSideOpen] = useState(false);
 
@@ -376,9 +418,9 @@ function ShellFrame({ children }: { children: ReactNode }) {
 
   const chatDocked = chatOpen && chatPinned;
   const shellClass = cx(
-    'shell',
-    chatDocked && 'chat-docked',
-    chatDocked && expanded && !entity && 'chat-expanded',
+    'ds-shell',
+    chatDocked && 'is-chat-docked',
+    chatDocked && expanded && !entity && 'is-chat-expanded',
   );
 
   return (
@@ -390,15 +432,15 @@ function ShellFrame({ children }: { children: ReactNode }) {
           onNavigate={() => setSideOpen(false)}
         />
         <div
-          className={cx('overlay', sideOpen && 'open')}
+          className={cx('ds-shell-overlay', sideOpen && 'is-open')}
           onClick={() => setSideOpen(false)}
           aria-hidden="true"
         />
-        <div className="main">
-          <header className="top">
-            <div className="row grow">
+        <div className="ds-shell-main">
+          <header className="ds-shell-top">
+            <div className="ds-shell-top-left">
               <IconButton
-                className="side-toggle"
+                className="ds-shell-menu-toggle"
                 label={sideOpen ? t('shell.closeMenu') : t('shell.menu')}
                 aria-expanded={sideOpen}
                 aria-controls="app-sidebar"
@@ -406,49 +448,38 @@ function ShellFrame({ children }: { children: ReactNode }) {
               >
                 <IconMenu size={17} />
               </IconButton>
-              <span className="top-brand">
+              <span className="ds-shell-top-brand">
                 <BrandLogo variant="mark" />
               </span>
-              <div className="crumbs">
-                <span className="crumb">{rootLabel}</span>
-                <span className="sep" aria-hidden="true">
-                  /
-                </span>
-                <span className="crumb current">{sectionLabel}</span>
-              </div>
+              <Breadcrumbs
+                items={crumbs}
+                ariaLabel={t('shell.breadcrumbs')}
+                className="ds-shell-crumbs"
+              />
             </div>
-            <div className="controls">
-              <span
-                className={`stream-status stream-${status}`}
-                role="status"
-                aria-label={t(statusKey(status))}
+            <div className="ds-shell-controls">
+              <StatusIndicator
+                tone={statusTone(status)}
+                label={t(statusKey(status))}
                 title={t(statusKey(status))}
-              >
-                <span className="stream-dot" aria-hidden="true" />
-                <span className="stream-label">{t(statusKey(status))}</span>
-              </span>
+                className="ds-shell-status"
+              />
               <IconButton
+                className="ds-shell-icon-text"
                 label={t('topbar.languageToggle')}
                 onClick={toggleLang}
               >
                 <IconLanguage size={16} />
                 <span aria-hidden="true">{lang.toUpperCase()}</span>
               </IconButton>
-              <IconButton
-                label={t('topbar.themeToggle')}
-                onClick={toggleTheme}
-              >
+              <IconButton label={t('topbar.themeToggle')} onClick={toggleTheme}>
                 <IconTheme size={16} />
               </IconButton>
               <DashaButton />
             </div>
           </header>
-          <main className="content">
-            {flashKey ? (
-              <div className="notice" role="status">
-                {t(flashKey)}
-              </div>
-            ) : null}
+          <main className="ds-shell-content">
+            {flashKey ? <Alert tone="info">{t(flashKey)}</Alert> : null}
             <StopBanner />
             {children}
           </main>

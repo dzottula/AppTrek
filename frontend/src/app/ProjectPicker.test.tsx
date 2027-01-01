@@ -3,6 +3,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { I18nProvider } from '../i18n';
+import { ru } from '../i18n/ru';
 import { makeProject } from '../test-utils';
 import { ProjectPicker } from './ProjectPicker';
 
@@ -38,7 +39,9 @@ describe('ProjectPicker', () => {
   it('switches the project and keeps the current section', async () => {
     renderPicker();
     const user = userEvent.setup();
-    await user.click(screen.getByRole('button', { name: 'Альфа' }));
+    await user.click(
+      screen.getByRole('button', { name: ru['shell.switchProject'] }),
+    );
     await user.click(await screen.findByRole('button', { name: 'Бета' }));
     expect(screen.getByTestId('location-probe')).toHaveTextContent(
       '/projects/p2/knowledge',
@@ -48,7 +51,9 @@ describe('ProjectPicker', () => {
   it('does not switch the project when a subscriber cancels apptrek:before-navigate', async () => {
     renderPicker();
     const user = userEvent.setup();
-    await user.click(screen.getByRole('button', { name: 'Альфа' }));
+    await user.click(
+      screen.getByRole('button', { name: ru['shell.switchProject'] }),
+    );
     const seen: string[] = [];
     const canceller = (event: Event) => {
       seen.push((event as CustomEvent<{ to: string }>).detail.to);
@@ -64,6 +69,9 @@ describe('ProjectPicker', () => {
         '/projects/p1/knowledge',
       );
       expect(screen.getByRole('button', { name: 'Бета' })).toBeInTheDocument();
+      expect(
+        screen.getByRole('dialog', { name: ru['shell.switchProject'] }),
+      ).toBeInTheDocument();
 
       // Without a canceling subscriber the same click switches as before.
       window.removeEventListener('apptrek:before-navigate', canceller);

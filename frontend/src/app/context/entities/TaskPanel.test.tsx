@@ -149,12 +149,12 @@ describe('task entity route and drawer', () => {
     await user.click(
       screen.getByRole('button', { name: ru['shell.expandPanel'] }),
     );
-    expect(drawer).toHaveClass('full');
+    expect(drawer).toHaveClass('ds-drawer--expanded');
     await screen.findByRole('heading', { name: /Task one/ });
     await user.click(
       screen.getByRole('button', { name: ru['shell.collapsePanel'] }),
     );
-    expect(drawer).not.toHaveClass('full');
+    expect(drawer).not.toHaveClass('ds-drawer--expanded');
     expect(
       screen.getByRole('heading', { name: /Task one/ }),
     ).toBeInTheDocument();

@@ -101,67 +101,6 @@ small,
   outline-offset: 2px;
 }
 
-/* === Каркас оболочки ===================================================== */
-
-.shell {
-  display: grid;
-  grid-template-columns: var(--sb-w, 235px) minmax(0, 1fr);
-  grid-template-areas: 'side main';
-  grid-template-rows: minmax(0, 1fr);
-  min-height: 100vh;
-  min-width: 0;
-}
-
-.shell.chat-docked {
-  grid-template-columns: var(--sb-w, 235px) minmax(0, 1fr) min(460px, 40vw);
-  grid-template-areas:
-    'side main chat'
-    'side main chat';
-}
-
-.shell.chat-docked.chat-expanded {
-  grid-template-columns: var(--sb-w, 235px) minmax(0, 1fr) min(680px, 55vw);
-}
-
-.side {
-  grid-area: side;
-  grid-row: 1 / -1;
-  position: sticky;
-  top: 0;
-  height: 100vh;
-  background: var(--side);
-  border-right: 1px solid var(--line);
-  padding: 18px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  z-index: 30;
-  overflow-y: auto;
-}
-
-.main {
-  grid-area: main;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  min-height: 100vh;
-}
-
-.chat-dock {
-  grid-area: chat;
-  grid-row: 1 / -1;
-  min-width: 0;
-  min-height: 0;
-  border-left: 1px solid var(--line);
-  background: var(--surface);
-  display: flex;
-  flex-direction: column;
-}
-
-.overlay {
-  display: none;
-}
-
 .brand {
   font-size: 24px;
   font-weight: 800;
@@ -172,73 +111,12 @@ small,
   white-space: nowrap;
 }
 
-.logo {
-  background: var(--accent);
-  color: var(--on);
-  display: inline-grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
-  margin-right: 8px;
-  flex: none;
-  font-size: 18px;
-  font-weight: 800;
-}
-
 /* === Фирменный логотип (UX-BRAND-01) ===================================== */
 
 .brand-logo {
   display: block;
   height: auto;
   flex: none;
-}
-
-/* Sidebar: горизонтальный логотип на широком desktop (235px), знак —
-   при сужении до 170px. */
-.brand .brand-full {
-  width: 172px;
-}
-
-.brand .brand-compact {
-  display: none;
-  width: 34px;
-}
-
-/* Компактный знак в мобильной шапке рядом с кнопкой меню. */
-.top-brand {
-  display: none;
-}
-
-.top-brand .brand-logo-mark {
-  width: 34px;
-}
-
-@media (max-width: 800px) {
-  .brand .brand-full {
-    display: none;
-  }
-
-  .brand .brand-compact {
-    display: block;
-  }
-}
-
-@media (max-width: 530px) {
-  .top-brand {
-    display: inline-flex;
-    align-items: center;
-  }
-
-  /* Мобильный drawer показывает горизонтальный логотип, как на desktop:
-     компактный знак на ≤530px живёт в шапке. */
-  .side .brand .brand-full {
-    display: block;
-  }
-
-  .side .brand .brand-compact {
-    display: none;
-  }
 }
 
 /* Гостевая шапка: горизонтальный логотип вместо текстовой заглушки. */
@@ -256,36 +134,6 @@ small,
   width: min(340px, 100%);
 }
 
-.nav {
-  /* <a> по умолчанию inline: без блока width:100% не действует, и пункты
-     навигации слипаются в строку. Каждый пункт — отдельная строка. */
-  display: block;
-  text-align: left;
-  border: 0;
-  background: transparent;
-  padding: 9px 10px;
-  color: var(--muted);
-  width: 100%;
-  border-radius: 9px;
-}
-
-.nav:hover,
-.nav:focus-visible {
-  text-decoration: underline;
-  text-underline-offset: 4px;
-  color: var(--ink);
-}
-
-.nav.active {
-  background: var(--sel);
-  color: var(--accent);
-  font-weight: 700;
-}
-
-.nav.active:hover {
-  color: var(--accent);
-}
-
 .section {
   font-size: 10px;
   letter-spacing: 1.2px;
@@ -293,110 +141,6 @@ small,
   color: var(--muted);
   margin: 14px 8px 3px;
 }
-
-.profile {
-  margin-top: auto;
-  position: relative;
-}
-
-.menu {
-  display: none;
-  position: absolute;
-  bottom: 100%;
-  left: 0;
-  right: 0;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  padding: 6px;
-  box-shadow: var(--shadow-menu);
-  z-index: 40;
-}
-
-.profile:hover .menu,
-.profile:focus-within .menu,
-.profile.pinned .menu {
-  display: block;
-}
-
-.profile-btn {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  text-align: left;
-  padding: 8px 10px;
-}
-
-.profile-btn .who {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.profile-btn .who b {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.top {
-  height: 64px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 10px;
-  padding: 0 24px;
-  border-bottom: 1px solid var(--line);
-  background: var(--side);
-  position: sticky;
-  top: 0;
-  z-index: 20;
-}
-
-.top .row {
-  min-width: 0;
-}
-
-.content {
-  padding: 26px;
-  max-width: 1500px;
-  /* Только горизонтальное центрирование: margin:auto во flex-колонке .main
-     центрировал бы короткие страницы ещё и по вертикали. */
-  margin: 0 auto;
-  width: 100%;
-  min-width: 0;
-}
-
-.crumbs {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--muted);
-  font-size: 13px;
-  white-space: nowrap;
-}
-
-.crumbs .crumb {
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.crumbs .crumb.current {
-  color: var(--ink);
-  font-weight: 600;
-}
-
-.crumbs .sep {
-  color: var(--muted);
-  flex: none;
-}
-
-/* Элементы управления в верхней строке */
 
 .controls {
   display: flex;
@@ -416,18 +160,6 @@ small,
   border: 1px solid var(--line);
   border-radius: 9px;
   background: var(--surface);
-}
-
-.top .side-toggle {
-  display: none;
-}
-
-.dasha-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 10px 4px 4px;
-  border-radius: 999px;
 }
 
 /* === Утилиты раскладки =================================================== */
@@ -739,85 +471,6 @@ small,
 
 .proposal-desc {
   overflow-wrap: anywhere;
-}
-
-/* === Контекстная панель ================================================== */
-
-.drawer {
-  position: fixed;
-  right: 0;
-  top: 64px;
-  bottom: 0;
-  width: min(460px, 100%);
-  background: var(--surface);
-  border-left: 1px solid var(--line);
-  z-index: 25;
-  box-shadow: var(--shadow-left);
-  display: flex;
-  flex-direction: column;
-}
-
-.drawer.full {
-  width: calc(100% - var(--sb-w, 235px));
-}
-
-/* Сущность при закреплённом чате занимает основную рабочую область. */
-.drawer.entity-main {
-  left: var(--sb-w, 235px);
-  right: min(460px, 40vw);
-  width: auto;
-  box-shadow: none;
-  border-right: 1px solid var(--line);
-}
-
-.drawer.entity-main.full {
-  left: 0;
-  width: auto;
-}
-
-.shell.chat-expanded ~ .drawer.entity-main {
-  right: min(680px, 55vw);
-}
-
-.drawerhead {
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--line);
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.drawerhead .actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.drawerbody {
-  padding: 18px;
-  overflow: auto;
-  flex: 1;
-  min-height: 0;
-}
-
-.chat-pin {
-  display: inline-grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  padding: 0;
-}
-
-.chat-pin.active {
-  background: var(--sel);
-  color: var(--accent);
-  border-color: var(--accent);
-}
-
-.chat-pin svg {
-  vertical-align: middle;
 }
 
 .chat-scroll {
@@ -1187,78 +840,6 @@ summary {
   text-align: center;
 }
 
-/* Переключатель проекта */
-
-.projectpicker {
-  position: relative;
-  margin: 10px 0 4px;
-}
-
-.projectpicker > button {
-  width: 100%;
-  text-align: left;
-}
-
-.projectpicker .selected-project {
-  font-weight: 700;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.projectpop {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  right: 0;
-  width: auto;
-  max-width: 100%;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  box-shadow: var(--shadow-pop);
-  padding: 9px;
-  z-index: 45;
-}
-
-.projectpop[hidden] {
-  display: none;
-}
-
-.projectpop input {
-  width: 100%;
-}
-
-.projectpop .nav {
-  display: block;
-}
-
-.project-option {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.project-option .nav {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.fav-toggle {
-  background: transparent;
-  border: 0;
-  padding: 4px;
-  color: var(--muted);
-  flex: none;
-}
-
-.fav-toggle.on {
-  color: var(--warn);
-}
-
 /* === Диалоги ============================================================== */
 
 .modal-overlay {
@@ -1451,40 +1032,6 @@ summary {
   border-color: var(--danger);
 }
 
-/* === Поток событий и баннеры ============================================= */
-
-.stream-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  font-size: 12px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.stream-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--muted);
-}
-
-.stream-online .stream-dot {
-  background: var(--green);
-}
-
-.stream-connecting .stream-dot {
-  background: var(--info);
-}
-
-.stream-offline .stream-dot,
-.stream-reconnecting .stream-dot {
-  background: var(--warn);
-}
-
 .notice {
   padding: 12px 14px;
   border: 1px dashed var(--line);
@@ -1496,22 +1043,6 @@ summary {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
-}
-
-.stop-banner {
-  margin-bottom: 14px;
-  border-style: solid;
-  border-color: var(--warn);
-  color: var(--ink);
-  background: color-mix(in srgb, var(--warn) 12%, transparent);
-}
-
-.alert-banner {
-  border-style: solid;
-  border-color: var(--warn);
-  color: var(--ink);
-  background: color-mix(in srgb, var(--warn) 12%, transparent);
-  overflow-wrap: anywhere;
 }
 
 /* === Адаптивность ======================================================== */
@@ -1533,65 +1064,7 @@ summary {
   }
 }
 
-@media (max-width: 900px) {
-  .shell.chat-docked {
-    grid-template-columns: var(--sb-w, 235px) minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) auto;
-    grid-template-areas:
-      'side main'
-      'side chat';
-  }
-
-  .shell.chat-docked.chat-expanded {
-    grid-template-columns: var(--sb-w, 235px) minmax(0, 1fr);
-  }
-
-  .chat-dock {
-    grid-row: auto;
-    border-left: 0;
-    border-top: 1px solid var(--line);
-    max-height: 55vh;
-  }
-
-  .drawer.entity-main {
-    left: 0;
-    right: 0;
-    bottom: 45%;
-    border-right: 0;
-    box-shadow: var(--shadow-left);
-  }
-}
-
 @media (max-width: 800px) {
-  .shell {
-    grid-template-columns: 170px minmax(0, 1fr);
-  }
-
-  .shell.chat-docked {
-    grid-template-columns: 170px minmax(0, 1fr);
-  }
-
-  .shell.chat-docked.chat-expanded {
-    grid-template-columns: 170px minmax(0, 1fr);
-  }
-
-  .side {
-    padding: 10px 6px;
-  }
-
-  .brand {
-    font-size: 19px;
-    margin: 0 6px 12px;
-  }
-
-  .top {
-    padding: 0 10px;
-  }
-
-  .content {
-    padding: 14px;
-  }
-
   .metrics,
   .split {
     grid-template-columns: 1fr 1fr;
@@ -1601,72 +1074,12 @@ summary {
     grid-template-columns: 1fr;
   }
 
-  .drawer.full {
-    width: 100%;
-  }
-
   .overview-columns {
     grid-template-columns: 1fr;
-  }
-
-  .metrics {
-    grid-template-columns: 1fr 1fr;
   }
 }
 
 @media (max-width: 530px) {
-  .shell {
-    display: block;
-  }
-
-  .shell.chat-docked {
-    display: flex;
-    flex-direction: column;
-  }
-
-  .side {
-    position: fixed;
-    inset: 0 auto 0 0;
-    width: min(300px, 86vw);
-    transform: translateX(-100%);
-    transition: transform 0.18s ease;
-    z-index: 45;
-  }
-
-  .side.open {
-    transform: translateX(0);
-    box-shadow: var(--shadow-right);
-  }
-
-  .side .nav {
-    width: auto;
-  }
-
-  .profile {
-    margin-top: auto;
-  }
-
-  .overlay.open {
-    display: block;
-    position: fixed;
-    inset: 0;
-    background: var(--overlay);
-    z-index: 40;
-  }
-
-  .top .side-toggle {
-    display: inline-flex;
-  }
-
-  .top {
-    position: sticky;
-  }
-
-  .content {
-    padding: 14px;
-    max-width: none;
-  }
-
   .metrics,
   .split {
     grid-template-columns: 1fr;
@@ -1676,24 +1089,8 @@ summary {
     grid-template-columns: repeat(5, 180px);
   }
 
-  .drawer {
-    top: 0;
-  }
-
-  .drawer.entity-main {
-    bottom: 45%;
-  }
-
-  .chat-dock {
-    max-height: 55vh;
-  }
-
   .compact-team {
     grid-template-columns: 1fr 1fr;
-  }
-
-  .stream-label {
-    display: none;
   }
 }
 
@@ -2635,7 +2032,7 @@ summary {
 }
 
 /* Содержимое панели всегда прокручивается само (одна правая панель). */
-.drawerbody .stack.taskpanel {
+.ds-drawer-body .stack.taskpanel {
   max-width: none;
 }
 
@@ -3116,7 +2513,7 @@ summary {
 /* Развёрнутая панель занимает всё рабочее пространство справа от сайдбара,
    как глобальная .drawer.full. */
 .pm-drawer.expanded {
-  width: calc(100% - var(--sb-w, 235px));
+  width: calc(100% - var(--sidebar-w));
 }
 
 .pm-drawer:focus {
@@ -3722,93 +3119,7 @@ summary {
 }
 
 
-/* PRJ-01.2: каркас карточки проекта, вкладки, обзор и список проектов */
-.side-projects {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-top: 10px;
-  min-height: 0;
-}
-.side-label {
-  padding: 0 8px 4px;
-  font-size: 11px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-.side-projects nav {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-height: 42vh;
-  overflow-y: auto;
-  scrollbar-width: thin;
-}
-.project-link {
-  gap: 8px;
-}
-.project-initial {
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  background: var(--sel);
-  color: var(--accent);
-  font-size: 11px;
-  font-weight: 600;
-  flex: none;
-}
-.project-link.active .project-initial {
-  background: var(--accent);
-  color: var(--on);
-}
-.project-archive {
-  color: var(--muted);
-}
-.project-layout {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  min-width: 0;
-}
-.project-header {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.project-header h1 {
-  margin: 0;
-}
-.project-tabs {
-  display: flex;
-  gap: 18px;
-  border-bottom: 1px solid var(--line);
-  overflow-x: auto;
-  scrollbar-width: thin;
-}
-.project-tab {
-  padding: 8px 0 10px;
-  border-bottom: 2px solid transparent;
-  color: var(--muted);
-  text-decoration: none;
-  white-space: nowrap;
-}
-.project-tab:hover,
-.project-tab:focus-visible {
-  color: var(--ink);
-}
-.project-tab.active {
-  border-bottom-color: var(--accent);
-  color: var(--accent);
-  font-weight: 600;
-}
-.project-workspace {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
+/* PRJ-01.2: шкала задач проекта (каркас карточки проекта и вкладки — в design-system.css) */
 .task-bar {
   display: flex;
   gap: 3px;
@@ -3849,9 +3160,6 @@ summary {
 @media (max-width: 700px) {
   .task-counts {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-  .project-tabs {
-    gap: 12px;
   }
 }
 
@@ -3946,15 +3254,6 @@ summary {
 
 
 /* PRJ-01.6: вкладка «Идеи» и поднавигация «Плана работ» */
-.plan-subnav {
-  display: flex;
-  gap: 6px;
-  margin-top: 8px;
-  border-bottom: 1px solid var(--line);
-}
-.plan-subnav .project-tab {
-  font-size: 0.92rem;
-}
 .ideas-page .idea-metrics {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));

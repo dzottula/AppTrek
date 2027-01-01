@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { Link } from 'react-router-dom';
 import { cx } from '../ui/cx';
 import { markEscapeHandled } from './useModal';
 
@@ -18,7 +19,13 @@ export interface MenuItem {
   icon?: ReactNode;
   danger?: boolean;
   disabled?: boolean;
-  onSelect: () => void;
+  /** Текущий маршрут пункта-ссылки (aria-current="page" и подсветка). */
+  active?: boolean;
+  /** Внутренний маршрут SPA: пункт рендерится ссылкой react-router. */
+  to?: string;
+  /** Внешняя/обычная ссылка. */
+  href?: string;
+  onSelect?: () => void;
 }
 
 export interface MenuProps {
@@ -30,6 +37,8 @@ export interface MenuProps {
   align?: 'start' | 'end';
   className?: string;
   triggerClassName?: string;
+  /** Ширина слоя, px. */
+  width?: number;
   disabled?: boolean;
 }
 
@@ -37,7 +46,7 @@ export interface MenuProps {
  * Popover-меню (role="menu"): кнопка-триггер с aria-haspopup/aria-expanded,
  * пункты role="menuitem" с roving-фокусом (стрелки, Home/End), Escape
  * закрывает верхний слой и возвращает фокус на триггер, клик снаружи и
- * прокрутка закрывают меню. Слой рендерится порталом с fixed-позицией.
+ * прокрутка страницы закрывают меню. Слой рендерится порталом с fixed-позицией.
  */
 export function Menu({
   label,
@@ -46,6 +55,7 @@ export function Menu({
   align = 'end',
   className,
   triggerClassName,
+  width,
   disabled,
 }: MenuProps) {
   const [open, setOpen] = useState(false);
@@ -81,7 +91,7 @@ export function Menu({
     left = Math.max(8, Math.min(left, window.innerWidth - menuRect.width - 8));
     // pos выставляется один раз на открытие; эффект не перезапускается от pos.
     setPos({ top, left });
-    const first = menuEl.querySelector<HTMLButtonElement>(
+    const first = menuEl.querySelector<HTMLElement>(
       '[role="menuitem"]:not([disabled])',
     );
     first?.focus();
@@ -109,28 +119,36 @@ export function Menu({
       close(false);
     };
     const onViewportChange = () => close(false);
+    const onScroll = (event: Event) => {
+      // Прокрутка внутри самого слоя (длинное меню) его не закрывает.
+      const target = event.target;
+      if (target instanceof Node && menuRef.current?.contains(target)) {
+        return;
+      }
+      close(false);
+    };
     document.addEventListener('keydown', onKeyDown, true);
     document.addEventListener('mousedown', onPointerDown);
     window.addEventListener('resize', onViewportChange);
-    window.addEventListener('scroll', onViewportChange, true);
+    window.addEventListener('scroll', onScroll, true);
     return () => {
       document.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('mousedown', onPointerDown);
       window.removeEventListener('resize', onViewportChange);
-      window.removeEventListener('scroll', onViewportChange, true);
+      window.removeEventListener('scroll', onScroll, true);
     };
   }, [open, close]);
 
   const handleMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const nodes = Array.from(
-      menuRef.current?.querySelectorAll<HTMLButtonElement>(
+      menuRef.current?.querySelectorAll<HTMLElement>(
         '[role="menuitem"]:not([disabled])',
       ) ?? [],
     );
     if (nodes.length === 0) {
       return;
     }
-    const index = nodes.indexOf(document.activeElement as HTMLButtonElement);
+    const index = nodes.indexOf(document.activeElement as HTMLElement);
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       nodes[(index + 1) % nodes.length].focus();
@@ -147,6 +165,29 @@ export function Menu({
       close(false);
     }
   };
+
+  const select = (item: MenuItem) => {
+    close(false);
+    item.onSelect?.();
+  };
+
+  const itemClass = (item: MenuItem) =>
+    cx(
+      'ds-menu-item',
+      item.danger && 'ds-menu-item--danger',
+      item.active && 'is-active',
+    );
+
+  const itemBody = (item: MenuItem) => (
+    <>
+      {item.icon ? (
+        <span className="ds-menu-item-icon" aria-hidden="true">
+          {item.icon}
+        </span>
+      ) : null}
+      <span className="ds-menu-item-label">{item.label}</span>
+    </>
+  );
 
   return (
     <span className={cx('ds-menu-wrap', className)}>
@@ -180,31 +221,56 @@ export function Menu({
               style={{
                 top: pos?.top ?? 0,
                 left: pos?.left ?? 0,
+                width: width ? `${width}px` : undefined,
                 visibility: pos ? 'visible' : 'hidden',
               }}
               onKeyDown={handleMenuKeyDown}
             >
-              {items.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="menuitem"
-                  tabIndex={-1}
-                  disabled={item.disabled}
-                  className={cx('ds-menu-item', item.danger && 'ds-menu-item--danger')}
-                  onClick={() => {
-                    close(false);
-                    item.onSelect();
-                  }}
-                >
-                  {item.icon ? (
-                    <span className="ds-menu-item-icon" aria-hidden="true">
-                      {item.icon}
-                    </span>
-                  ) : null}
-                  <span className="ds-menu-item-label">{item.label}</span>
-                </button>
-              ))}
+              {items.map((item) => {
+                if (item.to) {
+                  return (
+                    <Link
+                      key={item.id}
+                      role="menuitem"
+                      tabIndex={-1}
+                      to={item.to}
+                      className={itemClass(item)}
+                      aria-current={item.active ? 'page' : undefined}
+                      onClick={() => select(item)}
+                    >
+                      {itemBody(item)}
+                    </Link>
+                  );
+                }
+                if (item.href) {
+                  return (
+                    <a
+                      key={item.id}
+                      role="menuitem"
+                      tabIndex={-1}
+                      href={item.href}
+                      className={itemClass(item)}
+                      aria-current={item.active ? 'page' : undefined}
+                      onClick={() => select(item)}
+                    >
+                      {itemBody(item)}
+                    </a>
+                  );
+                }
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="menuitem"
+                    tabIndex={-1}
+                    disabled={item.disabled}
+                    className={itemClass(item)}
+                    onClick={() => select(item)}
+                  >
+                    {itemBody(item)}
+                  </button>
+                );
+              })}
             </div>,
             document.body,
           )
@@ -222,6 +288,15 @@ export interface PopoverProps {
   triggerClassName?: string;
   /** Ширина слоя, px. */
   width?: number;
+  /**
+   * Управляемое состояние слоя. Не задано — компонент сам помнит открытость.
+   * Контроль нужен там, где слой должен остаться открытым после действия
+   * внутри (например, отменённый переход в выборе проекта).
+   */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  /** Сфокусировать первый элемент ввода внутри слоя при открытии. */
+  initialFocus?: boolean;
 }
 
 /**
@@ -237,20 +312,40 @@ export function Popover({
   className,
   triggerClassName,
   width,
+  open: controlledOpen,
+  onOpenChange,
+  initialFocus,
 }: PopoverProps) {
-  const [open, setOpen] = useState(false);
+  const [innerOpen, setInnerOpen] = useState(false);
+  const open = controlledOpen ?? innerOpen;
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const layerRef = useRef<HTMLDivElement>(null);
   const layerId = useId();
 
-  const close = useCallback((restoreFocus: boolean) => {
-    setOpen(false);
-    setPos(null);
-    if (restoreFocus) {
-      triggerRef.current?.focus();
-    }
-  }, []);
+  const setOpen = useCallback(
+    (next: boolean) => {
+      if (controlledOpen === undefined) {
+        setInnerOpen(next);
+      }
+      onOpenChange?.(next);
+    },
+    [controlledOpen, onOpenChange],
+  );
+
+  const close = useCallback(
+    (restoreFocus: boolean) => {
+      setPos(null);
+      if (controlledOpen === undefined) {
+        setInnerOpen(false);
+      }
+      onOpenChange?.(false);
+      if (restoreFocus) {
+        triggerRef.current?.focus();
+      }
+    },
+    [controlledOpen, onOpenChange],
+  );
 
   useLayoutEffect(() => {
     if (!open) {
@@ -270,7 +365,13 @@ export function Popover({
     let left = align === 'start' ? rect.left : rect.right - layerRect.width;
     left = Math.max(8, Math.min(left, window.innerWidth - layerRect.width - 8));
     setPos({ top, left });
-  }, [open, align]);
+    if (initialFocus) {
+      const first = layerEl.querySelector<HTMLElement>(
+        'input:not([disabled]), [role="menuitem"]:not([disabled]), button:not([disabled])',
+      );
+      first?.focus();
+    }
+  }, [open, align, initialFocus]);
 
   useEffect(() => {
     if (!open) {
@@ -292,15 +393,23 @@ export function Popover({
       close(false);
     };
     const onViewportChange = () => close(false);
+    const onScroll = (event: Event) => {
+      // Прокрутка списка внутри поповера его не закрывает.
+      const target = event.target;
+      if (target instanceof Node && layerRef.current?.contains(target)) {
+        return;
+      }
+      close(false);
+    };
     document.addEventListener('keydown', onKeyDown, true);
     document.addEventListener('mousedown', onPointerDown);
     window.addEventListener('resize', onViewportChange);
-    window.addEventListener('scroll', onViewportChange, true);
+    window.addEventListener('scroll', onScroll, true);
     return () => {
       document.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('mousedown', onPointerDown);
       window.removeEventListener('resize', onViewportChange);
-      window.removeEventListener('scroll', onViewportChange, true);
+      window.removeEventListener('scroll', onScroll, true);
     };
   }, [open, close]);
 
@@ -315,6 +424,12 @@ export function Popover({
         aria-controls={open ? layerId : undefined}
         aria-label={label}
         onClick={() => (open ? close(false) : setOpen(true))}
+        onKeyDown={(event) => {
+          if (event.key === 'ArrowDown' && !open) {
+            event.preventDefault();
+            setOpen(true);
+          }
+        }}
       >
         {trigger}
       </button>

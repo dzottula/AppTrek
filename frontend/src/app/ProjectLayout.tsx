@@ -1,8 +1,8 @@
 import { useEffect } from 'react';
-import { Link, NavLink, Outlet, useLocation, useParams } from 'react-router-dom';
+import { Outlet, useLocation, useParams } from 'react-router-dom';
 import { useI18n } from '../i18n';
 import type { TranslationKey } from '../i18n/ru';
-import { Avatar, cx } from '../shared/ui';
+import { Avatar, LinkTabs, StatusBadge } from '../shared/ds';
 import { useProjects } from './ProjectsProvider';
 import {
   isProjectSection,
@@ -32,8 +32,8 @@ export const PLAN_WORKSPACE_SECTIONS: readonly string[] = ['plan', 'board'];
 
 /**
  * Единый каркас карточки проекта: компактная общая шапка и вкладки
- * с устойчивыми URL. Каждая вкладка рендерится в Outlet на всё рабочее
- * пространство.
+ * с устойчивыми URL (`LinkTabs` дизайн-системы: `<nav>` + `aria-current`).
+ * Каждая вкладка рендерится в Outlet на всё рабочее пространство.
  */
 export function ProjectLayout() {
   const { projectId } = useParams<{ projectId: string }>();
@@ -52,14 +52,19 @@ export function ProjectLayout() {
 
   const project = projects.find((entry) => entry.id === projectId);
   const inPlanWorkspace = section !== null && PLAN_WORKSPACE_SECTIONS.includes(section);
+  const activeTab = inPlanWorkspace
+    ? 'plan'
+    : section && PROJECT_TABS.some((tab) => tab.key === section)
+      ? section
+      : '';
 
   return (
-    <div className="project-layout" data-testid="project-layout">
-      <header className="project-header">
-        <div className="row between wrap">
-          <div className="row">
+    <div className="ds-project-layout" data-testid="project-layout">
+      <header className="ds-project-header">
+        <div className="ds-project-header-row">
+          <div className="ds-project-title">
             <Avatar name={project?.name ?? projectId ?? ''} size={38} />
-            <div>
+            <div className="ds-project-title-text">
               <h1>{project?.name ?? projectId}</h1>
               {section === 'overview' && project?.description ? (
                 <p className="muted">{project.description}</p>
@@ -67,56 +72,43 @@ export function ProjectLayout() {
             </div>
           </div>
           {project ? (
-            <span className="chip">
+            <StatusBadge tone={project.archived ? 'neutral' : 'success'}>
               {project.archived
                 ? t('project.status.archived')
                 : t('project.status.active')}
-            </span>
+            </StatusBadge>
           ) : null}
         </div>
-        <nav
-          className="project-tabs"
-          aria-label={t('projectTab.aria')}
-          data-testid="project-tabs"
-        >
-          {PROJECT_TABS.map((tab) => {
-            const active =
-              tab.key === section ||
-              (tab.key === 'plan' && inPlanWorkspace);
-            return (
-              <Link
-                key={tab.key}
-                to={`/projects/${projectId}/${tab.key}`}
-                className={cx('project-tab', active && 'active')}
-                aria-current={active ? 'page' : undefined}
-              >
-                {t(tab.labelKey)}
-              </Link>
-            );
-          })}
-        </nav>
+        <LinkTabs
+          ariaLabel={t('projectTab.aria')}
+          value={activeTab}
+          items={PROJECT_TABS.map((tab) => ({
+            id: tab.key,
+            label: t(tab.labelKey),
+            to: `/projects/${projectId}/${tab.key}`,
+          }))}
+        />
         {inPlanWorkspace ? (
-          <nav
-            className="plan-subnav"
-            aria-label={t('plan.subnavAria')}
-            data-testid="plan-subnav"
-          >
-            <NavLink
-              to={`/projects/${projectId}/plan`}
-              className={({ isActive }) => cx('project-tab', isActive && 'active')}
-            >
-              {t('plan.subnavPlan')}
-            </NavLink>
-            <NavLink
-              to={`/projects/${projectId}/board`}
-              className={({ isActive }) => cx('project-tab', isActive && 'active')}
-            >
-              {t('plan.subnavTasks')}
-            </NavLink>
-          </nav>
+          <LinkTabs
+            className="ds-project-subnav"
+            ariaLabel={t('plan.subnavAria')}
+            value={section === 'board' ? 'board' : 'plan'}
+            items={[
+              {
+                id: 'plan',
+                label: t('plan.subnavPlan'),
+                to: `/projects/${projectId}/plan`,
+              },
+              {
+                id: 'board',
+                label: t('plan.subnavTasks'),
+                to: `/projects/${projectId}/board`,
+              },
+            ]}
+          />
         ) : null}
       </header>
-      <div className="project-workspace">
+      <div className="ds-project-workspace">
         <Outlet />
       </div>
     </div>

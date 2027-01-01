@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
 import { Avatar } from './Avatar';
 import { Alert, Card, Metric } from './Card';
 import { Checkbox } from './Checkbox';
@@ -121,16 +122,32 @@ describe('NavItem', () => {
     await user.click(screen.getByRole('button', { name: 'Лог' }));
     expect(onClick).toHaveBeenCalledTimes(1);
   });
+
+  it('renders an SPA link with aria-current for the internal route', () => {
+    render(
+      <MemoryRouter>
+        <NavItem to="/projects/p1" label="Альфа" active title="Альфа" />
+      </MemoryRouter>,
+    );
+    const link = screen.getByRole('link', { name: 'Альфа' });
+    expect(link).toHaveAttribute('href', '/projects/p1');
+    expect(link).toHaveAttribute('aria-current', 'page');
+    expect(link).toHaveAttribute('title', 'Альфа');
+    expect(link).toHaveClass('ds-nav-item', 'is-active');
+  });
 });
 
 describe('NavSection', () => {
-  it('renders an optional title', () => {
+  it('renders an optional title and header action', () => {
     render(
-      <NavSection title="Проекты">
+      <NavSection title="Проекты" action={<button type="button">Создать</button>}>
         <NavItem label="Alpha" />
       </NavSection>,
     );
     expect(screen.getByText('Проекты')).toHaveClass('ds-nav-section-title');
+    expect(
+      screen.getByRole('button', { name: 'Создать' }).closest('.ds-nav-section-action'),
+    ).not.toBeNull();
   });
 });
 

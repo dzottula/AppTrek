@@ -1,5 +1,4 @@
-import { useState, type MouseEvent, type ReactNode } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useState, type ReactNode } from 'react';
 import { Avatar, IconButton, NavItem, NavSection, SearchInput, Tag } from '../shared/ds';
 import { BrandLogo } from '../shared/ui';
 import {
@@ -29,26 +28,8 @@ const DEMO_USER = {
 };
 
 export function DemoShell({ active, title, actions, children }: DemoShellProps) {
-  const navigate = useNavigate();
   const { toggleTheme } = useTheme();
   const [query, setQuery] = useState('');
-
-  // Ссылки сайдбара ведут на демо-маршруты как SPA-переходы; «#» не прыгает.
-  const handleNavClick = (event: MouseEvent<HTMLElement>) => {
-    const anchor = (event.target as HTMLElement).closest('a');
-    if (!anchor) {
-      return;
-    }
-    const href = anchor.getAttribute('href');
-    if (href === '#') {
-      event.preventDefault();
-      return;
-    }
-    if (href && href.startsWith('/ui-kit')) {
-      event.preventDefault();
-      navigate(href);
-    }
-  };
 
   return (
     <div className="kit-demo">
@@ -56,40 +37,36 @@ export function DemoShell({ active, title, actions, children }: DemoShellProps) 
         <div className="kit-demo-brand">
           <BrandLogo variant="horizontal" />
         </div>
-        <nav
-          className="kit-demo-nav"
-          aria-label="Навигация демо-проекта"
-          onClick={handleNavClick}
-        >
+        <nav className="kit-demo-nav" aria-label="Навигация демо-проекта">
           <NavSection title="Проект">
             <NavItem
               icon={<IconOverview size={16} />}
               label="Обзор проекта"
-              href="/ui-kit/overview"
+              to="/ui-kit/overview"
               active={active === 'overview'}
             />
             <NavItem
               icon={<IconTasks size={16} />}
               label="Задачи"
-              href="/ui-kit/tasks"
+              to="/ui-kit/tasks"
               active={active === 'tasks'}
               count="8"
             />
             <NavItem
               icon={<IconTeam size={16} />}
               label="Команда"
-              href="/ui-kit/team"
+              to="/ui-kit/team"
               active={active === 'team'}
             />
             <NavItem
               icon={<IconSettings size={16} />}
               label="Настройки"
-              href="/ui-kit/settings"
+              to="/ui-kit/settings"
               active={active === 'settings'}
             />
           </NavSection>
           <NavSection title="Общее">
-            <NavItem icon={<IconProjects size={16} />} label="Проекты" href="#" />
+            <NavItem icon={<IconProjects size={16} />} label="Проекты" />
             <NavItem icon={<IconStatistics size={16} />} label="Статистика" />
           </NavSection>
         </nav>

@@ -110,9 +110,12 @@ describe('context panel (CTX-01…04)', () => {
     // Сырой id остаётся в data-атрибутах, но не показывается в шапке:
     // там только локализованный тип сущности.
     expect(drawer).toHaveAttribute('data-entity-id', 't1');
-    const head = drawer.querySelector('.drawerhead') as HTMLElement;
+    const head = drawer.querySelector('.ds-drawer-head') as HTMLElement;
     expect(within(head).queryByText('t1')).not.toBeInTheDocument();
     expect(head).toHaveTextContent(ru['entity.task']);
+    // Немодальная панель: рабочая область доступна, фокус не запирается.
+    expect(drawer).not.toHaveAttribute('aria-modal');
+    expect(drawer).toHaveAttribute('data-entity-id', 't1');
 
     await user.click(screen.getByRole('button', { name: 'closeEntity' }));
     expect(await screen.findByTestId('chat-drawer')).toBeInTheDocument();
@@ -164,7 +167,7 @@ describe('context panel (CTX-01…04)', () => {
 
     expect(screen.getByTestId('chat-dock')).toBeInTheDocument();
     const entity = screen.getByTestId('entity-drawer');
-    expect(entity).toHaveClass('entity-main');
+    expect(entity).toHaveClass('ds-drawer--entity-main');
 
     await user.click(screen.getByRole('button', { name: 'closeEntity' }));
     expect(screen.getByTestId('chat-dock')).toBeInTheDocument();
@@ -178,12 +181,14 @@ describe('context panel (CTX-01…04)', () => {
     await user.click(screen.getByRole('button', { name: 'openChat' }));
     await user.click(screen.getByRole('button', { name: 'openEntity' }));
     await user.click(screen.getByRole('button', { name: 'toggleExpand' }));
-    expect(screen.getByTestId('entity-drawer')).toHaveClass('full');
+    expect(screen.getByTestId('entity-drawer')).toHaveClass('ds-drawer--expanded');
     expect(screen.getByTestId('entity-drawer')).toBeInTheDocument();
 
     await user.keyboard('{Escape}');
     // First Escape collapses the expanded panel.
-    expect(screen.getByTestId('entity-drawer')).not.toHaveClass('full');
+    expect(screen.getByTestId('entity-drawer')).not.toHaveClass(
+      'ds-drawer--expanded',
+    );
     expect(screen.getByTestId('entity-drawer')).toBeInTheDocument();
 
     await user.keyboard('{Escape}');

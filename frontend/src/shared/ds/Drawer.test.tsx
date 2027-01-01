@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Button } from './Button';
 import { Drawer } from './Drawer';
@@ -58,5 +58,41 @@ describe('Drawer', () => {
     await user.click(screen.getByRole('button', { name: 'Закрыть' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(opener).toHaveFocus();
+  });
+});
+
+describe('Drawer: немодальная панель и шапка с действиями', () => {
+  it('renders a non-modal side panel without overlay, aria-modal and focus capture', () => {
+    render(
+      <>
+        <button type="button">Снаружи</button>
+        <Drawer
+          open
+          modal={false}
+          onClose={vi.fn()}
+          title="Задача"
+          actions={<button type="button">Развернуть</button>}
+        >
+          <input aria-label="Поле" />
+        </Drawer>
+      </>,
+    );
+    const panel = screen.getByRole('complementary', { name: 'Задача' });
+    expect(panel).toHaveClass('ds-drawer', 'ds-drawer--panel');
+    expect(panel).not.toHaveAttribute('aria-modal');
+    expect(document.querySelector('.ds-overlay')).toBeNull();
+    expect(within(panel).getByRole('button', { name: 'Развернуть' })).toBeInTheDocument();
+    expect(within(panel).getByRole('button', { name: 'Закрыть' })).toBeInTheDocument();
+    // Рабочая область остаётся доступной: фокус не перехвачен при открытии.
+    const outside = screen.getByRole('button', { name: 'Снаружи' });
+    outside.focus();
+    expect(outside).toHaveFocus();
+  });
+
+  it('supports the expanded state and can hide the built-in close button', () => {
+    render(<Drawer open modal={false} expanded hideClose title="Чат" onClose={vi.fn()} />);
+    const panel = screen.getByRole('complementary', { name: 'Чат' });
+    expect(panel).toHaveClass('ds-drawer--expanded');
+    expect(screen.queryByRole('button', { name: 'Закрыть' })).toBeNull();
   });
 });

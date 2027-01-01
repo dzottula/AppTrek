@@ -1,15 +1,14 @@
 import { useEffect } from 'react';
 import { useI18n } from '../../i18n';
-import { Avatar, Button, EmptyState, IconButton } from '../../shared/ui';
+import { Avatar, Button, EmptyState } from '../../shared/ds';
 import { DASHA_PORTRAIT } from '../../shared/ui/portraits';
-import {
-  IconClose,
-  IconCollapse,
-  IconExpand,
-  IconPin,
-} from '../../shared/ui';
 import { useContextPanel } from './ContextPanelProvider';
 
+/**
+ * Содержимое чата Даши: прокручиваемая лента и композер. Шапку панели
+ * (заголовок, закрепление, разворачивание, закрытие) рисует оболочка —
+ * `ChatDock` или `Drawer` контекстной панели.
+ */
 export function DashaChatPanel() {
   const { t } = useI18n();
   const {
@@ -18,11 +17,6 @@ export function DashaChatPanel() {
     chatScrollRef,
     restoreChatScroll,
     rememberChatScroll,
-    closeChat,
-    togglePin,
-    chatPinned,
-    toggleExpand,
-    expanded,
   } = useContextPanel();
 
   // Restore the scroll position saved before the chat was displaced by an
@@ -37,30 +31,8 @@ export function DashaChatPanel() {
 
   return (
     <>
-      <div className="drawerhead">
-        <b>{t('shell.dashaChat')}</b>
-        <div className="actions">
-          <IconButton
-            className={chatPinned ? 'chat-pin active' : 'chat-pin'}
-            label={chatPinned ? t('shell.unpinChat') : t('shell.pinChat')}
-            aria-pressed={chatPinned}
-            onClick={togglePin}
-          >
-            <IconPin size={16} />
-          </IconButton>
-          <IconButton
-            label={expanded ? t('shell.collapsePanel') : t('shell.expandPanel')}
-            onClick={toggleExpand}
-          >
-            {expanded ? <IconCollapse size={16} /> : <IconExpand size={16} />}
-          </IconButton>
-          <IconButton label={t('common.close')} onClick={closeChat}>
-            <IconClose size={16} />
-          </IconButton>
-        </div>
-      </div>
       <div
-        className="drawerbody chat-scroll"
+        className="chat-scroll"
         ref={chatScrollRef}
         onScroll={(event) => rememberChatScroll(event.currentTarget.scrollTop)}
       >
@@ -71,7 +43,7 @@ export function DashaChatPanel() {
             <small>{t('shell.dashaChat')}</small>
           </div>
         </div>
-        <EmptyState description={t('shell.chatEmpty')} />
+        <EmptyState title={t('shell.chatEmpty')} />
       </div>
       <div className="chat-compose">
         <textarea

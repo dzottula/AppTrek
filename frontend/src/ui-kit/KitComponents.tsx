@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import {
   Alert,
   Avatar,
+  Breadcrumbs,
   Button,
   Card,
   Checkbox,
@@ -368,10 +369,28 @@ function DialogDemo() {
 
 function DrawerDemo() {
   const [open, setOpen] = useState(false);
+  const [panelOpen, setPanelOpen] = useState(false);
 
   return (
     <>
       <Button onClick={() => setOpen(true)}>Открыть панель</Button>
+      <Button onClick={() => setPanelOpen(true)}>Открыть немодальную панель</Button>
+      <Drawer
+        open={panelOpen}
+        modal={false}
+        title="AT-102 · Контекстная панель"
+        onClose={() => setPanelOpen(false)}
+        actions={
+          <IconButton label="Развернуть панель" size="sm">
+            <IconPlus size={14} />
+          </IconButton>
+        }
+      >
+        <p className="ds-kit-note">
+          Немодальная панель (modal=false): без затемнения и focus trap —
+          рабочая область остаётся доступной, фокус не перехватывается.
+        </p>
+      </Drawer>
       <Drawer
         open={open}
         title="AT-102 · Согласовать модель данных"
@@ -541,6 +560,14 @@ function ExtendedDemo() {
         <StatusIndicator tone="pending" label="Подключение…" />
         <StatusIndicator tone="offline" label="Нет соединения" />
       </div>
+      <p className="ds-kit-sub">Breadcrumbs</p>
+      <Breadcrumbs
+        ariaLabel="Хлебные крошки (демо)"
+        items={[
+          { label: 'AppTrek', href: '#extended' },
+          { label: 'Настройки' },
+        ]}
+      />
 
       <p className="ds-kit-sub">SettingsActionBar</p>
       <SettingsActionBar
@@ -827,7 +854,14 @@ export function KitComponents() {
       <section className="ds-kit-section" id="nav">
         <h2 className="ds-kit-h2">Навигационные элементы</h2>
         <div className="kit-nav-demo">
-          <NavSection title="Проект">
+          <NavSection
+            title="Проект"
+            action={
+              <IconButton label="Создать проект" size="sm">
+                <IconPlus size={14} />
+              </IconButton>
+            }
+          >
             <NavItem
               icon={<IconOverview size={16} />}
               label="Обзор"
@@ -844,6 +878,15 @@ export function KitComponents() {
             <NavItem icon={<IconSettings size={16} />} label="Настройки" />
           </NavSection>
         </div>
+        <p className="ds-kit-sub">Breadcrumbs</p>
+        <Breadcrumbs
+          ariaLabel="Хлебные крошки (демо)"
+          items={[
+            { label: 'AppTrek', href: '#nav' },
+            { label: 'Альфа', href: '#nav' },
+            { label: 'Задачи' },
+          ]}
+        />
         <p className="ds-kit-sub">Tabs</p>
         <TabsDemo />
       </section>

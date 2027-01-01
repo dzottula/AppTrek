@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
+import { Breadcrumbs } from './Breadcrumbs';
 import { ConfirmDialog } from './ConfirmDialog';
 import { FilterChip } from './FilterChip';
 import { LinkButton } from './LinkButton';
@@ -329,5 +330,97 @@ describe('Menu внутри диалога (Escape слоями)', () => {
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Меню' })).toHaveFocus();
+  });
+});
+
+describe('Breadcrumbs', () => {
+  it('renders a labelled nav with ordered items, current level and route links', () => {
+    render(
+      <MemoryRouter>
+        <Breadcrumbs
+          ariaLabel="Хлебные крошки"
+          items={[
+            { label: 'AppTrek', to: '/' },
+            { label: 'Альфа', to: '/projects/p1/overview' },
+            { label: 'Задачи' },
+          ]}
+        />
+      </MemoryRouter>,
+    );
+    const nav = screen.getByRole('navigation', { name: 'Хлебные крошки' });
+    expect(nav.querySelectorAll('li')).toHaveLength(3);
+    expect(within(nav).getByRole('link', { name: 'AppTrek' })).toHaveAttribute(
+      'href',
+      '/',
+    );
+    const current = within(nav).getByText('Задачи');
+    expect(current).toHaveAttribute('aria-current', 'page');
+    expect(current.tagName).toBe('SPAN');
+  });
+
+  it('renders nothing without items', () => {
+    const { container } = render(<Breadcrumbs ariaLabel="Пусто" items={[]} />);
+    expect(container.querySelector('nav')).toBeNull();
+  });
+});
+
+describe('Menu: пункты-ссылки', () => {
+  it('renders route and external links as menuitems, marks the active route and selects with keyboard', async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    render(
+      <MemoryRouter>
+        <Menu
+          label="Профиль"
+          trigger={<span>Меню</span>}
+          items={[
+            { id: 'p', to: '/profile', active: true, label: 'Профиль' },
+            { id: 't', to: '/team', label: 'Команда' },
+            { id: 'e', href: 'https://example.org', label: 'Сайт' },
+            { id: 'l', label: 'Выйти', onSelect },
+          ]}
+        />
+      </MemoryRouter>,
+    );
+    await user.click(screen.getByRole('button', { name: 'Профиль' }));
+    const menu = screen.getByRole('menu', { name: 'Профиль' });
+    const items = within(menu).getAllByRole('menuitem');
+    expect(items).toHaveLength(4);
+    expect(items[0]).toHaveAttribute('href', '/profile');
+    expect(items[0]).toHaveAttribute('aria-current', 'page');
+    expect(items[0]).toHaveClass('is-active');
+    expect(items[2]).toHaveAttribute('href', 'https://example.org');
+    await user.keyboard('{ArrowDown}');
+    await user.keyboard('{ArrowDown}');
+    await user.keyboard('{ArrowDown}');
+    expect(items[3]).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+  });
+});
+
+describe('Popover: управляемый слой и начальный фокус', () => {
+  it('focuses the first input when opened and reports closing to the controlled owner', async () => {
+    const user = userEvent.setup();
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      return (
+        <Popover
+          label="Слой"
+          trigger={<span>Триггер</span>}
+          open={open}
+          onOpenChange={setOpen}
+          initialFocus
+        >
+          <input aria-label="Поиск" />
+        </Popover>
+      );
+    }
+    render(<Harness />);
+    const input = await screen.findByRole('textbox', { name: 'Поиск' });
+    expect(input).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 });
