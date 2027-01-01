@@ -30,6 +30,34 @@ export const SECRETARY_ACTIVE_STATUSES: SecretaryTurn['status'][] = [
   'running',
 ];
 
+/**
+ * KNOW-04.2 (§1): формулировки причин хода Даши. Код совпадает с общими
+ * кодами стратегических ходов, но смысл секретарский (например
+ * stale_assignment — «секретарь переназначен»), поэтому описывается своей
+ * таблицей поверх общего describeReason.
+ */
+const SECRETARY_TURN_REASON_KEYS: Record<string, TranslationKey> = {
+  turn_stopped: 'secretary.reason.turn_stopped',
+  max_steps: 'secretary.reason.max_steps',
+  budget_exceeded: 'secretary.reason.budget_exceeded',
+  model_unavailable: 'secretary.reason.model_unavailable',
+  config_disabled: 'secretary.reason.config_disabled',
+  delegation_revoked: 'secretary.reason.delegation_revoked',
+  stale_assignment: 'secretary.reason.stale_assignment',
+  membership_revoked: 'secretary.reason.membership_revoked',
+  context_overflow: 'secretary.reason.context_overflow',
+  worker_interrupted: 'secretary.reason.worker_interrupted',
+};
+
+const describeTurnReason = (
+  code: string | null | undefined,
+  t: (key: TranslationKey) => string,
+): string => {
+  if (!code) return '';
+  const key = SECRETARY_TURN_REASON_KEYS[code];
+  return key ? t(key) : describeReason(code, t);
+};
+
 export interface SecretaryChatModelInput {
   channel: SecretaryChannel;
   /**
@@ -49,6 +77,8 @@ export interface SecretaryChatModelInput {
   onLoadOlder: () => void;
   onOpenTeam: () => void;
   onRetry?: () => void;
+  /** KNOW-04.2: остановка активного хода; без обработчика кнопка Stop не рисуется. */
+  onStop?: () => void;
 }
 
 const ROLE_KEYS: Record<string, TranslationKey> = {
@@ -141,15 +171,63 @@ export function buildSecretaryChatModel(input: SecretaryChatModelInput): ChatMod
     };
   });
 
-  const activity: ChatActivityItem[] = channel.turns
-    .filter((turn) => turn.status !== 'completed')
-    .map((turn) => ({
+  /**
+   * Ходы канала — и в работе, и завершённые (KNOW-04.2 §8): активные
+   * показывают кнопку Stop, blocked — причину, completed — итог анализа.
+   */
+  const activity: ChatActivityItem[] = channel.turns.map((turn) => {
+    if (turn.status === 'blocked') {
+      return {
+        id: turn.id,
+        label:
+          turn.reason === 'turn_stopped'
+            ? t('secretary.status.stopped')
+            : t('secretary.status.blocked'),
+        reason: describeTurnReason(turn.reason, t) || null,
+        tone: 'blocked',
+        busy: false,
+      };
+    }
+    if (turn.status === 'completed') {
+      return {
+        id: turn.id,
+        label: t('secretary.status.analysisDone'),
+        reason:
+          turn.proposals_created > 0
+            ? t('secretary.status.proposalsCreated').replace(
+                '{count}',
+                String(turn.proposals_created),
+              )
+            : t('secretary.status.noChanges'),
+        busy: false,
+      };
+    }
+    // queued/running: пока сервер не зафиксировал остановку, ход ещё идёт.
+    const stopping = turn.stop_requested;
+    return {
       id: turn.id,
-      label: t(SECRETARY_STATUS_KEYS[turn.status]),
-      reason: turn.reason ? describeReason(turn.reason, t) : null,
-      tone: turn.status === 'blocked' ? 'blocked' : 'progress',
-      busy: SECRETARY_ACTIVE_STATUSES.includes(turn.status),
-    }));
+      label: stopping
+        ? t('secretary.status.stopping')
+        : turn.status === 'queued'
+          ? t('secretary.status.queued')
+          : t('secretary.status.running'),
+      reason: stopping ? null : describeTurnReason(turn.reason, t) || null,
+      tone: 'progress',
+      busy: !stopping,
+      actions:
+        !stopping && input.onStop
+          ? [
+              {
+                id: 'stop',
+                label: t('secretary.stop'),
+                icon: 'stop',
+                onClick: input.onStop,
+                pending: input.pending,
+              },
+            ]
+          : undefined,
+    };
+  });
 
   const usageTurn = channel.turns
     .slice()
@@ -159,6 +237,10 @@ export function buildSecretaryChatModel(input: SecretaryChatModelInput): ChatMod
   const technical: ChatDetail[] | undefined =
     usageTurn && usage
       ? [
+          {
+            label: t('secretary.usageCalls'),
+            value: usage.calls != null ? String(usage.calls) : '—',
+          },
           {
             label: t('mgchat.tokens'),
             value: `${usage.prompt_tokens ?? '—'} / ${usage.completion_tokens ?? '—'}`,

@@ -8,7 +8,13 @@ import type { SecretaryChannel, SecretaryTurn } from '../api/types';
 import { I18nProvider } from '../i18n';
 import { ThemeProvider } from '../theme/ThemeProvider';
 import { ru } from '../i18n/ru';
-import { makeApi, makeProject, makeSecretaryChannel, testParticipant } from '../test-utils';
+import {
+  makeApi,
+  makeProject,
+  makeSecretaryChannel,
+  makeSecretaryTurn,
+  testParticipant,
+} from '../test-utils';
 
 function renderAt(path: string, client: ReturnType<typeof makeApi>) {
   return render(
@@ -87,7 +93,7 @@ function channel(overrides: Partial<SecretaryChannel> = {}): SecretaryChannel {
 
 const queuedTurn: SecretaryTurn = {
   id: 'sturn1', target: 'secretary', generation: 'g1', status: 'queued',
-  reason: null, can_resume: false, usage: null,
+  reason: null, can_resume: false, stop_requested: false, proposals_created: 0, usage: null,
 };
 
 /** Открывает вкладку «Даша» на знаниях проекта и возвращает userEvent-хелпер. */
@@ -108,6 +114,7 @@ describe('Канал Даши (KNOW-04 этап 3)', () => {
         key: () => 'key-1',
         read,
         send: vi.fn().mockResolvedValue({ message: dashaReply, turns: [] }),
+        stop: vi.fn(),
       },
     }));
     const chat = await screen.findByTestId('secretary-chat');
@@ -127,7 +134,7 @@ describe('Канал Даши (KNOW-04 этап 3)', () => {
     const user = await openDasha(makeApi({
       listProjects: vi.fn().mockResolvedValue([project]),
       getProject: vi.fn().mockResolvedValue(project),
-      secretaryChat: { key: () => 'key-1', read, send },
+      secretaryChat: { key: () => 'key-1', read, send, stop: vi.fn() },
     }));
     const chat = await screen.findByTestId('secretary-chat');
     await within(chat).findByText('Решение K-7 зафиксировано в библиотеке');
@@ -154,6 +161,7 @@ describe('Канал Даши (KNOW-04 этап 3)', () => {
         key: () => 'key-1',
         read: vi.fn().mockResolvedValue(channel({ owner: false, is_lead: true })),
         send,
+        stop: vi.fn(),
       },
     }));
     const chat = await screen.findByTestId('secretary-chat');
@@ -173,6 +181,7 @@ describe('Канал Даши (KNOW-04 этап 3)', () => {
         key: () => 'key-1',
         read,
         send: vi.fn().mockResolvedValue({ message: dashaReply, turns: [] }),
+        stop: vi.fn(),
       },
     }));
     await user.click(await screen.findByRole('tab', { name: ru['knowledgeTab.view.dasha'] }));
@@ -207,7 +216,7 @@ describe('Канал Даши (KNOW-04 этап 3)', () => {
     renderAt('/projects/p1/knowledge', makeApi({
       listProjects: vi.fn().mockResolvedValue([project]),
       getProject: vi.fn().mockResolvedValue(project),
-      secretaryChat: { key: () => 'key-1', read, send: vi.fn() },
+      secretaryChat: { key: () => 'key-1', read, send: vi.fn(), stop: vi.fn() },
     }));
     await user.click(await screen.findByRole('tab', { name: ru['knowledgeTab.view.dasha'] }));
     const chat = await screen.findByTestId('secretary-chat');
@@ -231,6 +240,7 @@ describe('Канал Даши (KNOW-04 этап 3)', () => {
         key: () => 'key-1',
         read: vi.fn().mockResolvedValue(channel({ messages: [] })),
         send: vi.fn(),
+        stop: vi.fn(),
       },
     }));
     const chat = await screen.findByTestId('secretary-chat');
@@ -244,7 +254,7 @@ describe('Канал Даши (KNOW-04 этап 3)', () => {
     const user = await openDasha(makeApi({
       listProjects: vi.fn().mockResolvedValue([project]),
       getProject: vi.fn().mockResolvedValue(project),
-      secretaryChat: { key: () => 'key-1', read, send },
+      secretaryChat: { key: () => 'key-1', read, send, stop: vi.fn() },
     }));
     const chat = await screen.findByTestId('secretary-chat');
     await within(chat).findByText('Решение K-7 зафиксировано в библиотеке');
@@ -266,11 +276,143 @@ describe('Канал Даши (KNOW-04 этап 3)', () => {
     const user = await openDasha(makeApi({
       listProjects: vi.fn().mockResolvedValue([project]),
       getProject: vi.fn().mockResolvedValue(project),
-      secretaryChat: { key: () => 'key-1', read, send: vi.fn() },
+      secretaryChat: { key: () => 'key-1', read, send: vi.fn(), stop: vi.fn() },
     }));
     const chat = await screen.findByTestId('secretary-chat');
     await within(chat).findByText('Решение K-7 зафиксировано в библиотеке');
     await user.click(within(chat).getByTestId('chat-older'));
     await waitFor(() => expect(read).toHaveBeenCalledWith('p1', 1));
+  });
+});
+
+describe('Остановка хода и итоги анализа (KNOW-04.2)', () => {
+  it('активный ход running: кнопка «Остановить ход» вызывает stop с поколением хода', async () => {
+    const read = vi.fn().mockResolvedValue(channel({
+      turns: [makeSecretaryTurn({ status: 'running', generation: 'g9' })],
+    }));
+    const stop = vi.fn().mockResolvedValue(
+      makeSecretaryTurn({ status: 'running', generation: 'g9', stop_requested: true }),
+    );
+    const user = await openDasha(makeApi({
+      listProjects: vi.fn().mockResolvedValue([project]),
+      getProject: vi.fn().mockResolvedValue(project),
+      secretaryChat: { key: () => 'key-1', read, send: vi.fn(), stop },
+    }));
+    const chat = await screen.findByTestId('secretary-chat');
+    await within(chat).findByText('Решение K-7 зафиксировано в библиотеке');
+
+    expect(within(chat).getByText(ru['secretary.status.running'])).toBeInTheDocument();
+    await user.click(within(chat).getByRole('button', { name: ru['secretary.stop'] }));
+    await waitFor(() => expect(stop).toHaveBeenCalledTimes(1));
+    expect(stop).toHaveBeenCalledWith('p1', 'sturn1', 'g9');
+  });
+
+  it('stop_requested: подпись «Останавливается…», кнопки Stop нет', async () => {
+    const stop = vi.fn();
+    await openDasha(makeApi({
+      listProjects: vi.fn().mockResolvedValue([project]),
+      getProject: vi.fn().mockResolvedValue(project),
+      secretaryChat: {
+        key: () => 'key-1',
+        read: vi.fn().mockResolvedValue(channel({
+          turns: [makeSecretaryTurn({ status: 'running', stop_requested: true })],
+        })),
+        send: vi.fn(),
+        stop,
+      },
+    }));
+    const chat = await screen.findByTestId('secretary-chat');
+    expect(await within(chat).findByText(ru['secretary.status.stopping'])).toBeInTheDocument();
+    expect(within(chat).queryByRole('button', { name: ru['secretary.stop'] })).not.toBeInTheDocument();
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it('blocked turn_stopped: «Даша остановлена» с причиной; blocked max_steps: лимит шагов', async () => {
+    await openDasha(makeApi({
+      listProjects: vi.fn().mockResolvedValue([project]),
+      getProject: vi.fn().mockResolvedValue(project),
+      secretaryChat: {
+        key: () => 'key-1',
+        read: vi.fn().mockResolvedValue(channel({
+          turns: [
+            makeSecretaryTurn({ id: 'sturn9', status: 'blocked', reason: 'turn_stopped' }),
+            makeSecretaryTurn({ id: 'sturn8', status: 'blocked', reason: 'max_steps' }),
+          ],
+        })),
+        send: vi.fn(),
+        stop: vi.fn(),
+      },
+    }));
+    const chat = await screen.findByTestId('secretary-chat');
+    const stopped = within(chat).getByTestId('chat-activity-sturn9');
+    expect(stopped).toHaveTextContent(ru['secretary.status.stopped']);
+    expect(stopped).toHaveTextContent(ru['secretary.reason.turn_stopped']);
+    const limited = within(chat).getByTestId('chat-activity-sturn8');
+    expect(limited).toHaveTextContent(ru['secretary.status.blocked']);
+    expect(limited).toHaveTextContent(ru['secretary.reason.max_steps']);
+  });
+
+  it('completed: «Анализ завершён», итог — прочерк или количество предложений', async () => {
+    await openDasha(makeApi({
+      listProjects: vi.fn().mockResolvedValue([project]),
+      getProject: vi.fn().mockResolvedValue(project),
+      secretaryChat: {
+        key: () => 'key-1',
+        read: vi.fn().mockResolvedValue(channel({
+          turns: [
+            makeSecretaryTurn({ id: 'sturn1', status: 'completed', proposals_created: 0 }),
+            makeSecretaryTurn({ id: 'sturn2', status: 'completed', proposals_created: 2 }),
+          ],
+        })),
+        send: vi.fn(),
+        stop: vi.fn(),
+      },
+    }));
+    const chat = await screen.findByTestId('secretary-chat');
+    const empty = within(chat).getByTestId('chat-activity-sturn1');
+    expect(empty).toHaveTextContent(ru['secretary.status.analysisDone']);
+    expect(empty).toHaveTextContent(ru['secretary.status.noChanges']);
+    const created = within(chat).getByTestId('chat-activity-sturn2');
+    expect(created).toHaveTextContent(ru['secretary.status.analysisDone']);
+    expect(created)
+      .toHaveTextContent(ru['secretary.status.proposalsCreated'].replace('{count}', '2'));
+  });
+
+  it('usage: в «Деталях» вызовы модели; пустые токены и стоимость — прочерки', async () => {
+    await openDasha(makeApi({
+      listProjects: vi.fn().mockResolvedValue([project]),
+      getProject: vi.fn().mockResolvedValue(project),
+      secretaryChat: {
+        key: () => 'key-1',
+        read: vi.fn().mockResolvedValue(channel({
+          turns: [makeSecretaryTurn({
+            status: 'completed',
+            proposals_created: 1,
+            usage: {
+              calls: 2,
+              status: 'ok',
+              prompt_tokens: null,
+              completion_tokens: null,
+              cost_amount: null,
+              currency: null,
+              cost_unknown: false,
+              latency_ms: null,
+              error_code: null,
+            },
+          })],
+        })),
+        send: vi.fn(),
+        stop: vi.fn(),
+      },
+    }));
+    const chat = await screen.findByTestId('secretary-chat');
+    await within(chat).findByText('Решение K-7 зафиксировано в библиотеке');
+    const technical = within(chat).getByTestId('chat-technical');
+    const calls = within(technical).getByText(ru['secretary.usageCalls']);
+    expect(calls.nextElementSibling).toHaveTextContent('2');
+    const tokens = within(technical).getByText(ru['mgchat.tokens']);
+    expect(tokens.nextElementSibling).toHaveTextContent('— / —');
+    const cost = within(technical).getByText(ru['mgchat.cost']);
+    expect(cost.nextElementSibling).toHaveTextContent('—');
   });
 });

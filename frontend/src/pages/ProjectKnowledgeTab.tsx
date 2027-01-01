@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { useAuth } from '../auth/AuthProvider';
 import { KnowledgeProposals } from '../components/KnowledgeProposals';
 import { SecretaryChat } from '../components/SecretaryChat';
 import { useI18n } from '../i18n';
@@ -17,10 +18,14 @@ type KnowledgeView = 'library' | 'dasha';
  * чата не теряются при переключении; guard'ы библиотеки (история браузера,
  * перехват ссылок, устаревшие ответы) не изменены. Глобальная /knowledge —
  * только библиотека, своего представления «Даша» у неё нет.
+ *
+ * KNOW-04.2: канал Даши и её предложения — только владельцу проекта;
+ * остальные участники видят одну вкладку «Библиотека».
  */
 export function ProjectKnowledgeTab() {
   const { projectId } = useParams<{ projectId: string }>();
   const { t } = useI18n();
+  const { session } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const [view, setView] = useState<KnowledgeView>('library');
   // «Даша» монтируется при первом открытии и остаётся смонтированной.
@@ -28,10 +33,14 @@ export function ProjectKnowledgeTab() {
   const [chatDraft, setChatDraft] = useState('');
   const [refine, setRefine] = useState<{ text: string; nonce: number } | null>(null);
   const [reloadSignal, setReloadSignal] = useState(0);
-  // Deep link «?document=<id>» из предложений Даши: применяется один раз,
+  // Глубокие ссылки «?document=<id>» из предложений Даши: применяется один раз,
   // параметр сразу убирается из адреса, чтобы он не спорил с ручным выбором.
   const [deepLink, setDeepLink] = useState<string | null>(() => searchParams.get('document'));
   const appliedLink = useRef<string | null>(null);
+  // KNOW-04.2 (§5): владелец проекта — единственный, кому доступен канал Даши.
+  const isOwner = !!session?.memberships.some(
+    (m) => m.scope_kind === 'project' && m.scope_id === projectId && m.role === 'owner',
+  );
 
   useEffect(() => {
     const param = searchParams.get('document');
@@ -47,6 +56,9 @@ export function ProjectKnowledgeTab() {
 
   const changeView = (next: string) => {
     if (next === 'dasha') {
+      // Не-владелец остаётся в библиотеке: канал Даши для него не существует
+      // (бэкенд отдаёт 404), монтировать его представление нельзя.
+      if (!isOwner) return;
       setDashaOpened(true);
     }
     setView(next as KnowledgeView);
@@ -54,8 +66,10 @@ export function ProjectKnowledgeTab() {
 
   // «Доработать» (§7.3): запрос не отправляется — текст-заготовка уходит в
   // композер чата, вкладка переключается на «Дашу», поле ввода получает фокус.
+  // guard (KNOW-04.2): без владения проектом доработка невозможна — no-op.
   const handleRefine = useCallback(
     (title: string) => {
+      if (!isOwner) return;
       setDashaOpened(true);
       setView('dasha');
       setRefine((current) => ({
@@ -63,7 +77,7 @@ export function ProjectKnowledgeTab() {
         nonce: (current?.nonce ?? 0) + 1,
       }));
     },
-    [t],
+    [t, isOwner],
   );
 
   const handleChannelChanged = useCallback(() => {
@@ -93,7 +107,8 @@ export function ProjectKnowledgeTab() {
         <Tabs
           tabs={[
             { id: 'library', label: t('knowledgeTab.view.library') },
-            { id: 'dasha', label: t('knowledgeTab.view.dasha') },
+            // Канал Даши виден только владельцу проекта (KNOW-04.2 §5).
+            ...(isOwner ? [{ id: 'dasha', label: t('knowledgeTab.view.dasha') }] : []),
           ]}
           active={view}
           onChange={changeView}

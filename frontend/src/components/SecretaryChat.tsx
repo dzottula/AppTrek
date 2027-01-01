@@ -247,6 +247,18 @@ export function SecretaryChat({
     });
   };
 
+  // KNOW-04.2 (§8): остановка последнего активного хода с его поколением;
+  // busy/pending защищают от повторного нажатия до перечитки канала.
+  const activeTurn = data?.turns
+    .filter(turn => SECRETARY_ACTIVE_STATUSES.includes(turn.status))
+    .slice(-1)[0];
+  const stop = () => {
+    if (!data || !activeTurn || pending) return;
+    void perform(async () => {
+      await client.secretaryChat.stop(projectId, activeTurn.id, activeTurn.generation);
+    });
+  };
+
   const page = cursor === undefined ? data?.before : cursor;
   const timeline = uniqueById([...older, ...(data?.messages ?? [])]);
 
@@ -283,6 +295,7 @@ export function SecretaryChat({
             onLoadOlder,
             onOpenTeam,
             onRetry: () => void pollRef.current(),
+            onStop: stop,
           })}
           testId="secretary-chat"
           showTitle={false}

@@ -6,7 +6,7 @@ import { App } from '../App';
 import { I18nProvider } from '../i18n';
 import { ThemeProvider } from '../theme/ThemeProvider';
 import { ru } from '../i18n/ru';
-import { makeApi, makeDocument, makeProject } from '../test-utils';
+import { makeApi, makeDocument, makeProject, testMe } from '../test-utils';
 
 function renderAt(path: string, client: ReturnType<typeof makeApi>) {
   return render(
@@ -139,4 +139,49 @@ describe('вкладки «Знания»: Библиотека и Даша (KNO
       await within(container).findByRole('heading', { name: 'Паспорт проекта' }),
     ).toBeInTheDocument();
   });
+});
+
+describe('вкладка «Даша» только владельцу (KNOW-04.2 §5)', () => {
+  it.each(['member', 'lead'])(
+    'не-владелец (%s) видит только «Библиотеку»: вкладки «Даша» нет и канал не запрашивается',
+    async (role) => {
+      const secretaryRead = vi.fn();
+      renderAt(
+        '/projects/p1/knowledge',
+        makeApi({
+          getMe: vi.fn().mockResolvedValue({
+            ...testMe,
+            memberships: [{ scope_kind: 'project', scope_id: 'p1', role }],
+          }),
+          listProjects: vi.fn().mockResolvedValue([project]),
+          getProject: vi.fn().mockResolvedValue(project),
+          listDocuments: vi.fn().mockResolvedValue([]),
+          getDocument: vi.fn().mockResolvedValue(null),
+          secretaryChat: {
+            key: () => 'key-1',
+            read: secretaryRead,
+            send: vi.fn(),
+            stop: vi.fn(),
+          },
+        }),
+      );
+      const container = await screen.findByTestId('project-knowledge-tab');
+
+      // Библиотека работает, вкладки «Даша» и её представление отсутствуют.
+      expect(
+        within(container).getByRole('tab', { name: ru['knowledgeTab.view.library'] }),
+      ).toBeInTheDocument();
+      expect(
+        within(container).queryByRole('tab', { name: ru['knowledgeTab.view.dasha'] }),
+      ).not.toBeInTheDocument();
+      expect(
+        within(container).queryByTestId('knowledge-view-dasha'),
+      ).not.toBeInTheDocument();
+      await within(container).findByText(ru['knowledge.empty']);
+
+      // Представление Даши не смонтировано — чтение канала не начиналось.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(secretaryRead).not.toHaveBeenCalled();
+    },
+  );
 });
