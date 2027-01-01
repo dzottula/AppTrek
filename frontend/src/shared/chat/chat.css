@@ -546,13 +546,18 @@ body.apptrek-chat-modal {
   border-color: var(--accent);
 }
 
+/* Высоту поля ведёт JS (useLayoutEffect по value, composerHeightMetrics):
+   одна строка покою, до 8 строк при наборе, дальше внутренняя прокрутка.
+   Жёстких min/max-height нет — они расходились с фактической высотой строки
+   и порождали скроллбар в пустом поле. */
 .apptrek-chat__input {
   display: block;
   width: 100%;
-  min-height: 24px;
-  max-height: 200px;
   margin: 0;
   padding: var(--sp-2) 0;
+  /* min-height: 0 перебивает глобальное `textarea { min-height: 80px }` (styles/app.css):
+     иначе оно растягивает поле покоя; высоту задаёт JS (composerHeightMetrics), не CSS. */
+  min-height: 0;
   border: 0;
   outline: none;
   resize: none;
@@ -561,7 +566,8 @@ body.apptrek-chat-modal {
   font-family: var(--font-sans);
   font-size: var(--text-base);
   line-height: 1.55;
-  overflow-y: auto;
+  overflow-x: hidden;
+  overflow-y: hidden;
 }
 
 /* Фокус поля показывает акцентная рамка композера (:focus-within), а не
@@ -594,11 +600,19 @@ body.apptrek-chat-modal {
   min-width: 0;
 }
 
+/* Инструменты слева забирают свободное пространство: выбор адресата остаётся
+   слева, микрофон и отправка прижаты вправо, микрофон — перед отправкой. */
 .apptrek-chat__composer-tools {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
+  flex: 1 1 auto;
   min-width: 0;
+}
+
+/* Микрофон-заглушка (этап UX-CHAT-02): неактивна, запись не запускает. */
+.apptrek-chat__mic {
+  flex: none;
 }
 
 .apptrek-chat__send {

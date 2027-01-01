@@ -22,6 +22,7 @@ import {
   IconCopy,
   IconExpand,
   IconInfo,
+  IconMic,
   IconMore,
   IconPlay,
   IconStop,
@@ -190,6 +191,33 @@ export function shouldSendOnKeyDown(
     return false;
   }
   return true;
+}
+
+export interface ComposerHeightMetrics {
+  /** Высота поля в пикселях: от одной строки покоя до `maxLines` при наборе. */
+  height: number;
+  /** Контент выше `maxLines` — включаем внутреннюю прокрутку поля. */
+  scrollable: boolean;
+}
+
+/**
+ * Чистый расчёт авто-высоты поля ввода (этап UX-CHAT-02): пустое поле — ровно
+ * одна строка, максимум — `maxLines` (по умолчанию 8), дальше внутренняя
+ * прокрутка. Вынесена без обращения к layout-движку, чтобы юнит-тест проверял
+ * границы числами, а не через jsdom.
+ */
+export function composerHeightMetrics(
+  scrollHeight: number,
+  lineHeight: number,
+  paddingTop: number,
+  paddingBottom: number,
+  maxLines = 8,
+): ComposerHeightMetrics {
+  const padding = paddingTop + paddingBottom;
+  const single = Math.ceil(lineHeight + padding);
+  const max = Math.ceil(lineHeight * maxLines + padding);
+  const height = Math.min(Math.max(Math.max(Math.ceil(scrollHeight), single), single), max);
+  return { height, scrollable: scrollHeight > max };
 }
 
 function parseIso(iso?: string | null): Date | null {
@@ -594,31 +622,76 @@ function Composer({ model, s, inputRef }: ComposerProps) {
   const addressees = model.addressees ?? [];
   const currentAddressee =
     addressees.find((addressee) => addressee.id === model.addresseeId) ?? addressees[0];
+  // Маркер «только что отправляли» — после снятия pending/disabled вернём
+  // фокус в поле. Без cleanup-сброса: в StrictMode эффект выполняется
+  // mount → cleanup → mount, и сброс в cleanup стирал бы маркер.
+  const restoreFocusRef = useRef(false);
 
+  // Авто-высота (этап UX-CHAT-02): одна строка покою, до 8 строк при наборе,
+  // дальше — внутренняя прокрутка. Метрики считает чистая
+  // composerHeightMetrics; компактный режим учитывается сам через
+  // getComputedStyle (другой line-height), без хардкода пикселей.
   useLayoutEffect(() => {
     const el = inputRef.current;
     if (!el) {
       return;
     }
-    if (value === '') {
-      el.style.height = '24px';
+    // На время замера прячем скроллбар: вертикальная полоса сужает
+    // клиентскую ширину и искажает scrollHeight.
+    el.style.overflowY = 'hidden';
+    el.style.height = 'auto';
+    const styles = window.getComputedStyle(el);
+    const lineHeight = Number.parseFloat(styles.lineHeight);
+    const paddingTop = Number.parseFloat(styles.paddingTop);
+    const paddingBottom = Number.parseFloat(styles.paddingBottom);
+    if (!Number.isFinite(lineHeight) || lineHeight <= 0) {
+      // Раскладка недоступна (jsdom): высоту не трогаем, rows={1} даёт одну строку.
       return;
     }
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+    const { height, scrollable } = composerHeightMetrics(
+      el.scrollHeight,
+      lineHeight,
+      Number.isFinite(paddingTop) ? paddingTop : 0,
+      Number.isFinite(paddingBottom) ? paddingBottom : 0,
+    );
+    el.style.height = `${height}px`;
+    el.style.overflowY = scrollable ? 'auto' : 'hidden';
   }, [value, inputRef]);
+
+  // Возврат фокуса после отправки: на время pending поле disabled и браузер
+  // снимает фокус; когда pending/disabled отпустило — возвращаем его в поле.
+  useEffect(() => {
+    if (!composer || composer.disabled || composer.pending) {
+      return;
+    }
+    if (restoreFocusRef.current) {
+      restoreFocusRef.current = false;
+      inputRef.current?.focus({ preventScroll: true });
+    }
+  }, [composer, composer?.disabled, composer?.pending, inputRef]);
 
   if (!composer) {
     return null;
   }
 
-  const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (shouldSendOnKeyDown(event.nativeEvent)) {
-      event.preventDefault();
-      if (composer.canSend) {
-        composer.onSend();
-      }
+  const requestSend = () => {
+    // Пустое/пробельное значение не отправляется — защита на уровне
+    // компонента, независимо от canSend адаптера.
+    if (!composer.canSend || value.trim() === '') {
+      return;
     }
+    restoreFocusRef.current = true;
+    composer.onSend();
+  };
+
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (!shouldSendOnKeyDown(event.nativeEvent)) {
+      return;
+    }
+    // Enter не обходит ограничения: ни пустое значение, ни canSend=false.
+    // preventDefault также не даёт вставить перенос строки.
+    event.preventDefault();
+    requestSend();
   };
 
   const disabled = Boolean(composer.disabled || composer.pending);
@@ -628,9 +701,7 @@ function Composer({ model, s, inputRef }: ComposerProps) {
       className="apptrek-chat__composer"
       onSubmit={(event) => {
         event.preventDefault();
-        if (composer.canSend) {
-          composer.onSend();
-        }
+        requestSend();
       }}
     >
       <textarea
@@ -658,6 +729,19 @@ function Composer({ model, s, inputRef }: ComposerProps) {
             />
           ) : null}
         </div>
+        {/* Микрофон — заглушка (этап UX-CHAT-02): записи и запроса разрешений
+            нет, кнопка «+»/вложения появятся на следующем этапе.
+            type="button" — кнопка не отправляет форму. */}
+        <IconButton
+          className="apptrek-chat__mic"
+          variant="ghost"
+          size="md"
+          label={s.micHint}
+          disabled
+          data-testid="chat-mic"
+        >
+          <IconMic size={16} />
+        </IconButton>
         <IconButton
           className="apptrek-chat__send"
           type="submit"

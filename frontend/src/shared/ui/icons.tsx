@@ -391,3 +391,13 @@ export function IconStop(props: IconProps) {
     </svg>
   );
 }
+
+export function IconMic(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M12 2.5a3 3 0 0 0-3 3v6.5a3 3 0 0 0 6 0V5.5a3 3 0 0 0-3-3z" />
+      <path d="M19 11.5v1a7 7 0 0 1-14 0v-1" />
+      <path d="M12 19.5V22" />
+    </svg>
+  );
+}

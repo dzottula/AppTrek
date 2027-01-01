@@ -22,6 +22,8 @@ export interface ChatStrings {
   retry: string;
   messageActions: string;
   status: string;
+  /** Кнопка микрофона — заглушка: голосовой ввод ещё в разработке. */
+  micHint: string;
 }
 
 const STRINGS: Record<ChatLang, ChatStrings> = {
@@ -46,6 +48,7 @@ const STRINGS: Record<ChatLang, ChatStrings> = {
     retry: 'Повторить',
     messageActions: 'Действия с сообщением',
     status: 'Статус',
+    micHint: 'Голосовой ввод — в разработке',
   },
   en: {
     placeholder: 'Write a message…',
@@ -68,6 +71,7 @@ const STRINGS: Record<ChatLang, ChatStrings> = {
     retry: 'Retry',
     messageActions: 'Message actions',
     status: 'Status',
+    micHint: 'Voice input — coming soon',
   },
 };
 

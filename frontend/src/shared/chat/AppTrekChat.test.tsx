@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { StrictMode } from 'react';
+import { StrictMode, useMemo, useState, type ReactElement } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { I18nProvider } from '../../i18n';
 import { ThemeProvider } from '../../theme/ThemeProvider';
-import { AppTrekChat, classifyFeedChange, shouldSendOnKeyDown } from './AppTrekChat';
+import { AppTrekChat, classifyFeedChange, composerHeightMetrics, shouldSendOnKeyDown } from './AppTrekChat';
 import type { AppTrekChatProps, ChatMessageItem, ChatModel } from './types';
 
 // Vitest по умолчанию не подключает CSS (css: false), поэтому `?raw`/`?inline`
@@ -52,6 +52,74 @@ function renderChatStrict(props: AppTrekChatProps) {
     </StrictMode>,
   );
   return { ...utils, root: screen.getByTestId('chat') };
+}
+
+/** Рендер произвольного узла в тех же провайдерах, что и renderChat. */
+function renderNode(node: ReactElement) {
+  return render(
+    <I18nProvider>
+      <ThemeProvider>{node}</ThemeProvider>
+    </I18nProvider>,
+  );
+}
+
+/** То же, но в StrictMode — для проверки refs-флагов композера. */
+function renderNodeStrict(node: ReactElement) {
+  return render(
+    <StrictMode>
+      <I18nProvider>
+        <ThemeProvider>{node}</ThemeProvider>
+      </I18nProvider>
+    </StrictMode>,
+  );
+}
+
+/** Контролируемый композер: черновик живёт в состоянии-родителе, как в адаптерах. */
+function DraftHarness(props: { draft?: string; canSend?: boolean; onSend: (value: string) => void }) {
+  const [draft, setDraft] = useState(props.draft ?? 'Заметка');
+  const model = useMemo(
+    () =>
+      baseModel({
+        composer: {
+          value: draft,
+          onChange: setDraft,
+          onSend: () => props.onSend(draft),
+          canSend: props.canSend ?? true,
+        },
+      }),
+    [draft, props.canSend, props.onSend],
+  );
+  return <AppTrekChat testId="chat" model={model} />;
+}
+
+/**
+ * Композер с отправкой через pending: Enter включает pending (поле disabled),
+ * кнопка-хозяин снимает его. Моделирует браузер: disabled-поле теряет фокус.
+ */
+function PendingHarness() {
+  const [draft, setDraft] = useState('Черновик');
+  const [pending, setPending] = useState(false);
+  const model = useMemo(
+    () =>
+      baseModel({
+        composer: {
+          value: draft,
+          onChange: setDraft,
+          onSend: () => setPending(true),
+          canSend: true,
+          pending,
+        },
+      }),
+    [draft, pending],
+  );
+  return (
+    <>
+      <AppTrekChat testId="chat" model={model} />
+      <button type="button" onClick={() => setPending(false)}>
+        Завершить отправку
+      </button>
+    </>
+  );
 }
 
 const colleague = {
@@ -1185,5 +1253,185 @@ describe('AppTrekChat', () => {
     } finally {
       harness.restore();
     }
+  });
+
+  /* ---------- Композер: UX-CHAT-02 этап A ---------- */
+
+  it('composer: Enter с текстом отправляет один раз; Shift+Enter не отправляет и не меняет значение', async () => {
+    const onSend = vi.fn();
+    const user = userEvent.setup();
+    renderNode(<DraftHarness onSend={onSend} />);
+    const input = screen.getByTestId('chat-input') as HTMLTextAreaElement;
+    await user.type(input, '!');
+    expect(input.value).toBe('Заметка!');
+    // false = defaultPrevented: перенос строки не вставляется, черновик уходит в onSend.
+    expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(false);
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend).toHaveBeenCalledWith('Заметка!');
+    // Shift+Enter — перенос строки: preventDefault нет, отправки нет.
+    expect(fireEvent.keyDown(input, { key: 'Enter', shiftKey: true })).toBe(true);
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(input.value).toBe('Заметка!');
+  });
+
+  it('composer: пустое и пробельное значение не отправляется, keydown предотвращён', () => {
+    const onSend = vi.fn();
+    const first = renderChat({
+      model: baseModel({
+        composer: { value: '', onChange: () => undefined, onSend, canSend: true },
+      }),
+    });
+    const input = screen.getByTestId('chat-input');
+    // false = defaultPrevented: Enter не отправляет и новую строку не вставляет.
+    expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(false);
+    expect(onSend).not.toHaveBeenCalled();
+    first.unmount();
+
+    const second = renderChat({
+      model: baseModel({
+        composer: { value: '   \n\t ', onChange: () => undefined, onSend, canSend: true },
+      }),
+    });
+    const whitespaceInput = screen.getByTestId('chat-input');
+    expect(fireEvent.keyDown(whitespaceInput, { key: 'Enter' })).toBe(false);
+    expect(onSend).not.toHaveBeenCalled();
+    second.unmount();
+  });
+
+  it('composer: удержание Enter и IME-композиция не отправляют и не предотвращают default', () => {
+    const onSend = vi.fn();
+    renderChat({
+      model: baseModel({
+        composer: { value: 'Текст', onChange: () => undefined, onSend, canSend: true },
+      }),
+    });
+    const input = screen.getByTestId('chat-input');
+    // true = default не предотвращён: событие идёт обычным путём textarea.
+    expect(fireEvent.keyDown(input, { key: 'Enter', repeat: true })).toBe(true);
+    expect(fireEvent.keyDown(input, { key: 'Enter', isComposing: true })).toBe(true);
+    expect(fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })).toBe(true);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('composer: canSend=false — Enter не отправляет, но по-прежнему предотвращает default', () => {
+    const onSend = vi.fn();
+    renderChat({
+      model: baseModel({
+        composer: { value: 'Текст', onChange: () => undefined, onSend, canSend: false },
+      }),
+    });
+    const input = screen.getByTestId('chat-input');
+    expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(false);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('composer: на время pending поле disabled, после — фокус возвращается в поле', async () => {
+    renderNode(<PendingHarness />);
+    const input = screen.getByTestId('chat-input') as HTMLTextAreaElement;
+    act(() => input.focus());
+    expect(document.activeElement).toBe(input);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(input).toBeDisabled();
+    // В браузере disabled-поле теряет фокус; jsdom фокус не снимает —
+    // переводим фокус на соседнюю кнопку, как это сделал бы браузер.
+    const resolve = screen.getByRole('button', { name: 'Завершить отправку' });
+    act(() => resolve.focus());
+    expect(document.activeElement).not.toBe(input);
+    fireEvent.click(resolve);
+    await waitFor(() => expect(input).not.toBeDisabled());
+    await waitFor(() => expect(document.activeElement).toBe(input));
+  });
+
+  it('composer: возврат фокуса работает и в StrictMode (mount→cleanup→mount эффектов)', async () => {
+    renderNodeStrict(<PendingHarness />);
+    const input = screen.getByTestId('chat-input') as HTMLTextAreaElement;
+    act(() => input.focus());
+    expect(document.activeElement).toBe(input);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(input).toBeDisabled();
+    const resolve = screen.getByRole('button', { name: 'Завершить отправку' });
+    act(() => resolve.focus());
+    expect(document.activeElement).not.toBe(input);
+    fireEvent.click(resolve);
+    await waitFor(() => expect(input).not.toBeDisabled());
+    await waitFor(() => expect(document.activeElement).toBe(input));
+  });
+
+  it('composerHeightMetrics: пустое поле — ровно одна строка, без прокрутки', () => {
+    // Реальные метрики поля: line-height 14×1.55 ≈ 21.7px, паддинги 4+4 → строка 30px.
+    expect(composerHeightMetrics(0, 21.7, 4, 4)).toEqual({ height: 30, scrollable: false });
+  });
+
+  it('composerHeightMetrics: 8 строк — ровно максимум, 9+ — максимум и внутренняя прокрутка', () => {
+    const lineHeight = 21.7;
+    const paddings = 8;
+    const max = composerHeightMetrics(lineHeight * 8 + paddings, lineHeight, 4, 4);
+    expect(max.height).toBe(Math.ceil(lineHeight * 8 + paddings));
+    // Лимит — ровно 8 строк: высота 9 строк уже не пропускается (против старого 200px).
+    expect(max.height).not.toBe(Math.ceil(lineHeight * 9 + paddings));
+    expect(max.scrollable).toBe(false);
+    const over = composerHeightMetrics(lineHeight * 9 + paddings, lineHeight, 4, 4);
+    expect(over.height).toBe(max.height);
+    expect(over.scrollable).toBe(true);
+  });
+
+  it('composerHeightMetrics: компактные метрики считаются от переданных чисел, без хардкода', () => {
+    expect(composerHeightMetrics(0, 18, 3, 3)).toEqual({ height: 24, scrollable: false });
+    expect(composerHeightMetrics(26, 18, 3, 3)).toEqual({ height: 26, scrollable: false });
+    expect(composerHeightMetrics(500, 18, 3, 3)).toEqual({ height: 150, scrollable: true });
+  });
+
+  it('composer: микрофон-заглушка disabled, с подписью, type=button и перед кнопкой отправки', () => {
+    const onSend = vi.fn();
+    renderChat({
+      model: baseModel({
+        composer: { value: 'Текст', onChange: () => undefined, onSend, canSend: true },
+      }),
+    });
+    const mic = screen.getByTestId('chat-mic');
+    const send = screen.getByTestId('chat-send');
+    expect(mic).toBeDisabled();
+    expect(mic).toHaveAttribute('type', 'button');
+    expect(mic).toHaveAttribute('aria-label', 'Голосовой ввод — в разработке');
+    expect(mic).toHaveAttribute('title', 'Голосовой ввод — в разработке');
+    // mic идёт в дереве перед send (порядок: адресат → микрофон → отправка).
+    expect(
+      send.compareDocumentPosition(mic) & Node.DOCUMENT_POSITION_PRECEDING,
+    ).toBeTruthy();
+    // Неактивная заглушка не отправляет форму и не вызывает onSend.
+    fireEvent.click(mic);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('composer: подпись микрофона локализуется (en)', () => {
+    localStorage.setItem('apptrek.lang', 'en');
+    renderChat({
+      model: baseModel({
+        composer: { value: '', onChange: () => undefined, onSend: vi.fn(), canSend: true },
+      }),
+    });
+    const mic = screen.getByTestId('chat-mic');
+    expect(mic).toHaveAttribute('aria-label', 'Voice input — coming soon');
+    expect(mic).toHaveAttribute('title', 'Voice input — coming soon');
+  });
+
+  it('composer: chat.css не задаёт жёстких границ высоты поля, overflow по умолчанию скрыт', () => {
+    const css = chatCssSource().replace(/\/\*[\s\S]*?\*\//g, '');
+    const inputRule = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .filter((match) =>
+        match[1].split(',').some((selector) => selector.trim() === '.apptrek-chat__input'),
+      )
+      .map((match) => match[2])
+      .join('\n');
+    expect(inputRule).not.toBe('');
+    // min-height: 0 перебивает глобальное `textarea { min-height: 80px }` (styles/app.css):
+    // иначе оно растягивает поле покоя; высоту задаёт JS (composerHeightMetrics).
+    expect(inputRule).toMatch(/min-height\s*:\s*0\s*;/);
+    // Пиксельных min-height/max-height нет (старые 24px/80px/200px) — высотой управляет JS.
+    expect(inputRule).not.toMatch(/min-height\s*:\s*[\d.]+px/);
+    expect(inputRule).not.toMatch(/max-height\s*:/);
+    expect(inputRule).toMatch(/overflow-x\s*:\s*hidden/);
+    expect(inputRule).toMatch(/overflow-y\s*:\s*hidden/);
+    expect(inputRule).toMatch(/resize\s*:\s*none/);
   });
 });
