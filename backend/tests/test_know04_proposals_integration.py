@@ -582,10 +582,9 @@ def test_channel_proposals_list_access_and_privacy(
     assert row["knowledge"]["sources"]
     assert "content" not in row
 
+    # KNOW-04.2 §5.3: the channel proposals list is owner-only, the lead gets 404.
     _login(client, email="lead@example.com", password=OTHER_PASSWORD)
-    lead_view = client.get(path)
-    assert lead_view.status_code == 200, lead_view.text
-    assert [item["id"] for item in lead_view.json()["proposals"]] == [proposal_id]
+    assert client.get(path).status_code == 404
 
     _login(client, email="plain@example.com", password=OTHER_PASSWORD)
     assert client.get(path).status_code == 404

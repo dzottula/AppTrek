@@ -284,12 +284,13 @@ def test_access_matrix(client, csrf_and_owner):
     def login_as(email):
         return _login(client, email=email, password=OTHER_PASSWORD)
 
+    # KNOW-04.2 §5.3: the channel is owner-only, the lead gets 404 too.
     lead_csrf = login_as("lead@example.com")
-    assert client.get(path).status_code == 200
+    assert client.get(path).status_code == 404
     denied = client.post(path + "/messages", headers=headers(lead_csrf),
-                         json={"body": "The lead cannot schedule Dasha."})
-    assert denied.status_code == 403
-    assert denied.json()["reason_code"] == "owner_required"
+                         json={"body": "The lead cannot even read Dasha."})
+    assert denied.status_code == 404
+    assert denied.json()["reason_code"] == "not_found"
 
     login_as("plain@example.com")
     assert client.get(path).status_code == 404
@@ -447,15 +448,19 @@ def test_migration_on_clean_database(postgres_url):
         admin.dispose()
 
 
-def test_secretary_events_reach_owner_and_lead_only(client, csrf_and_owner, session_factory):
+def test_secretary_events_reach_owner_only(client, csrf_and_owner, session_factory):
+    """KNOW-04.2 §5.3: ``secretary.channel_changed`` is delivered to project
+    owners only; management events keep reaching owner and lead."""
     from app.api.v1 import events
     from app.models.auth import AuthSession
+    from app.services.management_chat import PRIVATE_EVENT
     from app.services.secretary_chat import EVENT
 
     csrf, owner = csrf_and_owner
     project, people = _project_with_people(client, csrf, owner, slug="events")
     path = channel_path(project["id"])
     member_id = uuid.UUID(people["member"])
+    lead_id = uuid.UUID(people["lead"])
 
     # Sessions exist only after a login; log in as each reader, then return
     # to the owner for the write below.
@@ -465,20 +470,35 @@ def test_secretary_events_reach_owner_and_lead_only(client, csrf_and_owner, sess
     with session_factory() as db:
         member_session = db.scalar(select(AuthSession.id).where(
             AuthSession.participant_id == member_id).limit(1))
+        lead_session = db.scalar(select(AuthSession.id).where(
+            AuthSession.participant_id == lead_id).limit(1))
         cursor = db.scalar(select(func.max(OutboxEvent.id))) or 0
     member_view = events._revalidate(session_factory, participant_id=member_id,
                                      auth_kind="session", credential_id=member_session)
     assert member_view.management_ids == set()
+    assert member_view.secretary_ids == set()
     assert uuid.UUID(project["id"]) in member_view.project_ids
 
     make_secretary(client, csrf)
     sent = client.post(path + "/messages", headers=headers(csrf),
                        json={"body": "Trigger the secretary event."})
     assert sent.status_code == 201, sent.text
+    # A management note triggers the other private event class for the lead.
+    mgmt_path = f"/api/v1/projects/{project['id']}/management/channel"
+    lead_version = client.get(mgmt_path).json()["lead_version"]
+    note = client.post(mgmt_path + "/messages", headers=headers(csrf), json={
+        "body": "Trigger the management event.", "intent": "note",
+        "lead_version": lead_version,
+    })
+    assert note.status_code == 201, note.text
 
+    # A plain member receives neither the secretary nor the management event.
     frames, _ = events._fetch_frames(session_factory, project_ids=member_view.project_ids,
-                                     include_instance=False, last_id=cursor)
+                                     include_instance=False, last_id=cursor,
+                                     management_ids=member_view.management_ids,
+                                     secretary_ids=member_view.secretary_ids)
     assert all(f"event: {EVENT}" not in frame for frame in frames)
+    assert all(f"event: {PRIVATE_EVENT}" not in frame for frame in frames)
 
     owner_id = uuid.UUID(owner)
     with session_factory() as db:
@@ -487,19 +507,27 @@ def test_secretary_events_reach_owner_and_lead_only(client, csrf_and_owner, sess
     owner_view = events._revalidate(session_factory, participant_id=owner_id,
                                     auth_kind="session", credential_id=owner_session)
     assert owner_view.management_ids == {uuid.UUID(project["id"])}
+    assert owner_view.secretary_ids == {uuid.UUID(project["id"])}
     frames, _ = events._fetch_frames(session_factory, project_ids=owner_view.project_ids,
                                      include_instance=False, last_id=cursor,
-                                     management_ids=owner_view.management_ids)
+                                     management_ids=owner_view.management_ids,
+                                     secretary_ids=owner_view.secretary_ids)
     assert any(f"event: {EVENT}" in frame for frame in frames)
 
-    lead_id = uuid.UUID(people["lead"])
-    with session_factory() as db:
-        lead_session = db.scalar(select(AuthSession.id).where(
-            AuthSession.participant_id == lead_id).limit(1))
+    # The lead keeps the management channel but must not see Dasha's events.
     lead_view = events._revalidate(session_factory, participant_id=lead_id,
                                    auth_kind="session", credential_id=lead_session)
     assert lead_view.management_ids == {uuid.UUID(project["id"])}
+    assert lead_view.secretary_ids == set()
+    frames, _ = events._fetch_frames(session_factory, project_ids=lead_view.project_ids,
+                                     include_instance=False, last_id=cursor,
+                                     management_ids=lead_view.management_ids,
+                                     secretary_ids=lead_view.secretary_ids)
+    assert any(f"event: {PRIVATE_EVENT}" in frame for frame in frames)
+    assert all(f"event: {EVENT}" not in frame for frame in frames)
+    # And without the secretary set the management-only delivery cannot
+    # smuggle the secretary event in either.
     frames, _ = events._fetch_frames(session_factory, project_ids=lead_view.project_ids,
                                      include_instance=False, last_id=cursor,
                                      management_ids=lead_view.management_ids)
-    assert any(f"event: {EVENT}" in frame for frame in frames)
+    assert all(f"event: {EVENT}" not in frame for frame in frames)
