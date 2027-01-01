@@ -1626,6 +1626,8 @@ def complete(
             budget_period="monthly",
         )
         failed_run.management_run_id = management_run_id
+        if chat_run is not None:
+            failed_run.chat_run_id = chat_run.id
         _record_run(db, failed_run)
         if chat_run:
             observe(db, chat_run.id, "models", "limits", "blocked", project=project_id,
@@ -1691,6 +1693,8 @@ def complete(
                 budget_period="monthly",
             )
             run.management_run_id = management_run_id
+            if chat_run is not None:
+                run.chat_run_id = chat_run.id
             _record_run(db, run)
             if chat_run:
                 observe(db, chat_run.id, "models", "budget", "blocked", project=project_id,
@@ -1741,6 +1745,8 @@ def complete(
             budget_period="monthly",
         )
         run.management_run_id = management_run_id
+        if chat_run is not None:
+            run.chat_run_id = chat_run.id
         _record_run(db, run)
         if chat_run:
             observe(db, chat_run.id, "models", "budget", "blocked", project=project_id,
@@ -1929,6 +1935,11 @@ def complete(
         run.management_run_id = management_run_id
         if status == "ok" and not tool_calls and content and content.strip():
             run.management_answer = content.strip()
+    if chat_run is not None:
+        # KNOW-04.2 F3: every call of a chat turn is journaled against the
+        # run — successful, failed, blocked and timed out rows alike — so the
+        # channel can aggregate per-turn usage.
+        run.chat_run_id = chat_run.id
     _record_run(
         db,
         run,

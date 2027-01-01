@@ -300,6 +300,14 @@ class ModelRun(Base):
     management_run_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("colleague_run.id", ondelete="CASCADE"), unique=True)
     management_answer: Mapped[str | None] = mapped_column(Text)
+    # KNOW-04.2 F3: the chat turn this call belongs to. Unlike the unique
+    # management link, several gateway calls of one secretary turn all point
+    # at their run, so the channel can aggregate per-turn usage. Deliberately
+    # a plain UUID without a FK: chat-turn rows are written mid-turn through
+    # the short-lived journal session, while the worker keeps the
+    # ``colleague_run`` row FOR UPDATE for the whole turn — an FK insert would
+    # block on the KEY SHARE it takes (same hazard as ``colleague_run_stop``).
+    chat_run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     __table_args__ = (
         CheckConstraint(
             "purpose IN ('chat', 'proposal', 'summary', 'review')",
@@ -312,6 +320,7 @@ class ModelRun(Base):
         Index("ix_model_run_created_at", "created_at"),
         Index("ix_model_run_project", "project_id"),
         Index("ix_model_run_colleague", "colleague_id"),
+        Index("ix_model_run_chat_run", "chat_run_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

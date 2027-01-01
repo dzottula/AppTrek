@@ -12,25 +12,25 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Query, Request
 from pydantic import BaseModel, ConfigDict, StringConstraints
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api import idempotency
 from app.api.deps import (Principal, enforce_scope, get_db, get_principal,
                           get_settings, require_csrf)
-from app.api.v1.management_chat import managed_usage, project_messages, session_actor
+from app.api.v1.management_chat import project_messages, session_actor
 from app.config import Settings
 from app.core.errors import DomainError
 from app.api.v1.serializers import proposal_dict
 from app.models.collab import Discussion, Message, Proposal
-from app.models.colleague_runtime import ColleagueRun
-from app.models.gateway import Colleague
+from app.models.colleague_runtime import ColleagueRun, ColleagueToolCall
+from app.models.gateway import Colleague, ModelRun
 from app.models.participant import Participant
 from app.models.pipeline import Job
 from app.policy.engine import evaluate
 from app.services import colleague_runtime as runtime
-from app.services import management_chat as mgmt
 from app.services import secretary_chat as svc
+from app.services.stops import check_run_stop
 
 router = APIRouter(prefix="/projects/{project_id}/secretary/channel")
 
@@ -93,6 +93,39 @@ def secretary_view(db):
             "name": row.name, "kind": row.kind, "available": available, "reason": reason}
 
 
+def secretary_usage(db, run):
+    """KNOW-04.2 F3: aggregate of every model call journaled for this turn.
+
+    ``model_run`` rows are linked through ``chat_run_id``; unlike the single
+    management link, a secretary turn may make several calls. Missing provider
+    data stays ``None`` — zeros never stand in for data the provider did not
+    report. A single-call turn keeps the shape of the old ``managed_usage``
+    plus the new ``calls`` field.
+    """
+    rows = list(db.scalars(select(ModelRun).where(
+        ModelRun.chat_run_id == run.id).order_by(ModelRun.created_at, ModelRun.id)))
+    if not rows:
+        return None
+    calls = len(rows)
+    prompt = (sum(row.prompt_tokens for row in rows)
+              if all(row.prompt_tokens is not None for row in rows) else None)
+    completion = (sum(row.completion_tokens for row in rows)
+                  if all(row.completion_tokens is not None for row in rows) else None)
+    cost_unknown = any(row.cost_unknown or row.cost_amount is None for row in rows)
+    cost_amount = None if cost_unknown else str(sum(row.cost_amount for row in rows))
+    currency = (rows[0].currency
+                if all(row.currency == rows[0].currency for row in rows) else None)
+    known_latencies = [row.latency_ms for row in rows if row.latency_ms is not None]
+    latency_ms = sum(known_latencies) if known_latencies else None
+    error_code = next((row.error_code for row in reversed(rows) if row.error_code), None)
+    status = "ok" if all(row.status == "ok" for row in rows) else rows[-1].status
+    return {"id": str(rows[-1].id), "calls": calls, "status": status,
+            "prompt_tokens": prompt, "completion_tokens": completion,
+            "cost_amount": cost_amount, "currency": currency,
+            "latency_ms": latency_ms, "cost_unknown": cost_unknown,
+            "error_code": error_code}
+
+
 def turn_state(db, project, run):
     """The same contract as strategy turn_state, bound to the secretary seat."""
     job = db.get(Job, run.management_job_id) if run.management_job_id else None
@@ -107,16 +140,23 @@ def turn_state(db, project, run):
             status, reason = "blocked", "delivery_unavailable"
         elif job.status == "failed":
             status, reason = "blocked", "worker_interrupted"
-    result = mgmt.saved_result(db, run)
+    proposals_created = db.scalar(select(func.count()).select_from(ColleagueToolCall).where(
+        ColleagueToolCall.run_id == run.id,
+        ColleagueToolCall.tool_name == "propose_document_change",
+        ColleagueToolCall.allowed.is_(True)))
     return {
         "id": str(run.id), "target": "secretary",
         "generation": str(run.management_job_id) if run.management_job_id else None,
-        "status": status, "reason": reason, "usage": managed_usage(result),
-        "can_resume": bool(
-            status == "blocked" and valid_seat
-            and reason in ("turn_stopped", "worker_interrupted")
-            and (run.dispatch_at is None or bool(result and result.management_answer))
-            and run.management_job_id is not None),
+        "status": status, "reason": reason, "usage": secretary_usage(db, run),
+        # KNOW-04.2 F1: the per-run stop switch may be armed while the turn
+        # still runs; the UI reflects it before the worker observes it.
+        "stop_requested": check_run_stop(db, run.id) is not None,
+        # A stopped or interrupted secretary turn has no resume: the owner
+        # simply sends a new message (a new turn).
+        "can_resume": False,
+        # KNOW-04.2 F3: 0 lets the UI show "no knowledge changes needed" after
+        # a turn that ran to completion without proposing anything.
+        "proposals_created": int(proposals_created or 0),
     }
 
 

@@ -138,6 +138,33 @@ class ColleagueRun(Base):
     )
 
 
+class ColleagueRunStop(Base):
+    """Per-run stop switch (KNOW-04.2 F1): one row stops one colleague run.
+
+    Deliberately declared WITHOUT a foreign key to ``colleague_run``: the
+    worker keeps the ``colleague_run`` row locked FOR UPDATE for the whole
+    turn, so an FK insert would block on its KEY SHARE lock and the owner's
+    stop request could not be committed while the turn is in flight. The
+    runtime reads the plain row between model steps and before every tool
+    dispatch and sees a stop as soon as it is committed.
+    """
+
+    __tablename__ = "colleague_run_stop"
+
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    requested_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    requested_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), nullable=True
+    )
+
+
 class ContextManifest(Base):
     __tablename__ = "context_manifest"
     __table_args__ = (
