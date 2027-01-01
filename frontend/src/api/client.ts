@@ -156,6 +156,8 @@ export interface SecretaryChatApi {
     body: { body: string; client_message_id?: string | null },
     key: string,
   ) => Promise<{ message: SecretaryMessage; turns: SecretaryTurn[] }>;
+  /** KNOW-04.2: остановка активного хода (200 SecretaryTurn; 404 чужой; 409 stale_turn_generation). */
+  stop: (projectId: string, runId: string, generation: string | null) => Promise<SecretaryTurn>;
 }
 
 /** KNOW-04 (этап 2): предложения Даши по знаниям и решения по ним. */
@@ -1626,6 +1628,11 @@ export const apiClient: AppTrekApiClient = {
       request<{ message: SecretaryMessage; turns: SecretaryTurn[] }>(
         `/api/v1/projects/${projectId}/secretary/channel/messages`,
         { method: 'POST', body, headers: { 'Idempotency-Key': key } },
+      ),
+    stop: (projectId, runId, generation) =>
+      request<SecretaryTurn>(
+        `/api/v1/projects/${projectId}/secretary/channel/turns/${runId}/stop`,
+        { method: 'POST', body: { generation } },
       ),
   },
 

@@ -153,6 +153,8 @@ export function makeSecretaryTurn(
     status: 'queued',
     reason: null,
     can_resume: false,
+    stop_requested: false,
+    proposals_created: 0,
     usage: null,
     ...overrides,
   };
@@ -360,6 +362,7 @@ export function makeApi(
       message: makeSecretaryMessage(),
       turns: [],
     }),
+    stop: vi.fn().mockResolvedValue(makeSecretaryTurn({ stop_requested: true })),
   },
   knowledgeProposals: {
     list: vi.fn().mockResolvedValue({ proposals: [] }),

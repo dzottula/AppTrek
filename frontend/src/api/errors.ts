@@ -59,10 +59,14 @@ const REASON_KEYS: Record<string, TranslationKey> = {
   management_owner_required: 'strategy.reason.management_owner_required',
   budget_exceeded: 'strategy.reason.budget_exceeded',
   model_unavailable: 'strategy.reason.model_unavailable',
+  // KNOW-04.2 (§8): новые причины блокировки хода Даши.
+  max_steps: 'secretary.reason.max_steps',
+  config_disabled: 'secretary.reason.config_disabled',
+  membership_revoked: 'secretary.reason.membership_revoked',
   context_overflow: 'strategy.reason.context_overflow',
-  empty_response: 'strategy.reason.empty_response',
   worker_interrupted: 'strategy.reason.worker_interrupted',
   config_changed: 'strategy.reason.config_changed',
+  empty_response: 'strategy.reason.empty_response',
   // KNOW-04: канал Даши и предложения по знаниям (этапы 1–2).
   owner_required: 'error.owner_required',
   secretary_unavailable: 'error.secretary_unavailable',
@@ -81,6 +85,8 @@ const REASON_KEYS: Record<string, TranslationKey> = {
   secretary_required: 'error.secretary_required',
   secretary_missing: 'secretary.reason.secretary_missing',
   colleague_disabled: 'secretary.reason.colleague_disabled',
+  // KNOW-04.2 (§5): публикация закрытых источников требует подтверждения.
+  closed_sources_confirmation_required: 'error.closed_sources_confirmation_required',
   network_error: 'error.network',
   http_401: 'error.session_expired',
   http_403: 'error.forbidden',

@@ -158,6 +158,23 @@ export interface SecretaryMessage {
   meta?: Record<string, unknown> | null;
 }
 
+/**
+ * KNOW-04.2 (§8): учёт использования хода секретаря. Идентификатор и часть
+ * полей приходят не во всех ответах — они необязательны.
+ */
+export interface SecretaryUsage {
+  id?: string;
+  calls?: number;
+  status?: string;
+  prompt_tokens: number | null;
+  completion_tokens: number | null;
+  cost_amount: string | null;
+  currency: string | null;
+  cost_unknown: boolean;
+  latency_ms?: number | null;
+  error_code?: string | null;
+}
+
 export interface SecretaryTurn {
   id: string;
   target: 'secretary';
@@ -165,7 +182,11 @@ export interface SecretaryTurn {
   status: 'queued' | 'running' | 'blocked' | 'completed';
   reason: string | null;
   can_resume: boolean;
-  usage: NonNullable<ManagementChannel['turn']>['usage'];
+  /** KNOW-04.2: остановка запрошена, ход ещё активен, пока не зафиксируется сервером. */
+  stop_requested: boolean;
+  /** KNOW-04.2: сколько предложений по знаниям создано завершённым ходом. */
+  proposals_created: number;
+  usage: SecretaryUsage | null;
 }
 
 export interface SecretaryChannel {
@@ -737,6 +758,8 @@ export interface KnowledgeProposal {
 /** GET /proposals/{id}: список + согласуемый текст и состояние целевого документа. */
 export interface KnowledgeProposalDetail extends KnowledgeProposal {
   content: string | null;
+  /** KNOW-04.2: предложение опирается на закрытые источники — нужно подтверждение. */
+  closed_sources?: boolean;
   target_document: {
     document_id: string;
     key: string;
@@ -751,6 +774,8 @@ export interface KnowledgeProposalDecisionRequest {
   decision: ProposalDecision;
   rationale: string;
   document_digest?: string | null;
+  /** KNOW-04.2: явное подтверждение публикации закрытых сведений (только accept). */
+  confirm_closed_sources?: boolean;
 }
 
 export interface ProposalStateRequest {
