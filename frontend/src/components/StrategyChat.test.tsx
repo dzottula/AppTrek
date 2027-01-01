@@ -1,15 +1,28 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { App } from '../App';
 import { ApiError } from '../api/client';
-import type { ManagementProposal, StrategyChannel, StrategyTurn } from '../api/types';
+import type { Attachment, ManagementProposal, StrategyChannel, StrategyTurn } from '../api/types';
 import { I18nProvider } from '../i18n';
 import { ThemeProvider } from '../theme/ThemeProvider';
 import { ru } from '../i18n/ru';
+import { chatStrings } from '../shared/chat';
 import { makeApi, makeColleague, makeProject, makeTask, testParticipant } from '../test-utils';
 import { portraitForParticipant } from '../shared/ui/portraits';
+
+const s = chatStrings('ru');
+
+const uploadedAttachment = (overrides: Partial<Attachment> = {}): Attachment => ({
+  id: 'att-77',
+  filename: 'brief.txt',
+  mime: 'text/plain',
+  kind: 'text',
+  size_bytes: 11,
+  sha256: 'a'.repeat(64),
+  ...overrides,
+});
 
 function renderAt(path: string, client: ReturnType<typeof makeApi>) {
   return render(
@@ -140,7 +153,8 @@ describe('Стратегическая сессия (PRJ-01.4)', () => {
 
     await waitFor(() => expect(sendStrategyMessage).toHaveBeenCalledWith(
       'p1',
-      { body: 'Оцени риски архитектуры', target: 'advisor', lead_version: 2, advisor_version: 1 },
+      // UX-CHAT-02 (этап D): отправка всегда несёт attachment_ids (здесь пусто).
+      { body: 'Оцени риски архитектуры', target: 'advisor', lead_version: 2, advisor_version: 1, attachment_ids: [] },
       expect.any(String),
     ));
     expect(await screen.findByText(new RegExp(ru['strategy.status.queued']))).toBeInTheDocument();
@@ -176,7 +190,8 @@ describe('Стратегическая сессия (PRJ-01.4)', () => {
     await user.click(screen.getByRole('button', { name: ru['strategy.send'] }));
     await waitFor(() => expect(sendStrategyMessage).toHaveBeenCalledWith(
       'p1',
-      { body: 'Вопрос менеджеру', target: 'lead', lead_version: 2, advisor_version: 1 },
+      // UX-CHAT-02 (этап D): отправка всегда несёт attachment_ids (здесь пусто).
+      { body: 'Вопрос менеджеру', target: 'lead', lead_version: 2, advisor_version: 1, attachment_ids: [] },
       expect.any(String),
     ));
   });
@@ -351,5 +366,140 @@ describe('Стратегическая сессия (PRJ-01.4)', () => {
       expect(lead.querySelector('img')?.getAttribute('src'))
         .toBe(portraitForParticipant({ id: 'lead1', kind: 'internal' }));
     });
+  });
+
+  /* ---------- Вложения (UX-CHAT-02, этап D) ---------- */
+
+  /** Кнопка «+» есть у владельца активного канала: приемник файлов подключён. */
+  async function openStrategyChatWith(
+    overrides: Parameters<typeof clientWith>[0] = {},
+  ): Promise<HTMLElement> {
+    renderAt('/projects/p1/strategy', clientWith(overrides));
+    const chat = await screen.findByTestId('strategy-chat');
+    await within(chat).findByText('Ответ менеджера по стратегии');
+    expect(within(chat).getByTestId('chat-attach')).toBeInTheDocument();
+    expect(within(chat).getByTestId('chat-file-input')).toBeInTheDocument();
+    return chat;
+  }
+
+  function chooseFiles(chat: HTMLElement, files: File[]) {
+    fireEvent.change(within(chat).getByTestId('chat-file-input'), { target: { files } });
+  }
+
+  it('вложения: неподходящий тип — черновик с ошибкой без сетевого запроса', async () => {
+    const user = userEvent.setup();
+    const uploadAttachment = vi.fn();
+    const chat = await openStrategyChatWith({ uploadAttachment });
+    await user.click(within(chat).getByTestId('chat-attach'));
+
+    const bad = new File(['MZ'], 'virus.exe', { type: 'application/x-msdownload' });
+    chooseFiles(chat, [bad]);
+
+    const row = await within(chat).findByTestId('chat-attachments');
+    expect(row).toHaveTextContent('virus.exe');
+    expect(row).toHaveTextContent(s.unsupportedType);
+    expect(row.querySelector('.apptrek-chat-attach--error')).not.toBeNull();
+    expect(uploadAttachment).not.toHaveBeenCalled();
+
+    // Ошибочный черновик блокирует отправку пустого сообщения.
+    fireEvent.keyDown(within(chat).getByLabelText(ru['strategy.message']), { key: 'Enter' });
+    expect(within(chat).getByTestId('chat-send')).toBeDisabled();
+  });
+
+  it('вложения: превышение лимита размера — ошибка без сети', async () => {
+    const uploadAttachment = vi.fn();
+    const chat = await openStrategyChatWith({ uploadAttachment });
+
+    const big = new File([new Uint8Array(1024 * 1024 + 1)], 'big.txt', { type: 'text/plain' });
+    chooseFiles(chat, [big]);
+
+    const row = await within(chat).findByTestId('chat-attachments');
+    expect(row).toHaveTextContent(s.fileTooLarge);
+    expect(uploadAttachment).not.toHaveBeenCalled();
+  });
+
+  it('вложения: успешная загрузка → ready, отправка без текста уходит с attachment_ids, черновики очищены', async () => {
+    const uploadAttachment = vi.fn().mockResolvedValue(uploadedAttachment());
+    const sendStrategyMessage = vi.fn().mockResolvedValue({ message: { id: 'm3' }, turns: [] });
+    const chat = await openStrategyChatWith({ uploadAttachment, sendStrategyMessage });
+
+    chooseFiles(chat, [new File(['hello world'], 'brief.txt', { type: 'text/plain' })]);
+    await waitFor(() => expect(uploadAttachment).toHaveBeenCalledTimes(1));
+    expect(uploadAttachment).toHaveBeenCalledWith('p1', expect.any(File), expect.anything());
+
+    // Загрузка завершилась: у чипа больше нет aria-busy, отправка доступна без текста.
+    const row = within(chat).getByTestId('chat-attachments');
+    await waitFor(() => expect(row.querySelector('.apptrek-chat-attach')).not.toHaveAttribute('aria-busy'));
+    const send = within(chat).getByTestId('chat-send');
+    expect(send).toBeEnabled();
+    fireEvent.keyDown(within(chat).getByLabelText(ru['strategy.message']), { key: 'Enter' });
+
+    await waitFor(() => expect(sendStrategyMessage).toHaveBeenCalledWith(
+      'p1',
+      expect.objectContaining({ body: '', target: 'all', attachment_ids: ['att-77'] }),
+      expect.any(String),
+    ));
+    // После успешной отправки черновики очищены.
+    await waitFor(() =>
+      expect(within(chat).queryByTestId('chat-attachments')).toBeNull(),
+    );
+  });
+
+  it('вложения: vision_unsupported при отправке — черновики и текст сохраняются, отправка снова доступна', async () => {
+    const uploadAttachment = vi.fn().mockResolvedValue(uploadedAttachment());
+    const sendStrategyMessage = vi.fn()
+      .mockRejectedValue(new ApiError(422, 'vision_unsupported', 'vision unsupported'));
+    const chat = await openStrategyChatWith({ uploadAttachment, sendStrategyMessage });
+
+    chooseFiles(chat, [new File(['hello world'], 'brief.txt', { type: 'text/plain' })]);
+    await waitFor(() => expect(uploadAttachment).toHaveBeenCalledTimes(1));
+
+    const user = userEvent.setup();
+    const textarea = within(chat).getByLabelText(ru['strategy.message']);
+    await user.type(textarea, 'Смотрите вложение');
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+
+    expect(await within(chat).findByRole('alert')).toBeInTheDocument();
+    // Черновик и текст не потеряны; после снятия pending отправка доступна.
+    expect(within(chat).getByTestId('chat-attachments')).toHaveTextContent('brief.txt');
+    expect(textarea).toHaveValue('Смотрите вложение');
+    await waitFor(() => expect(within(chat).getByTestId('chat-send')).toBeEnabled());
+
+    // Удаление черновика возвращает прежнее поведение: отправка по тексту.
+    fireEvent.click(within(chat).getByTestId('chat-attachment-remove'));
+    await waitFor(() =>
+      expect(within(chat).queryByTestId('chat-attachments')).toBeNull(),
+    );
+    expect(within(chat).getByTestId('chat-send')).toBeEnabled();
+  });
+
+  it('вложения: сообщения истории с attachments попадают в ленту со ссылками на содержимое', async () => {
+    const messageWithFiles = {
+      id: 'm3',
+      author_participant_id: 'lead1',
+      author_name: 'Виктор',
+      author_role: 'lead' as const,
+      body: 'Схема приложена',
+      created_at: '2026-12-29T10:02:00Z',
+      attachments: [
+        uploadedAttachment({ id: 'att-9', filename: 'schema.png', mime: 'image/png', kind: 'image', size_bytes: 2048 }),
+        uploadedAttachment({ id: 'att-10', filename: 'report.md', mime: 'text/markdown', kind: 'text', size_bytes: 4096 }),
+      ],
+    };
+    renderAt('/projects/p1/strategy', clientWith({
+      getStrategyChannel: vi.fn().mockResolvedValue(
+        channel({ messages: [...channel().messages, messageWithFiles] }),
+      ),
+    }));
+    const chat = await screen.findByTestId('strategy-chat');
+    const message = await within(chat).findByTestId('chat-message-m3');
+
+    const imageLink = message.querySelector('.apptrek-chat-attachlist__image');
+    expect(imageLink).toHaveAttribute('href', '/api/v1/attachments/att-9/content');
+    expect(imageLink).toHaveAttribute('target', '_blank');
+    expect(message.querySelector('.apptrek-chat-attachlist__file')).toHaveAttribute(
+      'href',
+      '/api/v1/attachments/att-10/content',
+    );
   });
 });

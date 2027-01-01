@@ -26,6 +26,36 @@ export interface ChatStrings {
   micHint: string;
   /** Канал неактивен (например, проект архивирован): запись недоступна. */
   inactiveChat: string;
+  /** Кнопка «+» — выбор файлов вложений. */
+  attach: string;
+  /** Подсказка у строки вложений о допустимых файлах. */
+  attachHint: string;
+  /** Оверлей перетаскивания файлов на чат. */
+  dropHint: string;
+  /** Кнопка удаления черновика вложения. */
+  removeAttachment: string;
+  /** Кнопка повтора неудавшейся загрузки. */
+  retryUpload: string;
+  /** Статус черновика, пока файл загружается. */
+  uploading: string;
+  /** Доступное имя строки вложений в композере. */
+  attachmentsLabel: string;
+  /** Ссылка на изображение-вложение в ленте. */
+  openAttachment: string;
+  /** Ссылка на документ-вложение в ленте. */
+  downloadAttachment: string;
+  /** Ошибка валидации: файл больше лимита. */
+  fileTooLarge: string;
+  /** Ошибка валидации: тип файла не поддерживается. */
+  unsupportedType: string;
+  /** Ошибка валидации: вложений больше лимита. */
+  attachmentLimit: string;
+  /** Ошибка отправки: модель адресата не принимает изображения. */
+  visionUnsupported: string;
+  /** Ошибка загрузки без более конкретной причины. */
+  uploadFailed: string;
+  /** Описание пустого управленческого чата (этап B: не дублировать заголовок). */
+  emptyDescription: string;
 }
 
 const STRINGS: Record<ChatLang, ChatStrings> = {
@@ -52,6 +82,21 @@ const STRINGS: Record<ChatLang, ChatStrings> = {
     status: 'Статус',
     micHint: 'Голосовой ввод — в разработке',
     inactiveChat: 'Чат недоступен для записи…',
+    attach: 'Прикрепить файлы',
+    attachHint: 'Изображения png/jpeg/webp до 5 МБ, текстовые файлы до 1 МБ, не более 10 на сообщение',
+    dropHint: 'Отпустите файлы, чтобы прикрепить',
+    removeAttachment: 'Удалить вложение',
+    retryUpload: 'Повторить загрузку',
+    uploading: 'Загрузка…',
+    attachmentsLabel: 'Вложения',
+    openAttachment: 'Открыть вложение',
+    downloadAttachment: 'Скачать вложение',
+    fileTooLarge: 'Файл слишком большой',
+    unsupportedType: 'Неподдерживаемый формат файла',
+    attachmentLimit: 'Слишком много вложений',
+    visionUnsupported: 'Модель адресата не поддерживает изображения',
+    uploadFailed: 'Не удалось загрузить файл',
+    emptyDescription: 'Напишите первое сообщение менеджеру проекта или техническому советнику.',
   },
   en: {
     placeholder: 'Write a message…',
@@ -76,6 +121,21 @@ const STRINGS: Record<ChatLang, ChatStrings> = {
     status: 'Status',
     micHint: 'Voice input — coming soon',
     inactiveChat: 'Chat is not available for writing…',
+    attach: 'Attach files',
+    attachHint: 'Images png/jpeg/webp up to 5 MB, text files up to 1 MB, at most 10 per message',
+    dropHint: 'Drop files to attach',
+    removeAttachment: 'Remove attachment',
+    retryUpload: 'Retry upload',
+    uploading: 'Uploading…',
+    attachmentsLabel: 'Attachments',
+    openAttachment: 'Open attachment',
+    downloadAttachment: 'Download attachment',
+    fileTooLarge: 'File is too large',
+    unsupportedType: 'Unsupported file type',
+    attachmentLimit: 'Too many attachments',
+    visionUnsupported: 'The recipient model does not support images',
+    uploadFailed: 'Could not upload the file',
+    emptyDescription: 'Write the first message to the project manager or technical advisor.',
   },
 };
 

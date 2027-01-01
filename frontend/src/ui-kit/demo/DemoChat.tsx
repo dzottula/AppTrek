@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   AppTrekChat,
   type ChatAddressee,
+  type ChatAttachmentDraft,
   type ChatDetail,
   type ChatMessageItem,
   type ChatModel,
@@ -179,6 +180,72 @@ const PERSONAL_MESSAGES: ChatMessageItem[] = [
   },
 ];
 
+/* ---------- Вложения (UX-CHAT-02 этап D): черновики и лента ---------- */
+
+const ATTACH_MESSAGE: ChatMessageItem = {
+  id: 'att-m1',
+  author: OWNER,
+  body: 'Прикладываю схему и выгрузку логов по инциденту.',
+  createdAt: '2026-12-29T11:02:00Z',
+  mine: true,
+  attachments: [
+    // Демо без сети: картинка ведёт на статический ассет, документ — на
+    // содержательный путь вложений, чтобы проверить ссылки и размеры.
+    {
+      id: 'demo-att-1',
+      filename: 'architecture.png',
+      mime: 'image/png',
+      kind: 'image',
+      sizeBytes: 148 * 1024,
+      url: '/portraits/p01.webp',
+    },
+    {
+      id: 'demo-att-2',
+      filename: 'incident-logs.csv',
+      mime: 'text/csv',
+      kind: 'text',
+      sizeBytes: 12700,
+      url: '/api/v1/attachments/demo-att-2/content',
+    },
+  ],
+};
+
+const ATTACH_DRAFTS: ChatAttachmentDraft[] = [
+  {
+    id: 'demo-d1',
+    filename: 'mockups.png',
+    mime: 'image/png',
+    sizeBytes: 214 * 1024,
+    kind: 'image',
+    status: 'ready',
+    previewUrl: '/portraits/p03.webp',
+    error: null,
+    onRemove: () => {},
+  },
+  {
+    id: 'demo-d2',
+    filename: 'requirements.md',
+    mime: 'text/markdown',
+    sizeBytes: 12700,
+    kind: 'text',
+    status: 'uploading',
+    previewUrl: null,
+    error: null,
+    onRemove: () => {},
+  },
+  {
+    id: 'demo-d3',
+    filename: 'dump.exe',
+    mime: 'application/octet-stream',
+    sizeBytes: 42 * 1024 * 1024,
+    kind: 'text',
+    status: 'error',
+    previewUrl: null,
+    error: 'Неподдерживаемый формат файла',
+    onRemove: () => {},
+  },
+];
+
 /* ---------- Экран ---------- */
 
 export function DemoChat() {
@@ -191,6 +258,9 @@ export function DemoChat() {
   const [personalDraft, setPersonalDraft] = useState('');
   const [compactMessages, setCompactMessages] = useState<ChatMessageItem[]>(PERSONAL_MESSAGES);
   const [compactDraft, setCompactDraft] = useState('');
+  const [attachMessages, setAttachMessages] = useState<ChatMessageItem[]>([ATTACH_MESSAGE]);
+  const [attachDraft, setAttachDraft] = useState('');
+  const [attachDrafts, setAttachDrafts] = useState<ChatAttachmentDraft[]>(ATTACH_DRAFTS);
 
   const appendMine = (
     setter: React.Dispatch<React.SetStateAction<ChatMessageItem[]>>,
@@ -270,6 +340,50 @@ export function DemoChat() {
       },
     }),
     [compactMessages, compactDraft],
+  );
+
+  const attachModel = useMemo<ChatModel>(
+    () => ({
+      title: 'Вложения · демо',
+      participants: PERSONAL_PARTICIPANTS,
+      messages: attachMessages,
+      composer: {
+        value: attachDraft,
+        onChange: setAttachDraft,
+        onSend: () => {
+          const text = attachDraft.trim();
+          if (!text) return;
+          appendMine(setAttachMessages, text);
+          setAttachDraft('');
+        },
+        canSend: Boolean(attachDraft.trim()),
+        attachments: attachDrafts,
+        // Демо без сети: любой выбранный/перетащенный файл становится ready;
+        // превью у изображений — статический ассет-заглушка.
+        onFiles: (files) => {
+          setAttachDrafts((prev) => [
+            ...prev,
+            ...files.map((file, index) => {
+              const id = `demo-file-${prev.length + index}`;
+              const image = file.type.startsWith('image/');
+              return {
+                id,
+                filename: file.name,
+                mime: file.type,
+                sizeBytes: file.size,
+                kind: image ? ('image' as const) : ('text' as const),
+                status: 'ready' as const,
+                previewUrl: image ? '/portraits/p01.webp' : null,
+                error: null,
+                onRemove: () =>
+                  setAttachDrafts((current) => current.filter((draft) => draft.id !== id)),
+              };
+            }),
+          ]);
+        },
+      },
+    }),
+    [attachMessages, attachDraft, attachDrafts],
   );
 
   const emptyModel = useMemo<ChatModel>(
@@ -358,6 +472,29 @@ export function DemoChat() {
             mode="compact"
             testId="demo-chat-compact"
             ariaLabel="Компактный чат (демо)"
+          />
+        </div>
+      </section>
+
+      <section className="ds-chat-demo__section">
+        <h2 className="ds-chat-demo__title">Вложения</h2>
+        <p className="ds-chat-demo__hint">
+          Черновики в статусах ready / uploading / error, кнопка «+», drop и вставка из буфера.
+          Сообщение в ленте содержит изображение и документ. Демо-данные, сетевых вызовов нет.
+        </p>
+        <div className="ds-chat-demo__frame">
+          <AppTrekChat
+            model={attachModel}
+            testId="demo-chat-attachments"
+            ariaLabel="Чат с вложениями (демо)"
+          />
+        </div>
+        <div className="ds-chat-demo__frame ds-chat-demo__frame--compact">
+          <AppTrekChat
+            model={attachModel}
+            mode="compact"
+            testId="demo-chat-attachments-compact"
+            ariaLabel="Чат с вложениями, компактный (демо)"
           />
         </div>
       </section>

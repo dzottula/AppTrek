@@ -4,8 +4,8 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { I18nProvider } from '../../i18n';
 import { ThemeProvider } from '../../theme/ThemeProvider';
-import { AppTrekChat, classifyFeedChange, composerHeightMetrics, shouldSendOnKeyDown } from './AppTrekChat';
-import type { AppTrekChatProps, ChatMessageItem, ChatModel } from './types';
+import { AppTrekChat, classifyFeedChange, composerHeightMetrics, formatBytes, shouldSendOnKeyDown } from './AppTrekChat';
+import type { AppTrekChatProps, ChatAttachmentDraft, ChatMessageItem, ChatModel } from './types';
 
 // Vitest по умолчанию не подключает CSS (css: false), поэтому `?raw`/`?inline`
 // приходят пустыми: читаем chat.css с диска. @types/node в проект не входит
@@ -120,6 +120,34 @@ function PendingHarness() {
       </button>
     </>
   );
+}
+
+/**
+ * Композер с вложениями: черновики и приёмник файлов живут в состоянии-родителе,
+ * как в адаптерах стратегического чата (этап UX-CHAT-02 D).
+ */
+function AttachmentHarness(props: {
+  drafts?: ChatAttachmentDraft[];
+  canSend?: boolean;
+  onSend?: () => void;
+  onFiles?: (files: File[]) => void;
+}) {
+  const [draft, setDraft] = useState('');
+  const model = useMemo(
+    () =>
+      baseModel({
+        composer: {
+          value: draft,
+          onChange: setDraft,
+          onSend: props.onSend ?? (() => undefined),
+          canSend: props.canSend ?? true,
+          attachments: props.drafts,
+          onFiles: props.onFiles,
+        },
+      }),
+    [draft, props.drafts, props.canSend, props.onSend, props.onFiles],
+  );
+  return <AppTrekChat testId="chat" model={model} />;
 }
 
 const colleague = {
@@ -1500,5 +1528,299 @@ describe('AppTrekChat', () => {
     expect(inputRule).toMatch(/overflow-x\s*:\s*hidden/);
     expect(inputRule).toMatch(/overflow-y\s*:\s*hidden/);
     expect(inputRule).toMatch(/resize\s*:\s*none/);
+  });
+
+  /* ---------- Вложения: UX-CHAT-02 этап D ---------- */
+
+  const draftOf = (overrides: Partial<ChatAttachmentDraft> = {}): ChatAttachmentDraft => ({
+    id: 'd1',
+    filename: 'brief.txt',
+    mime: 'text/plain',
+    sizeBytes: 12700,
+    kind: 'text',
+    status: 'ready',
+    previewUrl: null,
+    error: null,
+    onRemove: vi.fn(),
+    ...overrides,
+  });
+
+  it('attachments: «+» есть только при onFiles; клик открывает скрытый input, onFiles получает File', () => {
+    const onFiles = vi.fn();
+    const first = renderChat({
+      model: baseModel({
+        composer: { value: '', onChange: () => undefined, onSend: vi.fn(), canSend: true },
+      }),
+    });
+    expect(screen.queryByTestId('chat-attach')).toBeNull();
+    expect(screen.queryByTestId('chat-file-input')).toBeNull();
+    first.unmount();
+
+    renderChat({
+      model: baseModel({
+        composer: { value: '', onChange: () => undefined, onSend: vi.fn(), canSend: true, onFiles },
+      }),
+    });
+    const input = screen.getByTestId('chat-file-input') as HTMLInputElement;
+    expect(input).toHaveAttribute('multiple');
+    expect(input).toHaveAttribute('accept', expect.stringContaining('image/png'));
+    const clickSpy = vi.spyOn(input, 'click').mockImplementation(() => undefined);
+    const plus = screen.getByTestId('chat-attach');
+    expect(plus).toHaveAttribute('aria-label', 'Прикрепить файлы');
+    // «+» — первый элемент инструментов, левее выбора адресата.
+    const tools = screen.getByTestId('chat-attach').closest('.apptrek-chat__composer-tools');
+    expect(tools?.firstElementChild).toBe(plus);
+    fireEvent.click(plus);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+
+    const png = new File(['png'], 'clip.png', { type: 'image/png' });
+    const txt = new File(['txt'], 'note.txt', { type: 'text/plain' });
+    fireEvent.change(input, { target: { files: [png, txt] } });
+    expect(onFiles).toHaveBeenCalledTimes(1);
+    expect(onFiles).toHaveBeenCalledWith([png, txt]);
+    // Значение сброшено: повторный выбор того же файла снова вызывает onChange.
+    expect(input.value).toBe('');
+  });
+
+  it('attachments: кнопка «+» disabled вместе с композером', () => {
+    renderChat({
+      model: baseModel({
+        composer: {
+          value: '',
+          onChange: () => undefined,
+          onSend: vi.fn(),
+          canSend: true,
+          disabled: true,
+          onFiles: () => undefined,
+        },
+      }),
+    });
+    expect(screen.getByTestId('chat-attach')).toBeDisabled();
+  });
+
+  it('attachments: удаление чипа вызывает onRemove черновика', () => {
+    const onRemove = vi.fn();
+    renderChat({
+      model: baseModel({
+        composer: {
+          value: '',
+          onChange: () => undefined,
+          onSend: vi.fn(),
+          canSend: true,
+          attachments: [
+            draftOf({ onRemove }),
+            draftOf({ id: 'd2', filename: 'pic.png', mime: 'image/png', kind: 'image', previewUrl: '/portraits/p02.webp', onRemove: vi.fn() }),
+          ],
+        },
+      }),
+    });
+    const row = screen.getByTestId('chat-attachments');
+    expect(within(row).getAllByTestId('chat-attachment-remove')).toHaveLength(2);
+    fireEvent.click(within(row).getAllByTestId('chat-attachment-remove')[0]);
+    expect(onRemove).toHaveBeenCalledTimes(1);
+    // Чип изображения рисует миниатюру 40×40 без alt-текста.
+    const thumb = row.querySelector('.apptrek-chat-attach__thumb');
+    expect(thumb).toHaveAttribute('src', '/portraits/p02.webp');
+    expect(thumb).toHaveAttribute('alt', '');
+  });
+
+  it('attachments: состояния чипов — aria-busy у uploading, подпись «Загрузка…», у error текст ошибки и retry', () => {
+    const retry = vi.fn();
+    renderChat({
+      model: baseModel({
+        composer: {
+          value: '',
+          onChange: () => undefined,
+          onSend: vi.fn(),
+          canSend: true,
+          attachments: [
+            draftOf({ status: 'uploading' }),
+            draftOf({
+              id: 'd2',
+              filename: 'dump.exe',
+              mime: 'application/octet-stream',
+              status: 'error',
+              error: 'Неподдерживаемый формат файла',
+              retry,
+            }),
+          ],
+        },
+      }),
+    });
+    const row = screen.getByTestId('chat-attachments');
+    const chips = row.querySelectorAll('.apptrek-chat-attach');
+    expect(chips[0]).toHaveAttribute('aria-busy', 'true');
+    expect(chips[0]).toHaveTextContent('Загрузка…');
+    expect(chips[0].querySelector('.apptrek-chat-attach__spinner')).not.toBeNull();
+
+    expect(chips[1]).not.toHaveAttribute('aria-busy');
+    expect(chips[1]).toHaveTextContent('Неподдерживаемый формат файла');
+    expect(chips[1].getAttribute('title')).toContain('Неподдерживаемый формат файла');
+    fireEvent.click(within(row).getByTestId('chat-attachment-retry'));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it('attachments: пустой текст и одно готовое вложение — Enter и submit отправляют', () => {
+    const onSend = vi.fn();
+    renderNode(
+      <AttachmentHarness
+        drafts={[draftOf()]}
+        onSend={onSend}
+      />,
+    );
+    const input = screen.getByTestId('chat-input');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onSend).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId('chat-send'));
+    expect(onSend).toHaveBeenCalledTimes(2);
+  });
+
+  it('attachments: только uploading/error вложения и пустой текст — не отправляется', () => {
+    const onSend = vi.fn();
+    renderChat({
+      model: baseModel({
+        composer: {
+          value: '   ',
+          onChange: () => undefined,
+          onSend,
+          canSend: true,
+          attachments: [
+            draftOf({ status: 'uploading' }),
+            draftOf({ id: 'd2', status: 'error', error: 'Не удалось загрузить файл' }),
+          ],
+        },
+      }),
+    });
+    fireEvent.keyDown(screen.getByTestId('chat-input'), { key: 'Enter' });
+    fireEvent.click(screen.getByTestId('chat-send'));
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('attachments: drop — оверлей появляется на dragenter и исчезает на dragleave/drop, drop отдаёт файлы', () => {
+    const onFiles = vi.fn();
+    const { root } = renderChat({
+      model: baseModel({
+        composer: { value: '', onChange: () => undefined, onSend: vi.fn(), canSend: true, onFiles },
+      }),
+    });
+    expect(screen.queryByTestId('chat-drop-overlay')).toBeNull();
+
+    // Без файлов в переносе (обычный текст) — оверлея нет.
+    fireEvent.dragEnter(root, { dataTransfer: { types: ['text/plain'] } });
+    expect(screen.queryByTestId('chat-drop-overlay')).toBeNull();
+
+    fireEvent.dragEnter(root, { dataTransfer: { types: ['Files'] } });
+    expect(root).toHaveClass('apptrek-chat--dropping');
+    expect(screen.getByTestId('chat-drop-overlay')).toHaveTextContent(
+      'Отпустите файлы, чтобы прикрепить',
+    );
+
+    fireEvent.dragLeave(root);
+    expect(root).not.toHaveClass('apptrek-chat--dropping');
+    expect(screen.queryByTestId('chat-drop-overlay')).toBeNull();
+
+    fireEvent.dragEnter(root, { dataTransfer: { types: ['Files'] } });
+    const file = new File(['x'], 'dropped.txt', { type: 'text/plain' });
+    fireEvent.drop(root, { dataTransfer: { types: ['Files'], files: [file] } });
+    expect(onFiles).toHaveBeenCalledTimes(1);
+    expect(onFiles).toHaveBeenCalledWith([file]);
+    expect(screen.queryByTestId('chat-drop-overlay')).toBeNull();
+    expect(root).not.toHaveClass('apptrek-chat--dropping');
+  });
+
+  it('attachments: drop без onFiles не перехватывается', () => {
+    const { root } = renderChat({
+      model: baseModel({
+        composer: { value: '', onChange: () => undefined, onSend: vi.fn(), canSend: true },
+      }),
+    });
+    fireEvent.dragEnter(root, { dataTransfer: { types: ['Files'] } });
+    expect(screen.queryByTestId('chat-drop-overlay')).toBeNull();
+    fireEvent.drop(root, { dataTransfer: { types: ['Files'], files: [new File(['x'], 'a.txt')] } });
+    expect(root).not.toHaveClass('apptrek-chat--dropping');
+  });
+
+  it('attachments: paste изображения перехватывается, paste текста — нет', () => {
+    const onFiles = vi.fn();
+    renderChat({
+      model: baseModel({
+        composer: { value: '', onChange: () => undefined, onSend: vi.fn(), canSend: true, onFiles },
+      }),
+    });
+    const input = screen.getByTestId('chat-input');
+    const png = new File(['png'], 'clip.png', { type: 'image/png' });
+    expect(fireEvent.paste(input, { clipboardData: { files: [png] } })).toBe(false);
+    expect(onFiles).toHaveBeenCalledTimes(1);
+    expect(onFiles).toHaveBeenCalledWith([png]);
+
+    // Текст без файлов вставляется как раньше (default не предотвращён).
+    expect(fireEvent.paste(input, { clipboardData: { files: [] } })).toBe(true);
+    expect(onFiles).toHaveBeenCalledTimes(1);
+  });
+
+  it('attachments: лента — миниатюра и чип-ссылка на содержимое вложения', () => {
+    renderChat({
+      model: baseModel({
+        messages: [
+          {
+            id: 'att-msg',
+            author: colleague,
+            body: 'С вложениями',
+            attachments: [
+              {
+                id: 'a-img',
+                filename: 'shot.png',
+                mime: 'image/png',
+                kind: 'image',
+                sizeBytes: 12345,
+                url: '/api/v1/attachments/a-img/content',
+              },
+              {
+                id: 'a-doc',
+                filename: 'notes.csv',
+                mime: 'text/csv',
+                kind: 'text',
+                sizeBytes: 12700,
+                url: '/api/v1/attachments/a-doc/content',
+              },
+            ],
+          },
+        ],
+      }),
+    });
+    const article = screen.getByTestId('chat-message-att-msg');
+    const imageLink = article.querySelector('.apptrek-chat-attachlist__image');
+    expect(imageLink).toHaveAttribute('href', '/api/v1/attachments/a-img/content');
+    expect(imageLink).toHaveAttribute('target', '_blank');
+    expect(imageLink).toHaveAttribute('rel', 'noreferrer');
+    expect(imageLink).toHaveAttribute('aria-label', 'Открыть вложение');
+    expect(imageLink).toHaveAttribute('title', 'shot.png');
+    const img = imageLink?.querySelector('img');
+    expect(img).toHaveAttribute('src', '/api/v1/attachments/a-img/content');
+    expect(img).toHaveAttribute('loading', 'lazy');
+
+    const docLink = article.querySelector('.apptrek-chat-attachlist__file');
+    expect(docLink).toHaveAttribute('href', '/api/v1/attachments/a-doc/content');
+    expect(docLink).toHaveAttribute('download');
+    expect(docLink).toHaveAttribute('aria-label', 'Скачать вложение');
+    expect(docLink).toHaveTextContent('notes.csv');
+    expect(docLink).toHaveTextContent('12,4 КБ');
+  });
+
+  it('attachments: без message.attachments блок вложений не рисуется', () => {
+    renderChat({
+      model: baseModel({ messages: [{ id: 'plain', author: colleague, body: 'Только текст' }] }),
+    });
+    expect(document.querySelector('.apptrek-chat-attachlist')).toBeNull();
+  });
+
+  it('formatBytes: байты, килобайты с запятой, мегабайты', () => {
+    expect(formatBytes(0)).toBe('0 Б');
+    expect(formatBytes(512)).toBe('512 Б');
+    expect(formatBytes(1024)).toBe('1 КБ');
+    expect(formatBytes(12700)).toBe('12,4 КБ');
+    expect(formatBytes(1536)).toBe('1,5 КБ');
+    expect(formatBytes(5 * 1024 * 1024)).toBe('5 МБ');
+    expect(formatBytes(219136)).toBe('214 КБ');
   });
 });

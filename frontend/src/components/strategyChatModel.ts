@@ -1,7 +1,9 @@
 import { describeReason } from '../api/errors';
 import type {
+  Attachment,
   Colleague,
   StrategyChannel,
+  StrategyMessage,
   StrategyParticipant,
   StrategyTarget,
   StrategyTurn,
@@ -11,11 +13,14 @@ import {
   chatStrings,
   type ChatActivityItem,
   type ChatAddressee,
+  type ChatAttachmentDraft,
   type ChatDetail,
   type ChatLang,
   type ChatMessageItem,
   type ChatModel,
   type ChatParticipant,
+  type ChatSentAttachment,
+  type ChatStrings,
 } from '../shared/chat';
 import { portraitForParticipant } from '../shared/ui/portraits';
 
@@ -66,10 +71,54 @@ export interface StrategyChatModelInput {
   canSend: boolean;
   pending: boolean;
   actionError: string;
+  /** Черновики вложений композера (этап UX-CHAT-02 D); без них строки нет. */
+  drafts?: ChatAttachmentDraft[];
+  /** Приём новых файлов; без него кнопка «+» и drop/paste недоступны. */
+  onFiles?: (files: File[]) => void;
   onLoadOlder: () => void;
   onControlTurn: (turn: StrategyTurn, action: 'stop' | 'resume') => void;
   onOpenTeam: () => void;
   onRetry?: () => void;
+}
+
+/**
+ * Человеческий текст ошибки вложений по коду причины сервера (этап D);
+ * неизвестный код — запасной текст (detail). Чистая функция без React.
+ */
+export function chatErrorText(s: ChatStrings, code: string | null, fallback: string): string {
+  switch (code) {
+    case 'attachment_unsupported_type':
+      return s.unsupportedType;
+    case 'attachment_too_large':
+      return s.fileTooLarge;
+    case 'attachment_limit':
+      return s.attachmentLimit;
+    case 'attachment_invalid':
+    case 'attachment_conflict':
+    case 'upload_failed':
+      return s.uploadFailed;
+    case 'vision_unsupported':
+      return s.visionUnsupported;
+    default:
+      return fallback;
+  }
+}
+
+/** Вложения истории канала → вложения сообщения чата; без вложений — undefined. */
+function sentAttachmentsOf(message: StrategyMessage): ChatSentAttachment[] | undefined {
+  if (!message.attachments || message.attachments.length === 0) {
+    return undefined;
+  }
+  return message.attachments.map(
+    (attachment: Attachment): ChatSentAttachment => ({
+      id: attachment.id,
+      filename: attachment.filename,
+      mime: attachment.mime,
+      kind: attachment.kind,
+      sizeBytes: attachment.size_bytes,
+      url: `/api/v1/attachments/${attachment.id}/content`,
+    }),
+  );
 }
 
 /**
@@ -156,6 +205,7 @@ export function buildStrategyChatModel(input: StrategyChatModelInput): ChatModel
       body: message.body,
       createdAt: message.created_at,
       mine,
+      attachments: sentAttachmentsOf(message),
     };
   });
 
@@ -282,6 +332,8 @@ export function buildStrategyChatModel(input: StrategyChatModelInput): ChatModel
       pending,
       label: t('strategy.message'),
       maxLength: 30000,
+      attachments: input.drafts,
+      onFiles: input.onFiles,
     };
   }
   if (footerNotice) {

@@ -179,6 +179,8 @@ export interface AppTrekApiClient extends SystemApiClient {
   ) => Promise<import('./types').StrategyTurn>;
   decideManagementProposal: (projectId: string, proposalId: string, digest: string,
     decision: 'accept' | 'reject', taskId?: string) => Promise<{ proposal: import('./types').ManagementProposal }>;
+  uploadAttachment: (projectId: string, file: File, signal?: AbortSignal) =>
+    Promise<import('./types').Attachment>;
   createProject: (body: ProjectCreateRequest) => Promise<Project>;
   archiveProject: (
     projectId: string,
@@ -742,6 +744,32 @@ export const apiClient: AppTrekApiClient = {
     request(`${managementConversation(projectId, taskId)}/proposals/${proposalId}/decision`, {
       method: 'POST', body: { digest, decision },
     }),
+  // UX-CHAT-02: multipart-загрузка вложения чата. Content-Type не задаётся —
+  // браузер сам ставит multipart/form-data с boundary; CSRF обязателен.
+  uploadAttachment: async (projectId, file, signal) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    let response: Response;
+    try {
+      response = await fetch(`${API_BASE}/api/v1/projects/${projectId}/attachments`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { Accept: 'application/json', 'X-CSRF-Token': csrfToken ?? '' },
+        body: formData,
+        signal,
+      });
+    } catch (error) {
+      throw new ApiError(
+        0,
+        'network_error',
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+    if (!response.ok) {
+      throw await toApiError(response);
+    }
+    return (await response.json()) as import('./types').Attachment;
+  },
   getProject: async (projectId) =>
     unwrap(
       await request<{ project: Project }>(`/api/v1/projects/${projectId}`),

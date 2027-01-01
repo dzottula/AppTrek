@@ -6,6 +6,8 @@ import {
   useMemo,
   useRef,
   useState,
+  type ClipboardEvent as ReactClipboardEvent,
+  type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
 } from 'react';
@@ -18,13 +20,16 @@ import {
   IconArrowUp,
   IconCheck,
   IconChevronDown,
+  IconClose,
   IconCollapse,
   IconCopy,
+  IconDocuments,
   IconExpand,
   IconInfo,
   IconMic,
   IconMore,
   IconPlay,
+  IconPlus,
   IconStop,
   IconTeam,
 } from '../ui/icons';
@@ -35,6 +40,7 @@ import type {
   AppTrekChatProps,
   ChatActivityItem,
   ChatAddressee,
+  ChatAttachmentDraft,
   ChatDetail,
   ChatMessageAction,
   ChatMessageItem,
@@ -46,6 +52,36 @@ import './chat.css';
 const CONTINUED_WINDOW_MS = 5 * 60 * 1000;
 const COPIED_TIMEOUT_MS = 1600;
 const STICK_THRESHOLD_PX = 80;
+
+/** Допустимые файлы во вложениях: подборщик ОС фильтрует по mime и расширению. */
+const FILE_INPUT_ACCEPT =
+  'image/png,image/jpeg,image/webp,text/plain,text/markdown,text/csv,application/json,.txt,.md,.csv,.json';
+
+/**
+ * Размер файла по-человечески: байты → КБ/МБ/ГБ, дробная часть через запятую
+ * с одним знаком (`12,4 КБ`). Локаль не привлекаем — словарь чата ru-первый.
+ */
+export function formatBytes(bytes: number): string {
+  const units = ['Б', 'КБ', 'МБ', 'ГБ'] as const;
+  let value = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  const rounded = unit === 0 ? Math.round(value) : Math.round(value * 10) / 10;
+  const text =
+    unit === 0 || Number.isInteger(rounded)
+      ? String(rounded)
+      : rounded.toFixed(1).replace('.', ',');
+  return `${text} ${units[unit]}`;
+}
+
+/** Событие переноса несёт файлы (а не текст/ссылку): ориентируемся по types. */
+function dragHasFiles(event: ReactDragEvent): boolean {
+  const types = event.dataTransfer?.types;
+  return Boolean(types && Array.from(types).includes('Files'));
+}
 
 export type CopyState = 'copied' | 'error';
 
@@ -427,6 +463,46 @@ function ChatMessageView({
         <div className="apptrek-chat-msg__body">
           <ChatMarkdown content={message.body} />
         </div>
+        {message.attachments && message.attachments.length > 0 ? (
+          <div className="apptrek-chat-attachlist">
+            {message.attachments.map((attachment) =>
+              attachment.kind === 'image' ? (
+                <a
+                  key={attachment.id}
+                  className="apptrek-chat-attachlist__image"
+                  href={attachment.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label={s.openAttachment}
+                  title={attachment.filename}
+                >
+                  <img
+                    src={attachment.url}
+                    alt={attachment.filename}
+                    loading="lazy"
+                  />
+                </a>
+              ) : (
+                <a
+                  key={attachment.id}
+                  className="apptrek-chat-attachlist__file"
+                  href={attachment.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  download
+                  aria-label={s.downloadAttachment}
+                  title={attachment.filename}
+                >
+                  <IconDocuments size={14} />
+                  <span className="apptrek-chat-attachlist__name">{attachment.filename}</span>
+                  <span className="apptrek-chat-attachlist__size">
+                    {formatBytes(attachment.sizeBytes)}
+                  </span>
+                </a>
+              ),
+            )}
+          </div>
+        ) : null}
         <div className="apptrek-chat-msg__foot">
           {mine ? (
             <>
@@ -608,6 +684,63 @@ function AddresseePicker({ addressees, current, s, disabled, onChange }: Address
   );
 }
 
+/* ---------- Вложения композера ---------- */
+
+/** Компактный чип черновика вложения: миниатюра/иконка, имя, состояние. */
+function AttachmentChip({ draft, s }: { draft: ChatAttachmentDraft; s: ChatStrings }) {
+  const title = [draft.filename, formatBytes(draft.sizeBytes), draft.error ?? undefined]
+    .filter(Boolean)
+    .join(' · ');
+  return (
+    <span
+      className={cx('apptrek-chat-attach', `apptrek-chat-attach--${draft.status}`)}
+      aria-busy={draft.status === 'uploading' || undefined}
+      title={title}
+    >
+      {draft.kind === 'image' && draft.previewUrl ? (
+        <img className="apptrek-chat-attach__thumb" src={draft.previewUrl} alt="" />
+      ) : (
+        <IconDocuments className="apptrek-chat-attach__icon" size={16} />
+      )}
+      <span className="apptrek-chat-attach__text">
+        <span className="apptrek-chat-attach__name">{draft.filename}</span>
+        {draft.status === 'uploading' ? (
+          <span className="apptrek-chat-attach__state">{s.uploading}</span>
+        ) : draft.status === 'error' && draft.error ? (
+          <span className="apptrek-chat-attach__state apptrek-chat-attach__state--error">
+            {draft.error}
+          </span>
+        ) : (
+          <span className="apptrek-chat-attach__size">{formatBytes(draft.sizeBytes)}</span>
+        )}
+      </span>
+      {draft.status === 'uploading' ? (
+        <span className="apptrek-chat-attach__spinner" aria-hidden="true" />
+      ) : null}
+      {draft.status === 'error' && draft.retry ? (
+        <button
+          type="button"
+          className="apptrek-chat-attach__retry"
+          data-testid="chat-attachment-retry"
+          onClick={draft.retry}
+        >
+          {s.retryUpload}
+        </button>
+      ) : null}
+      <button
+        type="button"
+        className="apptrek-chat-attach__remove"
+        aria-label={s.removeAttachment}
+        title={s.removeAttachment}
+        data-testid="chat-attachment-remove"
+        onClick={draft.onRemove}
+      >
+        <IconClose size={12} />
+      </button>
+    </span>
+  );
+}
+
 /* ---------- Композер ---------- */
 
 interface ComposerProps {
@@ -622,10 +755,13 @@ function Composer({ model, s, inputRef }: ComposerProps) {
   const addressees = model.addressees ?? [];
   const currentAddressee =
     addressees.find((addressee) => addressee.id === model.addresseeId) ?? addressees[0];
+  const onFiles = composer?.onFiles;
+  const attachments = useMemo(() => composer?.attachments ?? [], [composer?.attachments]);
   // Маркер «только что отправляли» — после снятия pending/disabled вернём
   // фокус в поле. Без cleanup-сброса: в StrictMode эффект выполняется
   // mount → cleanup → mount, и сброс в cleanup стирал бы маркер.
   const restoreFocusRef = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Авто-высота (этап UX-CHAT-02): одна строка покою, до 8 строк при наборе,
   // дальше — внутренняя прокрутка. Метрики считает чистая
@@ -676,8 +812,10 @@ function Composer({ model, s, inputRef }: ComposerProps) {
 
   const requestSend = () => {
     // Пустое/пробельное значение не отправляется — защита на уровне
-    // компонента, независимо от canSend адаптера.
-    if (!composer.canSend || value.trim() === '') {
+    // компонента, независимо от canSend адаптера. Исключение — сообщение
+    // только из вложений: без текста, но с черновиком в статусе ready.
+    const hasReadyAttachment = attachments.some((draft) => draft.status === 'ready');
+    if (!composer.canSend || (value.trim() === '' && !hasReadyAttachment)) {
       return;
     }
     restoreFocusRef.current = true;
@@ -694,7 +832,26 @@ function Composer({ model, s, inputRef }: ComposerProps) {
     requestSend();
   };
 
+  // Вставка изображения из буфера становится вложением; текст вставляется
+  // как раньше (preventDefault только при наличии файлов-изображений).
+  const onPaste = (event: ReactClipboardEvent<HTMLTextAreaElement>) => {
+    if (!onFiles) {
+      return;
+    }
+    const images = Array.from(event.clipboardData?.files ?? []).filter((file) =>
+      file.type.startsWith('image/'),
+    );
+    if (images.length > 0) {
+      event.preventDefault();
+      onFiles(images);
+    }
+  };
+
   const disabled = Boolean(composer.disabled || composer.pending);
+
+  const pickFiles = () => {
+    fileInputRef.current?.click();
+  };
 
   return (
     <form
@@ -704,6 +861,18 @@ function Composer({ model, s, inputRef }: ComposerProps) {
         requestSend();
       }}
     >
+      {attachments.length > 0 ? (
+        <div
+          className="apptrek-chat-attachrow"
+          data-testid="chat-attachments"
+          aria-label={s.attachmentsLabel}
+          title={s.attachHint}
+        >
+          {attachments.map((draft) => (
+            <AttachmentChip key={draft.id} draft={draft} s={s} />
+          ))}
+        </div>
+      ) : null}
       <textarea
         ref={inputRef}
         className="apptrek-chat__input"
@@ -715,10 +884,45 @@ function Composer({ model, s, inputRef }: ComposerProps) {
         disabled={disabled}
         onChange={(event) => composer.onChange(event.target.value)}
         onKeyDown={onKeyDown}
+        onPaste={onPaste}
         data-testid="chat-input"
       />
       <div className="apptrek-chat__composer-foot">
         <div className="apptrek-chat__composer-tools">
+          {/* Кнопка «+» — первый элемент инструментов (UX-CHAT-02 этап D):
+              видна только когда адаптер принимает файлы (composer.onFiles). */}
+          {onFiles ? (
+            <>
+              <IconButton
+                className="apptrek-chat__attach"
+                variant="ghost"
+                size="md"
+                label={s.attach}
+                disabled={disabled}
+                data-testid="chat-attach"
+                onClick={pickFiles}
+              >
+                <IconPlus size={16} />
+              </IconButton>
+              {/* Скрытый, но «живой» input: не display:none, чтобы программный
+                  click() открывал подборщик и тесты находили элемент. */}
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept={FILE_INPUT_ACCEPT}
+                className="apptrek-chat__file-input"
+                data-testid="chat-file-input"
+                onChange={(event) => {
+                  const files = Array.from(event.target.files ?? []);
+                  event.target.value = '';
+                  if (files.length > 0) {
+                    onFiles(files);
+                  }
+                }}
+              />
+            </>
+          ) : null}
           {addressees.length > 0 && currentAddressee ? (
             <AddresseePicker
               addressees={addressees}
@@ -748,8 +952,7 @@ function Composer({ model, s, inputRef }: ComposerProps) {
           ))}
         </div>
         {/* Микрофон — заглушка (этап UX-CHAT-02): записи и запроса разрешений
-            нет, кнопка «+»/вложения появятся на следующем этапе.
-            type="button" — кнопка не отправляет форму. */}
+            нет. type="button" — кнопка не отправляет форму. */}
         <IconButton
           className="apptrek-chat__mic"
           variant="ghost"
@@ -828,6 +1031,55 @@ export function AppTrekChat({
   const [copyState, setCopyState] = useState<{ id: string; state: CopyState } | null>(null);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
+
+  // Drag&drop файлов на чат (этап D): включается только когда адаптер принимает
+  // файлы и ввод доступен. Счётчик dragenter/dragleave переживает вложенные
+  // элементы; relatedTarget === null означает уход за пределы окна.
+  const composer = model.composer;
+  const chatOnFiles = composer?.onFiles;
+  const attachmentsEnabled = Boolean(chatOnFiles) && !composer?.disabled;
+  const dragDepth = useRef(0);
+  const [dropping, setDropping] = useState(false);
+
+  const handleDragEnter = (event: ReactDragEvent) => {
+    if (!attachmentsEnabled || !dragHasFiles(event)) {
+      return;
+    }
+    event.preventDefault();
+    dragDepth.current += 1;
+    setDropping(true);
+  };
+
+  const handleDragOver = (event: ReactDragEvent) => {
+    if (!attachmentsEnabled || !dragHasFiles(event)) {
+      return;
+    }
+    event.preventDefault();
+  };
+
+  const handleDragLeave = (event: ReactDragEvent) => {
+    if (!attachmentsEnabled) {
+      return;
+    }
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0 || event.relatedTarget === null) {
+      dragDepth.current = 0;
+      setDropping(false);
+    }
+  };
+
+  const handleDrop = (event: ReactDragEvent) => {
+    if (!attachmentsEnabled) {
+      return;
+    }
+    event.preventDefault();
+    dragDepth.current = 0;
+    setDropping(false);
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    if (files.length > 0) {
+      chatOnFiles?.(files);
+    }
+  };
 
   const toggleFull = useCallback(() => setFull(!full), [full, setFull]);
 
@@ -1038,6 +1290,7 @@ export function AppTrekChat({
         'apptrek-chat',
         mode === 'compact' && 'apptrek-chat--compact',
         full && 'apptrek-chat--fullscreen',
+        dropping && 'apptrek-chat--dropping',
         className,
       )}
       data-testid={testId}
@@ -1045,7 +1298,17 @@ export function AppTrekChat({
       aria-modal={full ? true : undefined}
       aria-label={ariaLabel ?? model.title}
       tabIndex={-1}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
     >
+      {dropping ? (
+        <div className="apptrek-chat__drop-overlay" data-testid="chat-drop-overlay">
+          <span>{s.dropHint}</span>
+        </div>
+      ) : null}
+
       <ChatHead
         model={model}
         showTitle={showTitle}

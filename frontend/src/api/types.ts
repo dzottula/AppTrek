@@ -56,7 +56,7 @@ export interface ManagementChannel {
   is_lead: boolean;
   lead_id: string | null;
   active: boolean;
-  messages: { id: string; author_name: string | null; author_participant_id: string; body: string }[];
+  messages: { id: string; author_name: string | null; author_participant_id: string; body: string; attachments?: Attachment[] }[];
   before: number | null;
   turn: {
     id: string; generation: string | null;
@@ -66,6 +66,16 @@ export interface ManagementChannel {
       cost_amount: string | null; currency: string; cost_unknown: boolean } | null;
   } | null;
   consultation?: ManagementConsultation | null;
+}
+
+/** Вложение сообщения чата (UX-CHAT-02): метаданные загруженного файла. */
+export interface Attachment {
+  id: string;
+  filename: string;
+  mime: string;
+  kind: 'image' | 'text';
+  size_bytes: number;
+  sha256: string;
 }
 
 export type StrategyTarget = 'lead' | 'advisor';
@@ -87,6 +97,7 @@ export interface StrategyMessage {
   body: string;
   created_at: string | null;
   meta?: Record<string, unknown>;
+  attachments?: Attachment[];
 }
 
 export interface StrategyTurn {

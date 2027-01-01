@@ -5,6 +5,8 @@ export type {
   ChatActionIcon,
   ChatActivityItem,
   ChatAddressee,
+  ChatAttachmentDraft,
+  ChatAttachmentStatus,
   ChatAuthor,
   ChatAuthorKind,
   ChatComposerState,
@@ -14,6 +16,7 @@ export type {
   ChatMode,
   ChatModel,
   ChatParticipant,
+  ChatSentAttachment,
 } from './types';
 export { chatStrings, type ChatLang, type ChatStrings } from './chatText';
 export {

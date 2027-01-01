@@ -1,15 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { StrategyChannel, StrategyParticipant, StrategyTurn } from '../api/types';
 import { ru, type TranslationKey } from '../i18n/ru';
+import { chatStrings } from '../shared/chat';
 import { portraitForParticipant } from '../shared/ui/portraits';
 import { makeColleague } from '../test-utils';
 import {
   buildStrategyChatModel,
+  chatErrorText,
   STRATEGY_ACTIVE_STATUSES,
   type StrategyChatModelInput,
 } from './strategyChatModel';
 
 const t = (key: TranslationKey): string => ru[key];
+const s = chatStrings('ru');
 
 const person = (overrides: Partial<StrategyParticipant> = {}): StrategyParticipant => ({
   target: 'lead',
@@ -331,5 +334,61 @@ describe('buildStrategyChatModel', () => {
     // Участник вне каталога коллег остаётся на резервном хэше по participant_id.
     expect(ghost.author?.portrait).toBe(portraitForParticipant({ id: 'ghost', kind: 'internal' }));
     expect(ghost.author?.portrait).not.toBe('/portraits/p11.webp');
+  });
+
+  it('вложения истории: attachments сообщения → ChatSentAttachment со ссылкой на содержимое', () => {
+    const model = buildStrategyChatModel(input({
+      channel: makeChannel({
+        messages: [
+          { id: 'm1', author_participant_id: 'me1', author_name: 'Я', author_role: 'owner',
+            body: 'файл прилагаю', created_at: null,
+            attachments: [
+              { id: 'att-1', filename: 'schema.png', mime: 'image/png', kind: 'image',
+                size_bytes: 2048, sha256: 'a'.repeat(64) },
+              { id: 'att-2', filename: 'report.md', mime: 'text/markdown', kind: 'text',
+                size_bytes: 4096, sha256: 'b'.repeat(64) },
+            ] },
+          { id: 'm2', author_participant_id: 'lead1', author_name: null, author_role: 'lead',
+            body: 'без вложений', created_at: null },
+        ],
+      }),
+    }));
+
+    const [withFiles, without] = model.messages;
+    expect(withFiles.attachments).toEqual([
+      { id: 'att-1', filename: 'schema.png', mime: 'image/png', kind: 'image',
+        sizeBytes: 2048, url: '/api/v1/attachments/att-1/content' },
+      { id: 'att-2', filename: 'report.md', mime: 'text/markdown', kind: 'text',
+        sizeBytes: 4096, url: '/api/v1/attachments/att-2/content' },
+    ]);
+    expect(without.attachments).toBeUndefined();
+  });
+
+  it('композер прокидывает черновики вложений и приёмник файлов; без них поля пусты', () => {
+    const onFiles = vi.fn();
+    const drafts = [
+      { id: 'd1', filename: 'a.txt', mime: 'text/plain', sizeBytes: 3, kind: 'text' as const,
+        status: 'uploading' as const, previewUrl: null, error: null, onRemove: vi.fn() },
+    ];
+    const withDrafts = buildStrategyChatModel(input({ drafts, onFiles }));
+    expect(withDrafts.composer?.attachments).toEqual(drafts);
+    withDrafts.composer?.onFiles?.([new File(['x'], 'a.txt', { type: 'text/plain' })]);
+    expect(onFiles).toHaveBeenCalledTimes(1);
+
+    const plain = buildStrategyChatModel(input());
+    expect(plain.composer?.attachments).toBeUndefined();
+    expect(plain.composer?.onFiles).toBeUndefined();
+  });
+
+  it('chatErrorText: блочный маппинг кодов вложений, иначе запасной текст', () => {
+    expect(chatErrorText(s, 'attachment_unsupported_type', 'x')).toBe('Неподдерживаемый формат файла');
+    expect(chatErrorText(s, 'attachment_too_large', 'x')).toBe('Файл слишком большой');
+    expect(chatErrorText(s, 'attachment_limit', 'x')).toBe('Слишком много вложений');
+    expect(chatErrorText(s, 'attachment_invalid', 'x')).toBe('Не удалось загрузить файл');
+    expect(chatErrorText(s, 'attachment_conflict', 'x')).toBe('Не удалось загрузить файл');
+    expect(chatErrorText(s, 'upload_failed', 'x')).toBe('Не удалось загрузить файл');
+    expect(chatErrorText(s, 'vision_unsupported', 'x')).toBe('Модель адресата не поддерживает изображения');
+    expect(chatErrorText(s, null, 'запасной')).toBe('запасной');
+    expect(chatErrorText(s, 'http_500', 'запасной')).toBe('запасной');
   });
 });

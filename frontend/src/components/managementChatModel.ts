@@ -148,7 +148,9 @@ export function buildManagementChatModel(input: ManagementChatModelInput): ChatM
     error: input.error ? t('mgchat.error') : null,
     loadError: false,
     onRetry: input.onRetry,
-    empty: messages.length === 0 ? { description: s.emptyTitle } : undefined,
+    empty: messages.length === 0
+      ? { title: s.emptyTitle, description: s.emptyDescription }
+      : undefined,
   };
 
   if (channel.active) {

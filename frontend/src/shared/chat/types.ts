@@ -32,6 +32,31 @@ export interface ChatMessageItem {
   system?: boolean;
   /** Технические сведения сообщения — скрыты под «Детали». */
   details?: ChatDetail[];
+  /** Вложения отправленного сообщения: миниатюры/чипы-ссылки под текстом. */
+  attachments?: ChatSentAttachment[];
+}
+
+/** Статус черновика вложения в композере. */
+export type ChatAttachmentStatus = 'uploading' | 'ready' | 'error';
+
+export interface ChatAttachmentDraft {
+  id: string;                 // локальный ключ строки
+  filename: string;
+  mime: string;
+  sizeBytes: number;
+  kind: 'image' | 'text';
+  status: ChatAttachmentStatus;
+  /** object URL локального превью (изображение) либо готовый URL содержимого. */
+  previewUrl?: string | null;
+  /** Человеческий текст ошибки загрузки/валидации. */
+  error?: string | null;
+  retry?: () => void;
+  onRemove: () => void;
+}
+
+/** Вложение уже отправленного сообщения (лента). */
+export interface ChatSentAttachment {
+  id: string; filename: string; mime: string; kind: 'image' | 'text'; sizeBytes: number; url: string;
 }
 
 export interface ChatAction {
@@ -110,6 +135,13 @@ export interface ChatComposerState {
   maxLength?: number;
   /** Дополнительные действия отправки (например «Сохранить заметку»). */
   secondaryActions?: ChatComposerAction[];
+  /** Черновики вложений над полем ввода; пусто/undefined — строка не рисуется. */
+  attachments?: ChatAttachmentDraft[];
+  /**
+   * Приём новых файлов («+», drop, paste). Если не передан — функции вложений
+   * в чате недоступны: кнопки «+» нет, drop/paste не перехватываются.
+   */
+  onFiles?: (files: File[]) => void;
 }
 
 export interface ChatModel {

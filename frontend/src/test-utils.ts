@@ -220,6 +220,10 @@ export function makeApi(
     getProject: vi.fn().mockResolvedValue(makeProject()),
     saveManagement: vi.fn(),
     sendStrategyMessage: vi.fn().mockResolvedValue({ message: {}, turns: [] }),
+  uploadAttachment: vi.fn().mockResolvedValue({
+    id: 'att1', filename: 'file.txt', mime: 'text/plain',
+    kind: 'text', size_bytes: 4, sha256: 'a'.repeat(64),
+  }),
   controlStrategyTurn: vi.fn(),
   decideManagementProposal: vi.fn(),
   getStrategyChannel: vi.fn().mockResolvedValue({

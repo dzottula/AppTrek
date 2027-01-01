@@ -349,12 +349,14 @@ describe('buildManagementChatModel', () => {
     expect(buildManagementChatModel(input()).hasOlder).toBe(false);
   });
 
-  it('участников-чипов нет, заголовок из i18n, empty-состояние на существующей строке', () => {
+  it('участников-чипов нет, заголовок из i18n, empty-состояние: заголовок и описание не дублируются', () => {
     const model = buildManagementChatModel(input());
     expect(model.participants).toEqual([]);
     expect(model.participantsAction).toBeUndefined();
     expect(model.title).toBe(ru['mgchat.title']);
-    expect(model.empty).toEqual({ description: s.emptyTitle });
+    // Этап UX-CHAT-02 D: раньше описание дублировало заголовок «Начните разговор».
+    expect(model.empty).toEqual({ title: s.emptyTitle, description: s.emptyDescription });
+    expect(model.empty?.title).not.toBe(model.empty?.description);
 
     const withMessages = buildManagementChatModel(input({
       messages: [{ id: 'm1', author_name: 'Аня', author_participant_id: 'p1', body: 'привет' }],
