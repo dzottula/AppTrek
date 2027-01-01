@@ -1,5 +1,49 @@
 """Wire formats at the Model Gateway boundary."""
 import json
+import re
+
+
+_DATA_URL = re.compile(r"^data:([A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$")
+
+
+def _data_url_parts(url):
+    """``(mime, base64 payload)`` of an image data URL, best effort."""
+    match = _DATA_URL.match(str(url or ""))
+    if match is None:
+        return "application/octet-stream", ""
+    return match.group(1), match.group(2)
+
+
+def _content_parts(content, responses):
+    """Translate one message content for the responses/messages protocols.
+
+    A string content passes through untouched; a multimodal list becomes the
+    protocol's own part shapes: ``input_text``/``input_image`` for Responses,
+    ``text``/``image`` blocks with a base64 source for Anthropic.
+    """
+    if not isinstance(content, list):
+        return content
+    parts = []
+    for part in content:
+        if not isinstance(part, dict):
+            parts.append(part)
+            continue
+        kind = part.get("type")
+        if kind == "text" and isinstance(part.get("text"), str):
+            parts.append(dict(type="input_text" if responses else "text", text=part["text"]))
+        elif kind == "image_url":
+            url = part.get("image_url")
+            if isinstance(url, dict):
+                url = url.get("url")
+            if responses:
+                parts.append(dict(type="input_image", image_url=url))
+            else:
+                mime, data = _data_url_parts(url)
+                parts.append(dict(type="image", source=dict(
+                    type="base64", media_type=mime, data=data)))
+        else:
+            parts.append(part)
+    return parts
 
 
 def encode(kind, payload):
@@ -38,7 +82,7 @@ def encode(kind, payload):
             if blocks:
                 messages.append(dict(role=role, content=blocks))
         else:
-            messages.append(dict(role=role, content=content))
+            messages.append(dict(role=role, content=_content_parts(content, responses)))
     if system:
         body["instructions" if responses else "system"] = "\n".join(system)
     limit = payload.get("max_tokens")

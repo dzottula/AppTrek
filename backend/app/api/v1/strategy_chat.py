@@ -256,6 +256,12 @@ def send(project_id: uuid.UUID, body: PostStrategyMessage, request: Request,
     thread = chat.open_channel(db, project, actor, kind=kind, task_id=task_id)
     if chat.current_run(db, thread):
         chat.deny("turn_active")
+    # An explicit refusal before the message exists: a target colleague whose
+    # model cannot accept images never receives a vision-bound turn.
+    attachments.require_vision_for_images(
+        db, body.attachment_ids,
+        [chat.strategy_actor_id(project, target) for target in targets],
+    )
     meta = {"strategy_target": body.target}
     if task is not None:
         meta["task_version"] = task.version

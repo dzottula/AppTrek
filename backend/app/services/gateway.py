@@ -10,9 +10,11 @@ persisted in ``model_run`` / audit records.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import ipaddress
 import json
+import re
 import socket
 import threading
 import time
@@ -629,8 +631,37 @@ def _record_run(
     return run
 
 
+_DATA_URL_RE = re.compile(r"data:([A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)")
+
+
+def _digest_data_urls(value):
+    """Copy of ``value`` where every image payload is replaced by its digest.
+
+    The prompt fingerprint must stay stable and cheap regardless of the size
+    of attached images, so a data URL keeps its mime but the base64 payload
+    becomes ``sha256:<hex>``. Strings without data URLs are returned as is,
+    which keeps the fingerprint of plain-text prompts byte-identical.
+    """
+
+    if isinstance(value, str):
+        return _DATA_URL_RE.sub(
+            lambda match: (
+                f"data:{match.group(1)};base64,sha256:"
+                f"{hashlib.sha256(base64.b64decode(match.group(2))).hexdigest()}"
+            ),
+            value,
+        )
+    if isinstance(value, dict):
+        return {key: _digest_data_urls(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_digest_data_urls(item) for item in value]
+    return value
+
+
 def prompt_fingerprint(messages: list[dict]) -> str:
-    serialized = json.dumps(messages, sort_keys=True, ensure_ascii=False)
+    serialized = json.dumps(
+        _digest_data_urls(messages), sort_keys=True, ensure_ascii=False
+    )
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 

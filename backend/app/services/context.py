@@ -9,6 +9,7 @@ record, not a copy of the private context.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import re
@@ -20,6 +21,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
+from app.core.errors import DomainError
 from app.models.collab import Discussion, Message
 from app.models.colleague_runtime import ContextManifest
 from app.models.document import Document
@@ -30,7 +32,10 @@ from app.models.task import Task
 from app.models.management import TaskDependency
 from app.models.structure import Direction
 from app.models.work import SpecRevision, Submission
+from app.services import attachments as attachments_service
 from app.services import documents as documents_service
+from app.services import output_limits
+from app.services.output_limits import VISION_IMAGE_TOKENS
 from app.services.specs import execution_revision
 
 POLICY_TEXT = (
@@ -45,6 +50,11 @@ POLICY_TEXT = (
 )
 
 _DOC_REFERENCE = re.compile(r"doc:([A-Za-z0-9._/-]{1,255})")
+
+# Text attachments quoted inside one message (UX-CHAT-02 C2): each file is
+# capped, the per-message total is capped; later files collapse to a marker.
+MAX_ATTACHMENT_TEXT_CHARS = 16000
+MAX_ATTACHMENT_TOTAL_CHARS = 60000
 
 
 @dataclass
@@ -110,6 +120,44 @@ def _management_task_sources(db, task, project_id):
     return blocks
 
 
+def _attachment_rows(rows: list) -> list[str]:
+    """Rendered text-attachment quotations for one message, within the caps."""
+
+    rendered: list[str] = []
+    total = 0
+    for attachment in rows:
+        if attachment.kind != "text" or not attachment.text_content:
+            continue
+        remaining = MAX_ATTACHMENT_TOTAL_CHARS - total
+        if remaining <= 0:
+            rendered.append(
+                f"[вложение: {attachment.filename} — не показано: "
+                "превышен лимит текста вложений]"
+            )
+            continue
+        content = attachment.text_content
+        limit = min(MAX_ATTACHMENT_TEXT_CHARS, remaining)
+        if len(content) > limit:
+            content = (
+                f"{content[:limit]}\n[…текст вложения обрезан: показаны первые "
+                f"{limit} из {len(attachment.text_content)} символов]"
+            )
+        total += len(content)
+        rendered.append(
+            f"[вложение: {attachment.filename}, {attachment.mime}, "
+            f"{attachment.size_bytes} байт]\n{content}"
+        )
+    return rendered
+
+
+def _message_text_with_attachments(message: Message, rows: list | None) -> str:
+    """One source for budget and rendering: body plus its text attachments."""
+
+    lines = [message.body or ""]
+    lines.extend(_attachment_rows(rows or []))
+    return "\n\n".join(lines)
+
+
 def _message_author_handles(
     db: Session, messages: list[Message]
 ) -> dict[uuid.UUID, str]:
@@ -150,8 +198,10 @@ def _render_blocks(
                 sections["discussion"].append(block.text)
                 continue
             handle = handles.get(message.author_participant_id, "unknown")
+            # The rendered line quotes exactly the budgeted text (block.text),
+            # which already includes the message's text attachments.
             sections["discussion"].append(
-                f"[{message.number}] @{handle}: {message.body}"
+                f"[{message.number}] @{handle}: {block.text}"
             )
 
     parts: list[str] = []
@@ -226,10 +276,10 @@ def build_context(
     """Build a bounded prompt and persist its manifest."""
 
     divisor = max(1, settings.gateway_prompt_chars_per_token)
+    config = db.get(ModelConfig, revision.model_config_id)
     if token_limit is None:
-        model = db.get(ModelConfig, revision.model_config_id)
         from app.services.gateway import context_limit
-        token_limit = context_limit(model)
+        token_limit = context_limit(config)
     reserve = (
         answer_reserve
         if answer_reserve is not None
@@ -422,8 +472,33 @@ def build_context(
     messages_by_id = {message.id: message for message in recent}
     handles = _message_author_handles(db, recent)
 
+    # Attachments of the history page and of the trigger message (UX-CHAT-02
+    # C2). Images travel only with the trigger; text files are quoted inside
+    # every history message's budgeted text.
+    history_ids = [message.id for message in recent]
+    if trigger_message.id not in messages_by_id:
+        history_ids.append(trigger_message.id)
+    attachments_by_message = attachments_service.for_messages(db, history_ids)
+    trigger_images = [
+        row for row in (attachments_by_message.get(trigger_message.id) or [])
+        if row.kind == "image"
+    ]
+    vision_supported = bool(
+        (getattr(config, "capabilities", None) or {}).get("vision")
+    ) if config is not None else False
+    if trigger_images and not vision_supported:
+        # An explicit refusal instead of silently dropping the pictures or
+        # substituting another model (ADR-050).
+        raise DomainError(
+            status_code=422,
+            reason_code="vision_unsupported",
+            message="vision_unsupported",
+        )
+
     for message in recent:
-        body = message.body or ""
+        body = _message_text_with_attachments(
+            message, attachments_by_message.get(message.id)
+        )
         blocks.append(
             _Block(
                 kind="discussion_message",
@@ -445,9 +520,12 @@ def build_context(
         if required is not None:
             messages_by_id[required.id] = required
             handles.update(_message_author_handles(db, [required]))
+            required_text = _message_text_with_attachments(
+                required, attachments_by_message.get(required.id)
+            )
             blocks.append(_Block(kind="discussion_message", item_id=str(required.id),
                                  revision=required.current_revision_number,
-                                 sha256=_digest(required.body or ""), text=required.body or "",
+                                 sha256=_digest(required_text), text=required_text,
                                  priority=3, order=-float(required.number),
                                  section="discussion", mandatory=True))
 
@@ -491,11 +569,10 @@ def build_context(
     )
 
     token_estimate = (_estimate_tokens(system_text, divisor) + _estimate_tokens(user_text, divisor)
-                      + schemas + reserve)
+                      + schemas + len(trigger_images) * VISION_IMAGE_TOKENS + reserve)
 
     manifest: ContextManifest | None = None
     if persist:
-        config = db.get(ModelConfig, revision.model_config_id)
         manifest = ContextManifest(
             id=uuid.uuid4(),
             run_id=run.id,
@@ -509,6 +586,7 @@ def build_context(
                 "system": _estimate_tokens(system_text, divisor),
                 "schemas": schemas,
                 "history": _estimate_tokens(user_text, divisor),
+                "images": len(trigger_images) * VISION_IMAGE_TOKENS,
                 "tool_outputs": 0,
                 "reserve": reserve,
             },
@@ -526,6 +604,19 @@ def build_context(
         {"role": "system", "content": system_text},
         {"role": "user", "content": user_text},
     ]
+    if trigger_images:
+        # OpenAI-compatible vision input as the base shape; model_protocol.encode
+        # translates the parts for the other protocols.
+        parts: list[dict] = [{"type": "text", "text": user_text}]
+        for attachment in trigger_images:
+            payload = base64.b64encode(
+                attachments_service.read_content(attachment, settings)
+            ).decode("ascii")
+            parts.append({
+                "type": "image_url",
+                "image_url": {"url": f"data:{attachment.mime};base64,{payload}"},
+            })
+        messages[1] = {"role": "user", "content": parts}
     return manifest, messages
 
 
@@ -560,13 +651,15 @@ def build_step_manifest(
     system_chars = 0
     history_chars = 0
     tool_chars = 0
+    history_images = 0
     tool_outputs: list[dict] = []
     for message in messages:
         role = message.get("role")
         content = message.get("content")
-        text = content if isinstance(content, str) else json.dumps(
-            content, ensure_ascii=False
-        )
+        # Same estimator as the gateway input (base64 payloads excluded,
+        # VISION_IMAGE_TOKENS priced per picture).
+        text = output_limits._message_text(content)
+        message_images = output_limits._message_images(content)
         if role == "system":
             system_chars += len(text)
         elif role == "tool":
@@ -579,13 +672,15 @@ def build_step_manifest(
             )
         else:
             history_chars += len(text)
+            history_images += message_images
             if message.get("tool_calls"):
                 history_chars += len(json.dumps(message["tool_calls"], ensure_ascii=False))
     schema_chars = len(json.dumps(tools or [], ensure_ascii=False))
     breakdown = {
         "system": (system_chars + divisor - 1) // divisor,
         "schemas": (schema_chars + divisor - 1) // divisor,
-        "history": (history_chars + divisor - 1) // divisor,
+        "history": (history_chars + divisor - 1) // divisor
+                   + VISION_IMAGE_TOKENS * history_images,
         "tool_outputs": (tool_chars + divisor - 1) // divisor,
         "reserve": (
             answer_reserve

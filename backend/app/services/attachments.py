@@ -24,10 +24,14 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.core.errors import DomainError
 from app.models.attachment import Attachment
+from app.models.gateway import Colleague, ModelConfig
+from app.services import gateway as gateway_service
 from app.services.auth import utcnow
 
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_TEXT_BYTES = 1024 * 1024
+# Total image payload bound to one message (UX-CHAT-02 C2).
+MAX_IMAGE_TOTAL_BYTES = 10 * 1024 * 1024
 MAX_PER_MESSAGE = 10
 STAGED_TTL_HOURS = 24
 IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp"})
@@ -175,6 +179,7 @@ def bind(
         deny("attachment_limit", 400)
     now = utcnow()
     bound = []
+    image_total = 0
     for attachment_id in attachment_ids:
         attachment = db.get(Attachment, attachment_id)
         if attachment is None or attachment.project_id != project_id:
@@ -183,6 +188,10 @@ def bind(
             deny("attachment_conflict", 409)
         if attachment.message_id is not None or attachment.expires_at <= now:
             deny("attachment_conflict", 409)
+        if attachment.kind == "image":
+            image_total += attachment.size_bytes
+            if image_total > MAX_IMAGE_TOTAL_BYTES:
+                deny("attachment_too_large", 413)
         attachment.message_id = message.id
         attachment.discussion_id = message.discussion_id
         attachment.expires_at = None
@@ -229,3 +238,49 @@ def public(attachment: Attachment) -> dict:
         "size_bytes": attachment.size_bytes,
         "sha256": attachment.sha256,
     }
+
+
+def vision_supported(db, config) -> bool:
+    """Whether a model configuration declares image input (vision) support."""
+    return bool((getattr(config, "capabilities", None) or {}).get("vision"))
+
+
+def require_vision_for_images(
+    db: Session,
+    attachment_ids: list[uuid.UUID],
+    target_participant_ids: list[uuid.UUID | None],
+) -> None:
+    """Refuse a send before the message exists when a model target lacks vision.
+
+    Loaded once per referenced attachment, the check resolves every target
+    participant's internal colleague, its active revision and model config.
+    A human participant (no colleague row) never triggers the refusal: the
+    model is not invoked for them. No other model is ever substituted.
+    """
+
+    if not attachment_ids or not target_participant_ids:
+        return
+    has_images = False
+    for attachment_id in dict.fromkeys(attachment_ids):
+        attachment = db.get(Attachment, attachment_id)
+        if attachment is not None and attachment.kind == "image":
+            has_images = True
+            break
+    if not has_images:
+        return
+    for participant_id in dict.fromkeys(target_participant_ids):
+        if participant_id is None:
+            continue
+        colleague = db.scalar(
+            select(Colleague).where(Colleague.participant_id == participant_id)
+        )
+        if colleague is None:
+            continue
+        revision = gateway_service.active_revision(db, colleague.id)
+        config = (
+            db.get(ModelConfig, revision.model_config_id)
+            if revision is not None and revision.model_config_id
+            else None
+        )
+        if not vision_supported(db, config):
+            deny("vision_unsupported", 422)

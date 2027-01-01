@@ -1464,22 +1464,30 @@ def execute_run(
     answer_reserve = gateway.assembly_reserve(
         config, provider, settings, params.get("max_tokens")
     )
-    manifest, messages = context_service.build_context(
-        db,
-        run=run,
-        colleague=colleague,
-        revision=revision,
-        discussion=discussion,
-        trigger_message=trigger,
-        settings=settings,
-        now=moment,
-        step=1,
-        token_limit=token_limit,
-        answer_reserve=answer_reserve,
-        tools=None if provider.kind == plan_chat.KIND else available_tools(run),
-        persist=True,
-        personal_chat=provider.kind == plan_chat.KIND,
-    )
+    try:
+        manifest, messages = context_service.build_context(
+            db,
+            run=run,
+            colleague=colleague,
+            revision=revision,
+            discussion=discussion,
+            trigger_message=trigger,
+            settings=settings,
+            now=moment,
+            step=1,
+            token_limit=token_limit,
+            answer_reserve=answer_reserve,
+            tools=None if provider.kind == plan_chat.KIND else available_tools(run),
+            persist=True,
+            personal_chat=provider.kind == plan_chat.KIND,
+        )
+    except DomainError as exc:
+        # A durable domain refusal (e.g. vision_unsupported) parks the run as
+        # blocked, exactly like a context overflow, instead of crashing the
+        # worker loop.
+        _finalize_blocked(db, run=run, colleague=colleague, participant=None,
+                          code=exc.reason_code, now=moment)
+        return run
     if manifest and manifest.token_estimate > token_limit:
         _finalize_blocked(db, run=run, colleague=colleague, participant=None,
                           code="context_overflow", now=moment)

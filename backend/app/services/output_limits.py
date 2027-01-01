@@ -32,6 +32,10 @@ PROTOCOL_MIN_OUTPUT = 1
 DEFAULT_SAFETY_RATIO = 0.05
 DEFAULT_SAFETY_TOKENS = 16
 
+# Fixed token cost of one input image (UX-CHAT-02 C2): shared by the context
+# builder and the input estimator so both price a picture identically.
+VISION_IMAGE_TOKENS = 1024
+
 
 @dataclass(frozen=True)
 class RouteProfile:
@@ -323,12 +327,39 @@ def resolve_output_limit(
     )
 
 
-def _message_text(content: Any) -> str:
+def _content_text_and_images(content: Any) -> tuple[str, int]:
+    """``(text, image_count)`` of one message content.
+
+    Multimodal content is a list of typed parts: only text parts and a short
+    ``[image]`` marker per picture are counted, the base64 payloads never are.
+    Any other shape keeps the previous behaviour (``json.dumps``).
+    """
+
     if isinstance(content, str):
-        return content
+        return content, 0
     if content is None:
-        return ""
-    return json.dumps(content, ensure_ascii=False, sort_keys=True)
+        return "", 0
+    if isinstance(content, (list, tuple)):
+        texts: list[str] = []
+        images = 0
+        for part in content:
+            if isinstance(part, Mapping) and part.get("type") == "text" and isinstance(part.get("text"), str):
+                texts.append(part["text"])
+            elif isinstance(part, Mapping) and part.get("type") == "image_url":
+                images += 1
+                texts.append("[image]")
+            else:
+                texts.append(json.dumps(part, ensure_ascii=False, sort_keys=True))
+        return "\n".join(texts), images
+    return json.dumps(content, ensure_ascii=False, sort_keys=True), 0
+
+
+def _message_text(content: Any) -> str:
+    return _content_text_and_images(content)[0]
+
+
+def _message_images(content: Any) -> int:
+    return _content_text_and_images(content)[1]
 
 
 # Per-message service framing of the wire formats (role, separators and reply
@@ -367,11 +398,13 @@ def estimate_input_tokens(
 
     divisor = max(1, int(chars_per_token))
     chars = 0
+    images = 0
     overhead = _PRIMING_OVERHEAD
     system_parts: list[str] = []
     for message in messages:
         role = message.get("role") or ""
-        text = _message_text(message.get("content"))
+        text, message_images = _content_text_and_images(message.get("content"))
+        images += message_images
         overhead += _MESSAGE_OVERHEAD
         if role == "system":
             system_parts.append(text)
@@ -388,7 +421,7 @@ def estimate_input_tokens(
     if tools:
         chars += weighted_chars(json.dumps(list(tools), ensure_ascii=False, sort_keys=True), divisor)
         overhead += _TOOL_OVERHEAD * len(tools)
-    return math.ceil(chars / divisor) + overhead
+    return math.ceil(chars / divisor) + overhead + VISION_IMAGE_TOKENS * images
 
 
 def safety_tokens(

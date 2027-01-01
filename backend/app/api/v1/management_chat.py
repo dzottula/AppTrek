@@ -616,6 +616,9 @@ def send(project_id: uuid.UUID, body: PostMessage, request: Request,
                           participant=principal.participant, project_id=project_id)
         if result.decision != "allow":
             chat.deny(result.reason_code)
+        # The lead colleague's model gets the pictures only if it declares
+        # vision; a note or a human reply never invokes the model.
+        attachments.require_vision_for_images(db, body.attachment_ids, [project.lead_id])
     message = chat.append(db, thread, actor, body.body)
     # Bind before the schedule/reply branches; a bind failure rolls the
     # transaction back, so the message and the turn never diverge.
