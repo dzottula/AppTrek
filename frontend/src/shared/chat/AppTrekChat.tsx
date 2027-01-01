@@ -728,6 +728,24 @@ function Composer({ model, s, inputRef }: ComposerProps) {
               onChange={(id) => model.onAddresseeChange?.(id)}
             />
           ) : null}
+          {/* Вторичные действия отправки (UX-CHAT-02 этап B): кнопки-подписи
+              слева, рядом с выбором адресата. type="button" — клик не
+              отправляет форму; Enter и кнопка отправки ведут как прежде. */}
+          {(composer.secondaryActions ?? []).map((action) => (
+            <Button
+              key={action.id}
+              variant="secondary"
+              size="sm"
+              type="button"
+              data-testid={`chat-secondary-${action.id}`}
+              title={action.title ?? action.label}
+              disabled={disabled || action.disabled}
+              pending={action.pending}
+              onClick={action.onClick}
+            >
+              {action.label}
+            </Button>
+          ))}
         </div>
         {/* Микрофон — заглушка (этап UX-CHAT-02): записи и запроса разрешений
             нет, кнопка «+»/вложения появятся на следующем этапе.

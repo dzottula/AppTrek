@@ -82,6 +82,20 @@ export interface ChatMessageAction {
   onSelect: (message: ChatMessageItem) => void;
 }
 
+/**
+ * Дополнительное действие отправки в композере (кнопка-подпись слева в нижней
+ * панели, рядом с выбором адресата). Клик не отправляет форму; основное
+ * действие остаётся `onSend` (кнопка отправки + Enter).
+ */
+export interface ChatComposerAction {
+  id: string;
+  label: string;
+  title?: string;
+  onClick: () => void;
+  disabled?: boolean;
+  pending?: boolean;
+}
+
 export interface ChatComposerState {
   value: string;
   onChange: (value: string) => void;
@@ -94,6 +108,8 @@ export interface ChatComposerState {
   placeholder?: string;
   sendLabel?: string;
   maxLength?: number;
+  /** Дополнительные действия отправки (например «Сохранить заметку»). */
+  secondaryActions?: ChatComposerAction[];
 }
 
 export interface ChatModel {

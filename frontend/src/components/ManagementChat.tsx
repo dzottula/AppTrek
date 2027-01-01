@@ -1,23 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, managementChat } from '../api/client';
-import type { ManagementChannel } from '../api/types';
-import { useAuth } from '../auth/AuthProvider';
+import type { Colleague, ManagementChannel } from '../api/types';
+import { useApiClient, useAuth } from '../auth/AuthProvider';
 import { useI18n } from '../i18n';
 import { useManagementUpdates } from '../realtime/EventStreamProvider';
+import { AppTrekChat } from '../shared/chat';
+import { buildManagementChatModel } from './managementChatModel';
 
-const statusKeys = {
-  queued: 'mgchat.queued', running: 'mgchat.running', completed: 'mgchat.completed',
-  blocked: 'mgchat.blocked', waiting_for_lead: 'mgchat.waiting',
-} as const;
-
+/**
+ * Управленческий чат «Плана работ» (UX-CHAT-02, этап B): контроллер владеет
+ * данными (поллинг, идемпотентность, пагинация, права), а лента, ход, ошибка
+ * и композер рендерятся универсальным AppTrekChat через чистый адаптер
+ * buildManagementChatModel. Блоки консультации и подготовки плана — не часть
+ * чата и остаются прежними формами.
+ */
 export function ManagementChat({ projectId, expanded = false }: { projectId: string; expanded?: boolean }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const client = useApiClient();
   const me = useAuth().session?.participant.id;
   const [shown, show] = useState(expanded);
   const [data, setData] = useState<ManagementChannel>();
   const [older, setOlder] = useState<ManagementChannel['messages']>([]);
   const [cursor, setCursor] = useState<number | null>();
   const [draft, setDraft] = useState('');
+  const [colleagues, setColleagues] = useState<Colleague[]>([]);
   const [planRequest, setPlanRequest] = useState('');
   const [planResponse, setPlanResponse] = useState('');
   const [pending, setPending] = useState(false);
@@ -66,6 +72,17 @@ export function ManagementChat({ projectId, expanded = false }: { projectId: str
     return () => { ++generation.current; pollRef.current = () => {}; window.clearInterval(timer); };
   }, [shown, refresh]);
 
+  // Портрет лида один во всех представлениях (UX-01.1): каталог коллег —
+  // единственный источник `portrait_path`. Ошибка каталога чат не ломает:
+  // адаптер остаётся без портрета (как в StrategyChat).
+  useEffect(() => {
+    let alive = true;
+    client.listColleagues()
+      .then((list) => { if (alive) setColleagues(list); })
+      .catch(() => { if (alive) setColleagues([]); });
+    return () => { alive = false; };
+  }, [client, projectId]);
+
   async function perform(action: () => Promise<unknown>) {
     if (busy.current) return;
     busy.current = true;
@@ -86,8 +103,6 @@ export function ManagementChat({ projectId, expanded = false }: { projectId: str
   }
 
   const turn = data?.turn;
-  const active = turn && ['queued', 'running', 'waiting_for_lead'].includes(turn.status);
-  const canReply = data?.is_lead && turn?.status === 'waiting_for_lead';
   const consultation = data?.consultation;
   const consultationActive = consultation && !['proposed', 'blocked', 'cancelled'].includes(consultation.state);
   const canAnswerConsultation = !!consultation && consultation.expected_actor_id === me && data?.active
@@ -107,42 +122,51 @@ export function ManagementChat({ projectId, expanded = false }: { projectId: str
     });
   };
   const page = cursor === undefined ? data?.before : cursor;
+  const timeline = [...new Map([...older, ...(data?.messages ?? [])].map(m => [m.id, m])).values()];
+  const title = t('mgchat.title');
+  const model = data ? buildManagementChatModel({
+    channel: data,
+    messages: timeline,
+    colleagues,
+    me,
+    lang,
+    t,
+    draft,
+    onDraftChange: setDraft,
+    onSend: send,
+    pending,
+    error,
+    hasOlder: page != null,
+    loadingOlder: pending,
+    onLoadOlder: () => {
+      if (page == null) return;
+      void perform(async () => {
+        const previous = await managementChat.read(projectId, page);
+        setOlder(items => [...previous.messages, ...items]);
+        setCursor(previous.before);
+      });
+    },
+    onControl: (current, action) => void perform(() =>
+      managementChat.control(projectId, current.id, action, current.generation)),
+    onRetry: () => void pollRef.current(),
+    title,
+  }) : undefined;
 
-  return <section className={expanded ? 'panel stack chat-workspace' : 'stack'} aria-label={t('mgchat.title')}>
+  return <section className={expanded ? 'panel stack chat-workspace' : 'stack'} aria-label={title}>
     {!expanded && <button className="button" type="button" aria-expanded={shown} disabled={pending}
       onClick={() => { show(!shown); setError(false); if (shown) { setData(undefined); setOlder([]); setCursor(undefined); } }}>
-      {t('mgchat.title')}
+      {title}
     </button>}
-    {expanded && <h3>{t('mgchat.title')}</h3>}
+    {expanded && <h3>{title}</h3>}
     {shown && <>
-      {error && <p role="alert">{t('mgchat.error')}</p>}
+      {data && model ? <AppTrekChat model={model} mode="full" showTitle={false}
+        testId="management-chat" ariaLabel={title} />
+        : !data && error ? <AppTrekChat
+          model={{ participants: [], messages: [], loadError: true, error: t('mgchat.error'),
+            onRetry: () => void pollRef.current() }}
+          testId="management-chat" showTitle={false} ariaLabel={title} />
+        : null}
       {data && <>
-        {page != null && <button className="button" type="button" disabled={pending} onClick={() =>
-          void perform(async () => {
-            const previous = await managementChat.read(projectId, page);
-            setOlder(items => [...previous.messages, ...items]);
-            setCursor(previous.before);
-          })}>{t('mgchat.older')}</button>}
-        <div className="chat-scroll" style={expanded ? undefined : { maxHeight: '24rem', overflowY: 'auto' }}>
-          {[...new Map([...older, ...data.messages].map(m => [m.id, m])).values()].map(message =>
-            <article key={message.id} className="item">
-              <strong>{message.author_name ?? message.author_participant_id.slice(0, 8)}</strong>
-              <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{message.body}</p>
-            </article>)}
-        </div>
-        {turn && <div>
-          <p role="status">{t(statusKeys[turn.status])}{turn.reason && ` · ${turn.reason}`}</p>
-          {turn.usage && <p className="muted">
-            {t('mgchat.tokens')} {turn.usage.prompt_tokens ?? '—'} / {turn.usage.completion_tokens ?? '—'}
-            {' · '}{t('mgchat.cost')} {turn.usage.cost_unknown || turn.usage.cost_amount == null
-              ? '—' : `${turn.usage.cost_amount} ${turn.usage.currency}`}
-          </p>}
-          {data.owner && (active || turn.can_resume) && <button className="button" type="button"
-            disabled={pending} onClick={() => void perform(() =>
-              managementChat.control(projectId, turn.id, active ? 'stop' : 'resume', turn.generation))}>
-            {t(active ? 'mgchat.stop' : 'mgchat.resume')}
-          </button>}
-        </div>}
         {consultation && <section className="item stack" aria-label={t('mgplan.title')}>
           <strong>{t('mgplan.title')} · {t(`mgplan.state.${consultation.state}`)}</strong>
           {consultation.error && <p role="alert">{consultation.error}</p>}
@@ -196,19 +220,6 @@ export function ManagementChat({ projectId, expanded = false }: { projectId: str
               setPlanRequest('');
             })}>{t('mgplan.prepare')}</button>
         </section>}
-        {data.active && <div className="stack">
-          <textarea aria-label={t('mgchat.message')} rows={3} maxLength={30000} value={draft}
-            disabled={pending} onChange={event => setDraft(event.target.value)} />
-          <div className="row">
-            <button type="button" className="button" disabled={pending || !draft.trim()}
-              onClick={() => send('note')}>{t('mgchat.note')}</button>
-            {data.owner && !canReply && <button type="button" className="button primary"
-              disabled={pending || !!active || !draft.trim() || !data.lead_id || data.lead_id === me}
-              onClick={() => send('request_reply')}>{t('mgchat.ask')}</button>}
-            {canReply && <button type="button" className="button primary" disabled={pending || !draft.trim()}
-              onClick={() => send('reply')}>{t('mgchat.reply')}</button>}
-          </div>
-        </div>}
       </>}
     </>}
   </section>;

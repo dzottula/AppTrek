@@ -24,6 +24,8 @@ export interface ChatStrings {
   status: string;
   /** Кнопка микрофона — заглушка: голосовой ввод ещё в разработке. */
   micHint: string;
+  /** Канал неактивен (например, проект архивирован): запись недоступна. */
+  inactiveChat: string;
 }
 
 const STRINGS: Record<ChatLang, ChatStrings> = {
@@ -49,6 +51,7 @@ const STRINGS: Record<ChatLang, ChatStrings> = {
     messageActions: 'Действия с сообщением',
     status: 'Статус',
     micHint: 'Голосовой ввод — в разработке',
+    inactiveChat: 'Чат недоступен для записи…',
   },
   en: {
     placeholder: 'Write a message…',
@@ -72,6 +75,7 @@ const STRINGS: Record<ChatLang, ChatStrings> = {
     messageActions: 'Message actions',
     status: 'Status',
     micHint: 'Voice input — coming soon',
+    inactiveChat: 'Chat is not available for writing…',
   },
 };
 

@@ -47,6 +47,7 @@
 | `loadError` / `onRetry` | Ошибка загрузки истории и повторить. |
 | `empty` | Пустое состояние: `{ title?, description }`. |
 | `composer` | Поле ввода: `value`, `onChange`, `onSend`, `canSend`, `disabled`, `pending`, `label`, `placeholder`, `sendLabel`, `maxLength`. |
+| `composer.secondaryActions` | Дополнительные действия отправки (`ChatComposerAction`: `id`, `label`, `title?`, `onClick`, `disabled?`, `pending?`) — кнопки-подписи слева в нижней панели, рядом с выбором адресата. Клик по ним не отправляет форму и не вызывает `onSend`; Enter и кнопка отправки работают с основным действием как прежде (`secondaryActions: undefined` — ничего не отрисовывается). |
 | `footerNotice` | Одна строка под лентой, когда ввода нет (не владелец, архив). |
 | `messageActions` | Действия сообщения: `{ id, label, icon?, onSelect }`. |
 

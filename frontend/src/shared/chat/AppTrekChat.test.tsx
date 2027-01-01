@@ -1415,6 +1415,73 @@ describe('AppTrekChat', () => {
     expect(mic).toHaveAttribute('title', 'Voice input — coming soon');
   });
 
+  it('composer: secondaryActions — подписи слева, клик не отправляет форму, Enter отправляет основное', () => {
+    const onSend = vi.fn();
+    const saveNote = vi.fn();
+    const blocked = vi.fn();
+    const first = renderChat({
+      model: baseModel({
+        composer: {
+          value: 'Текст',
+          onChange: () => undefined,
+          onSend,
+          canSend: true,
+          sendLabel: 'Ответить',
+          secondaryActions: [
+            { id: 'note', label: 'Сохранить заметку', onClick: saveNote, title: 'Сохранить как заметку без ответа' },
+            { id: 'locked', label: 'Недоступно', onClick: blocked, disabled: true },
+            { id: 'busy', label: 'Отправляется', onClick: vi.fn(), pending: true },
+          ],
+        },
+      }),
+    });
+
+    const note = screen.getByTestId('chat-secondary-note');
+    expect(note).toHaveTextContent('Сохранить заметку');
+    // type="button": клик по вторичному действию не отправляет форму.
+    expect(note).toHaveAttribute('type', 'button');
+    expect(note).toHaveAttribute('title', 'Сохранить как заметку без ответа');
+    expect(note).not.toBeDisabled();
+
+    expect(screen.getByTestId('chat-secondary-locked')).toBeDisabled();
+    const busy = screen.getByTestId('chat-secondary-busy');
+    expect(busy).toBeDisabled();
+    expect(busy).toHaveAttribute('aria-busy', 'true');
+
+    // Кнопки-подписи — слева в группе инструментов, до микрофона и отправки.
+    const mic = screen.getByTestId('chat-mic');
+    expect(note.closest('.apptrek-chat__composer-tools')).not.toBeNull();
+    expect(mic.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+
+    // Клик вызывает onClick действия и не вызывает onSend.
+    fireEvent.click(note);
+    expect(saveNote).toHaveBeenCalledTimes(1);
+    expect(onSend).not.toHaveBeenCalled();
+
+    // Enter по-прежнему отправляет основное действие.
+    fireEvent.keyDown(screen.getByTestId('chat-input'), { key: 'Enter' });
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(saveNote).toHaveBeenCalledTimes(1);
+    first.unmount();
+
+    // pending композера блокирует и вторичные действия.
+    renderChat({
+      model: baseModel({
+        composer: {
+          value: 'Текст',
+          onChange: () => undefined,
+          onSend,
+          canSend: true,
+          pending: true,
+          secondaryActions: [{ id: 'note', label: 'Сохранить заметку', onClick: saveNote }],
+        },
+      }),
+    });
+    fireEvent.click(screen.getByTestId('chat-secondary-note'));
+    expect(saveNote).toHaveBeenCalledTimes(1);
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
+
   it('composer: chat.css не задаёт жёстких границ высоты поля, overflow по умолчанию скрыт', () => {
     const css = chatCssSource().replace(/\/\*[\s\S]*?\*\//g, '');
     const inputRule = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
