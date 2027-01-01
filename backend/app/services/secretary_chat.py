@@ -4,9 +4,10 @@ Dasha is the single system secretary (``colleague.is_system_secretary``).
 Each project owns exactly one ``discussion.kind = 'secretary'`` channel,
 separate from the ordinary, management and strategy histories. The owner
 writes; every message schedules one existing ``colleague_turn`` run answered
-by the secretary through the shared colleague runtime. Reading is limited to
-the project owner and lead; scheduling is limited to the owner (KNOW-04.1
-answers В2/В5).
+by the secretary through the shared colleague runtime. Since KNOW-04.2 §5.3
+both reading and driving are limited to the project owner: the owner may
+assign Dasha materials of closed channels, and answers, history, proposals
+and source labels would otherwise leak them to the lead.
 """
 from sqlalchemy import select
 
@@ -14,6 +15,7 @@ from app.models.collab import Discussion
 from app.models.colleague_runtime import ColleagueRun
 from app.models.gateway import Colleague
 from app.models.instance_settings import InstanceSettings
+from app.models.membership import Membership
 from app.models.project import Project
 from app.services import colleague_runtime as runtime, jobs
 from app.services.audit import record_audit
@@ -33,7 +35,12 @@ def notify(db, project_id):
 
 
 def access(db, project_id, actor_id, *, lock=False):
-    """Owner and project lead may read; everyone else gets 404."""
+    """Only the project owner may read or drive the channel (KNOW-04.2 §5.3).
+
+    Everybody else — including the project lead — gets 404: answers, history,
+    proposals and source labels may cite closed-channel materials the lead
+    must not see through Dasha.
+    """
     if lock:
         db.scalar(select(InstanceSettings.id).where(InstanceSettings.id == 1).with_for_update(read=True))
     project = db.get(Project, project_id, populate_existing=True, with_for_update=lock)
@@ -41,9 +48,19 @@ def access(db, project_id, actor_id, *, lock=False):
     if project is None or member is None or member.role == "viewer":
         deny("not_found", 404)
     is_owner = member.role == "owner" and project.owner_participant_id == actor_id
-    if not is_owner and project.lead_id != actor_id:
+    if not is_owner:
         deny("not_found", 404)
     return project, is_owner
+
+
+def owner_project_ids(actor_id):
+    """Projects whose ``secretary.channel_changed`` events the participant
+    may receive: owners only, mirroring ``access`` (KNOW-04.2 §5.3)."""
+    return select(Project.id).join(Membership, Membership.scope_id == Project.id).where(
+        Membership.scope_kind == "project", Membership.participant_id == actor_id,
+        Membership.archived_at.is_(None), Membership.role == "owner",
+        Project.owner_participant_id == actor_id,
+    )
 
 
 def channel(db, project_id):

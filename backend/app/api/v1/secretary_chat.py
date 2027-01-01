@@ -1,10 +1,11 @@
 """Project knowledge assistant channel: the owner talks to the system secretary.
 
-One permanent per-project discussion of kind ``secretary``. The project owner
-writes; the project lead and owner read. Dasha answers through the existing
-colleague runtime (``colleague_turn``). No tasks are created or changed here
-and no stop/resume endpoints are exposed: stops keep working through the
-existing stop mechanisms.
+One permanent per-project discussion of kind ``secretary``. The owner writes
+and reads; everybody else gets 404, including the project lead (KNOW-04.2
+§5.3). Dasha answers through the existing colleague runtime
+(``colleague_turn``). No tasks are created or changed here and no stop/resume
+endpoints are exposed: stops keep working through the existing stop
+mechanisms.
 """
 import uuid
 from typing import Annotated
@@ -170,7 +171,7 @@ def read_channel(project_id: uuid.UUID, before: int | None = Query(None, ge=1),
 def list_proposals(project_id: uuid.UUID,
                    principal: Principal = Depends(get_principal),
                    db: Session = Depends(get_db)) -> dict:
-    """Proposal list of the secretary channel; owner and lead read."""
+    """Proposal list of the secretary channel; owner only (KNOW-04.2 §5.3)."""
     enforce_scope(principal, "discussions:read")
     actor = session_actor(principal)
     project, owner = svc.access(db, project_id, actor)
