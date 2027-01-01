@@ -14,10 +14,12 @@ from test_tz03_d1_integration import _assignment_id, _auth, _claim, _command, _i
 pytestmark = pytest.mark.integration
 
 
-def _reply(client, channel, csrf, worker, action=None, body="Please propose the next step"):
+def _reply(client, channel, csrf, worker, action=None, body="Please propose the next step", *, with_intro=False):
     session_factory, settings, gateway = worker
     assert send(client, channel, csrf, target="lead", body=body).status_code == 201
     answer = json.dumps({"reply": "Here is my proposal.", "action": action}) if action else "Let's explore the options."
+    if with_intro:
+        answer = f"I updated the existing specification.\n\n```json\n{answer}\n```"
     gateway.queue = [{"content": answer}]
     _run_worker(session_factory, settings, gateway)
     return client.get(channel).json()
@@ -84,7 +86,11 @@ def test_strategy_to_approved_spec(client, csrf_and_owner, session_factory, sett
     before_edit = _current(client, child_id)
     assert before_edit["working_spec_revision_id"] == first and before_edit["approved_spec_revision_id"] is None
     draft["body"] += "\n\nAlso check keyboard navigation."
-    proposal = _reply(client, management, csrf, worker, draft, "Revise the existing draft")["proposals"][-1]
+    turn = _reply(client, management, csrf, worker, draft, "Revise the existing draft", with_intro=True)
+    assert turn["messages"][-1]["body"] == "Here is my proposal."
+    assert _current(client, child_id)["working_spec_revision_id"] == first
+    proposal = turn["proposals"][-1]
+    assert proposal["payload"]["body"] == draft["body"]
     assert "Check the workspace." in gateway.calls[-1]["messages"][1]["content"]
     revised = _proposal_decision(client, management, csrf, proposal)
     assert revised.status_code == 200, revised.text

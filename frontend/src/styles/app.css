@@ -1293,6 +1293,20 @@ summary {
   flex-wrap: wrap;
 }
 
+.management-proposal-dialog {
+  max-block-size: calc(100dvh - 32px);
+}
+
+.management-proposal-dialog > h2,
+.management-proposal-dialog > .modal-actions {
+  flex-shrink: 0;
+}
+
+.management-proposal-content {
+  min-block-size: 0;
+  overflow: auto;
+}
+
 /* === Состояния, кнопки, поля (общая библиотека) =========================== */
 
 .state-block {

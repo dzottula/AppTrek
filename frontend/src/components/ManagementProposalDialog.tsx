@@ -11,8 +11,21 @@ export function ManagementProposalDialog({ proposal, source, canDecide, pending,
 }) {
   const { t } = useI18n();
   const { payload, result, status } = proposal;
-  return <Dialog open onClose={onClose} title={t(payload.kind === 'draft_spec' ? 'mgt02.proposedSpec' : 'mgt02.proposedTasks')}>
-    <div className="stack">
+  const canResolve = canDecide && status === 'open';
+  return <Dialog open className="management-proposal-dialog" onClose={onClose}
+    title={t(payload.kind === 'draft_spec' ? 'mgt02.proposedSpec' : 'mgt02.proposedTasks')}
+    actions={<>
+      {canResolve && <>
+        <button type="button" className="button primary" disabled={pending} onClick={() => onDecision('accept')}>
+          {t(payload.kind === 'draft_spec' ? 'mgt02.saveDraft' : 'mgt02.acceptProposal')}
+        </button>
+        <button type="button" className="button" disabled={pending} onClick={() => onDecision('reject')}>{t('mgt02.rejectProposal')}</button>
+      </>}
+      <button type="button" className="button" onClick={onClose}>
+        {t(canResolve ? 'mgt02.continueDiscussion' : 'common.close')}
+      </button>
+    </>}>
+    <div className="stack management-proposal-content">
       <p className="muted">{t(`mgt02.proposal.${status}`)}</p>
       <ErrorBanner message={error} />
       {payload.kind === 'draft_spec' ? <MarkdownView source={payload.body} /> : <>
@@ -30,17 +43,10 @@ export function ManagementProposalDialog({ proposal, source, canDecide, pending,
         </div>)}
       </>}
       {source && <details><summary>{t('mgt02.proposalSource')}</summary><MarkdownView source={source.body} /></details>}
-      {result?.task_ids?.map((id, index) => <Link className="link" to={`/tasks/${id}`} key={id}>
+      {result?.task_ids?.map((id, index) => <Link className="link" to={`/tasks/${id}`} key={id} onClick={onClose}>
         {payload.kind === 'create_tasks' ? payload.tasks[index]?.title ?? t('task.title') : t('task.title')}
       </Link>)}
       {result?.task_id && <Link className="link" to={`/tasks/${result.task_id}?tab=spec`} onClick={onClose}>{t('task.tabSpec')}</Link>}
-      {canDecide && status === 'open' && <div className="form-actions">
-        <button type="button" className="button primary" disabled={pending} onClick={() => onDecision('accept')}>
-          {t(payload.kind === 'draft_spec' ? 'mgt02.saveDraft' : 'mgt02.acceptProposal')}
-        </button>
-        <button type="button" className="button" disabled={pending} onClick={() => onDecision('reject')}>{t('mgt02.rejectProposal')}</button>
-        <button type="button" className="button" onClick={onClose}>{t('mgt02.continueDiscussion')}</button>
-      </div>}
     </div>
   </Dialog>;
 }

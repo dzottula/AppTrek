@@ -77,6 +77,7 @@ class Reply(ActionModel):
 def manager_prompt(task_id):
     common = ('Reply normally for discussion. When proposing an action, return only one JSON object '
               'with keys "reply" (your explanation in the conversation language) and "action". '
+              'Do not wrap the object in a code fence or include text outside it. '
               'An action never performs work and can only be applied by the owner. ')
     if task_id is not None:
         return common + (
@@ -102,8 +103,14 @@ def manager_prompt(task_id):
 
 def parse_reply(answer, *, task_id):
     raw = answer.strip()
+    has_intro = False
     if raw.startswith("```json") and raw.endswith("```"):
         raw = raw[7:-3].strip()
+    elif not raw.startswith("{") and raw.endswith("\n```"):
+        intro, fence, block = raw.partition("\n```json")
+        if fence and "```" not in intro and block.startswith(("\n", "\r\n")):
+            raw = block[:-3].strip()
+            has_intro = True
     if not raw.startswith("{"):
         return answer, None
     try:
@@ -111,6 +118,9 @@ def parse_reply(answer, *, task_id):
     except ValidationError:
         return answer, None
     action = parsed.action
+    # A proposal presented after prose still requires an owner decision.
+    if has_intro and not isinstance(action, (CreateTasks, DraftSpec)):
+        return answer, None
     if action is not None and (isinstance(action, CreateTasks) != (task_id is None)):
         action = None
     return parsed.reply, action
