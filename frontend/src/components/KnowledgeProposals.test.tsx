@@ -173,7 +173,8 @@ describe('Предложения Даши (KNOW-04 этап 3)', () => {
       getDocument,
       knowledgeProposals: {
         list,
-        get: vi.fn(),
+        // KNOW-04.2: accept грузит деталь (closed_sources) до открытия окна.
+        get: vi.fn().mockResolvedValue({ proposal: detailOf(openUpdate) }),
         decide,
         defer: vi.fn(),
         reopen: vi.fn(),
@@ -182,7 +183,7 @@ describe('Предложения Даши (KNOW-04 этап 3)', () => {
     const card = await screen.findByTestId('knowledge-proposal-kp1');
     await user.click(within(card).getByRole('button', { name: ru['proposals.accept'] }));
 
-    const panel = within(card).getByText(ru['proposals.acceptTitle']).closest('form');
+    const panel = (await within(card).findByText(ru['proposals.acceptTitle'])).closest('form');
     expect(panel).not.toBeNull();
     await user.type(within(panel as HTMLElement).getByLabelText(ru['proposals.rationaleLabel']), 'Согласовано');
     await user.click(within(panel as HTMLElement).getByRole('button', { name: ru['proposals.confirm'] }));
@@ -207,7 +208,8 @@ describe('Предложения Даши (KNOW-04 этап 3)', () => {
       getProject: vi.fn().mockResolvedValue(project),
       knowledgeProposals: {
         list,
-        get: vi.fn(),
+        // KNOW-04.2: accept грузит деталь (closed_sources) до открытия окна.
+        get: vi.fn().mockResolvedValue({ proposal: detailOf(openUpdate) }),
         decide,
         defer: vi.fn(),
         reopen: vi.fn(),
@@ -215,7 +217,7 @@ describe('Предложения Даши (KNOW-04 этап 3)', () => {
     }));
     const card = await screen.findByTestId('knowledge-proposal-kp1');
     await user.click(within(card).getByRole('button', { name: ru['proposals.accept'] }));
-    const panel = within(card).getByText(ru['proposals.acceptTitle']).closest('form');
+    const panel = (await within(card).findByText(ru['proposals.acceptTitle'])).closest('form');
     await user.type(within(panel as HTMLElement).getByLabelText(ru['proposals.rationaleLabel']), 'Согласовано');
     await user.click(within(panel as HTMLElement).getByRole('button', { name: ru['proposals.confirm'] }));
 
@@ -274,5 +276,140 @@ describe('Предложения Даши (KNOW-04 этап 3)', () => {
       ru['proposals.refinePrefix'].replace('{title}', 'Актуализировать Readme'),
     );
     expect(decide).not.toHaveBeenCalled();
+  });
+});
+
+describe('Закрытые источники предложения (KNOW-04.2 §5)', () => {
+  it('closed_sources: true — предупреждение и обязательный чекбокс; запрос с confirm_closed_sources', async () => {
+    const get = vi.fn().mockResolvedValue({
+      proposal: detailOf(openUpdate, { closed_sources: true }),
+    });
+    const decide = vi.fn().mockResolvedValue({
+      decision: {
+        id: 'dec1', proposal_id: 'kp1', decision: 'accept' as const,
+        rationale: 'Согласовано', decided_by: 'owner',
+        created_at: '2026-12-29T11:00:00Z',
+      },
+      proposal: makeKnowledgeProposal({ id: 'kp1', status: 'accepted' }),
+    });
+    const getDocument = vi.fn().mockResolvedValue(makeDocument());
+    const user = await openDasha(makeApi({
+      listProjects: vi.fn().mockResolvedValue([project]),
+      getProject: vi.fn().mockResolvedValue(project),
+      getDocument,
+      knowledgeProposals: {
+        list: vi.fn().mockResolvedValue({ proposals: [openUpdate] }),
+        get,
+        decide,
+        defer: vi.fn(),
+        reopen: vi.fn(),
+      },
+    }));
+    const card = await screen.findByTestId('knowledge-proposal-kp1');
+    await user.click(within(card).getByRole('button', { name: ru['proposals.accept'] }));
+
+    // Деталь загружается до открытия окна решения.
+    await waitFor(() => expect(get).toHaveBeenCalledWith('kp1'));
+    const panel = (await within(card).findByText(ru['proposals.acceptTitle'])).closest('form');
+    expect(panel).not.toBeNull();
+    const form = panel as HTMLElement;
+
+    const note = within(form).getByRole('note');
+    expect(note).toHaveTextContent(ru['proposals.closedSourcesWarning']);
+    const checkbox = within(form).getByRole('checkbox', { name: ru['proposals.closedSourcesConfirm'] });
+
+    await user.type(within(form).getByLabelText(ru['proposals.rationaleLabel']), 'Согласовано');
+    // Пояснение есть, но без подтверждения публикация недоступна.
+    expect(within(form).getByRole('button', { name: ru['proposals.confirm'] })).toBeDisabled();
+    expect(decide).not.toHaveBeenCalled();
+
+    await user.click(checkbox);
+    const confirm = within(form).getByRole('button', { name: ru['proposals.confirm'] });
+    expect(confirm).toBeEnabled();
+    await user.click(confirm);
+
+    await waitFor(() => expect(decide).toHaveBeenCalledTimes(1));
+    expect(decide).toHaveBeenCalledWith('kp1', {
+      decision: 'accept',
+      rationale: 'Согласовано',
+      document_digest: digest,
+      confirm_closed_sources: true,
+    });
+  });
+
+  it('closed_sources: false — чекбокса нет, тело запроса без confirm_closed_sources', async () => {
+    const get = vi.fn().mockResolvedValue({
+      proposal: detailOf(openUpdate, { closed_sources: false }),
+    });
+    const decide = vi.fn().mockResolvedValue({
+      decision: {
+        id: 'dec1', proposal_id: 'kp1', decision: 'accept' as const,
+        rationale: 'Согласовано', decided_by: 'owner',
+        created_at: '2026-12-29T11:00:00Z',
+      },
+      proposal: makeKnowledgeProposal({ id: 'kp1', status: 'accepted' }),
+    });
+    const user = await openDasha(makeApi({
+      listProjects: vi.fn().mockResolvedValue([project]),
+      getProject: vi.fn().mockResolvedValue(project),
+      knowledgeProposals: {
+        list: vi.fn().mockResolvedValue({ proposals: [openUpdate] }),
+        get,
+        decide,
+        defer: vi.fn(),
+        reopen: vi.fn(),
+      },
+    }));
+    const card = await screen.findByTestId('knowledge-proposal-kp1');
+    await user.click(within(card).getByRole('button', { name: ru['proposals.accept'] }));
+
+    await waitFor(() => expect(get).toHaveBeenCalledWith('kp1'));
+    const panel = (await within(card).findByText(ru['proposals.acceptTitle'])).closest('form');
+    expect(panel).not.toBeNull();
+    const form = panel as HTMLElement;
+    expect(within(form).queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(within(form).queryByText(ru['proposals.closedSourcesWarning'])).not.toBeInTheDocument();
+
+    await user.type(within(form).getByLabelText(ru['proposals.rationaleLabel']), 'Согласовано');
+    await user.click(within(form).getByRole('button', { name: ru['proposals.confirm'] }));
+
+    await waitFor(() => expect(decide).toHaveBeenCalledTimes(1));
+    expect(decide).toHaveBeenCalledWith('kp1', {
+      decision: 'accept',
+      rationale: 'Согласовано',
+      document_digest: digest,
+    });
+  });
+
+  it('422 closed_sources_confirmation_required показывается текстом', async () => {
+    const get = vi.fn().mockResolvedValue({
+      proposal: detailOf(openUpdate, { closed_sources: true }),
+    });
+    const decide = vi.fn().mockRejectedValue(
+      new ApiError(422, 'closed_sources_confirmation_required', 'confirmation required'),
+    );
+    const user = await openDasha(makeApi({
+      listProjects: vi.fn().mockResolvedValue([project]),
+      getProject: vi.fn().mockResolvedValue(project),
+      knowledgeProposals: {
+        list: vi.fn().mockResolvedValue({ proposals: [openUpdate] }),
+        get,
+        decide,
+        defer: vi.fn(),
+        reopen: vi.fn(),
+      },
+    }));
+    const card = await screen.findByTestId('knowledge-proposal-kp1');
+    await user.click(within(card).getByRole('button', { name: ru['proposals.accept'] }));
+
+    const panel = (await within(card).findByText(ru['proposals.acceptTitle'])).closest('form');
+    expect(panel).not.toBeNull();
+    const form = panel as HTMLElement;
+    await user.click(within(form).getByRole('checkbox', { name: ru['proposals.closedSourcesConfirm'] }));
+    await user.type(within(form).getByLabelText(ru['proposals.rationaleLabel']), 'Согласовано');
+    await user.click(within(form).getByRole('button', { name: ru['proposals.confirm'] }));
+
+    expect(await screen.findByText(ru['error.closed_sources_confirmation_required']))
+      .toBeInTheDocument();
   });
 });

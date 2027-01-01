@@ -62,6 +62,8 @@ export function KnowledgeProposals({
   const [decision, setDecision] = useState<{ id: string; kind: DecisionKind } | null>(null);
   const [rationale, setRationale] = useState('');
   const [rationaleError, setRationaleError] = useState(false);
+  // KNOW-04.2 (§5): подтверждение публикации закрытых источников (только accept).
+  const [confirmClosed, setConfirmClosed] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -139,18 +141,51 @@ export function KnowledgeProposals({
     }
   }, [client, t]);
 
+  /**
+   * KNOW-04.2 (§5): открытие окна решения. Для accept деталь должна быть
+   * загружена (closed_sources приходит только в GET /proposals/{id}); если её
+   * ещё нет — загружаем. Ошибка загрузки детелей не открывает окно.
+   */
+  const startDecision = useCallback(async (proposal: KnowledgeProposal, kind: DecisionKind) => {
+    setNotice(null);
+    if (kind === 'accept' && !details[proposal.id]) {
+      const request = ++detailRequestRef.current;
+      setLoadingDetail(proposal.id);
+      setError(null);
+      try {
+        const result = await client.knowledgeProposals.get(proposal.id);
+        if (detailRequestRef.current !== request) return;
+        setDetails((current) => ({ ...current, [proposal.id]: result.proposal }));
+      } catch (err) {
+        if (detailRequestRef.current !== request) return;
+        setError(describeApiError(err, t).message);
+        return;
+      } finally {
+        if (detailRequestRef.current === request) {
+          setLoadingDetail(null);
+        }
+      }
+    }
+    setDecision({ id: proposal.id, kind });
+    setRationale('');
+    setRationaleError(false);
+    setConfirmClosed(false);
+  }, [client, details, t]);
+
   const reloadAll = useCallback(async () => {
     await reload();
     setDetails({});
     setDecision(null);
     setRationale('');
     setRationaleError(false);
+    setConfirmClosed(false);
   }, [reload]);
 
   const closeDecision = () => {
     setDecision(null);
     setRationale('');
     setRationaleError(false);
+    setConfirmClosed(false);
   };
 
   const submit = async (kind: DecisionKind, proposal: KnowledgeProposal) => {
@@ -161,12 +196,17 @@ export function KnowledgeProposals({
     setBusy(true);
     setError(null);
     const body = { rationale: rationale.trim() };
+    // KNOW-04.2 (§5): confirm_closed_sources передаётся только для accept
+    // и только когда detail пометил предложение закрытыми источниками.
+    const needsClosedConfirm =
+      kind === 'accept' && details[proposal.id]?.closed_sources === true;
     try {
       if (kind === 'accept' || kind === 'reject') {
         await client.knowledgeProposals.decide(proposal.id, {
           decision: kind,
           rationale: body.rationale,
           document_digest: proposal.knowledge.digest,
+          ...(needsClosedConfirm ? { confirm_closed_sources: true } : {}),
         });
         if (kind === 'accept') {
           const documentId = proposal.knowledge.target.document_id;
@@ -253,16 +293,13 @@ export function KnowledgeProposals({
             targetDoc={targetDoc}
             linkTitles={linkTitles}
             onOpenDetails={() => void openDetails(proposal.id)}
-            onStartDecision={(kind) => {
-              setDecision({ id: proposal.id, kind });
-              setRationale('');
-              setRationaleError(false);
-              setNotice(null);
-            }}
+            onStartDecision={(kind) => void startDecision(proposal, kind)}
             onRationaleChange={(value) => {
               setRationale(value);
               if (value.trim() !== '') setRationaleError(false);
             }}
+            confirmClosed={decision?.id === proposal.id ? confirmClosed : false}
+            onConfirmClosedChange={setConfirmClosed}
             onConfirm={() => decision && void submit(decision.kind, proposal)}
             onCancelDecision={closeDecision}
             onRefine={() => onRefine(proposal.title)}
@@ -291,11 +328,14 @@ interface ProposalCardProps {
   rationale: string;
   rationaleError: boolean;
   busy: boolean;
+  /** KNOW-04.2 (§5): подтверждение публикации закрытых источников (accept). */
+  confirmClosed: boolean;
   targetDoc: ProjectDocument | null;
   linkTitles: Record<string, string>;
   onOpenDetails: () => void;
   onStartDecision: (kind: DecisionKind) => void;
   onRationaleChange: (value: string) => void;
+  onConfirmClosedChange: (checked: boolean) => void;
   onConfirm: () => void;
   onCancelDecision: () => void;
   onRefine: () => void;
@@ -312,11 +352,13 @@ function ProposalCard(props: ProposalCardProps) {
     rationale,
     rationaleError,
     busy,
+    confirmClosed,
     targetDoc,
     linkTitles,
     onOpenDetails,
     onStartDecision,
     onRationaleChange,
+    onConfirmClosedChange,
     onConfirm,
     onCancelDecision,
     onRefine,
@@ -325,6 +367,8 @@ function ProposalCard(props: ProposalCardProps) {
   const appliable = knowledge.appliable !== false;
   const open = proposal.status === 'open';
   const expanded = Boolean(detail);
+  // Закрытые источники требуют явного подтверждения только при принятии.
+  const closedSources = decision === 'accept' && detail?.closed_sources === true;
 
   return (
     <li className="stack knowledge-proposal" data-testid={`knowledge-proposal-${proposal.id}`}>
@@ -435,8 +479,28 @@ function ProposalCard(props: ProposalCardProps) {
           {rationaleError ? (
             <p className="muted" role="alert">{t('proposals.rationaleRequired')}</p>
           ) : null}
+          {closedSources ? (
+            <>
+              <div className="notice knowledge-proposal__closed" role="note">
+                {t('proposals.closedSourcesWarning')}
+              </div>
+              <label className="row">
+                <input
+                  type="checkbox"
+                  checked={confirmClosed}
+                  onChange={(event) => onConfirmClosedChange(event.target.checked)}
+                />
+                {t('proposals.closedSourcesConfirm')}
+              </label>
+            </>
+          ) : null}
           <div className="controls">
-            <Button type="submit" variant="primary" pending={busy} disabled={!rationale.trim()}>
+            <Button
+              type="submit"
+              variant="primary"
+              pending={busy}
+              disabled={!rationale.trim() || (closedSources && !confirmClosed)}
+            >
               {t('proposals.confirm')}
             </Button>
             <Button onClick={onCancelDecision}>{t('common.cancel')}</Button>
