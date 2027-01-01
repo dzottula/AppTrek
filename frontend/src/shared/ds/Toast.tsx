@@ -45,7 +45,14 @@ interface ToastContextValue {
 
 const ToastContext = createContext<ToastContextValue | null>(null);
 
-export function ToastProvider({ children }: { children: ReactNode }) {
+export function ToastProvider({
+  children,
+  closeLabel = 'Закрыть уведомление',
+}: {
+  children: ReactNode;
+  /** Доступное имя кнопки закрытия тоста (локализуется вызывающим). */
+  closeLabel?: string;
+}) {
   const [toasts, setToasts] = useState<ToastEntry[]>([]);
   const nextId = useRef(1);
   const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
@@ -103,7 +110,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           >
             <div className="ds-toast-body">{entry.message}</div>
             <IconButton
-              label="Закрыть уведомление"
+              label={closeLabel}
               size="sm"
               onClick={() => remove(entry.id)}
             >

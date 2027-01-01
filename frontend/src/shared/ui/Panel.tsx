@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { Card, Metric as DsMetric } from '../ds/Card';
 import { cx } from './cx';
 
 export interface PanelProps {
@@ -8,17 +9,15 @@ export interface PanelProps {
   className?: string;
 }
 
+/**
+ * Слой совместимости: Panel рендерится карточкой дизайн-системы (Card).
+ * Класс ds-compat-panel сохраняет прежний внешний отступ секций.
+ */
 export function Panel({ title, actions, children, className }: PanelProps) {
   return (
-    <section className={cx('panel', className)}>
-      {title || actions ? (
-        <div className="panel-head">
-          {title ? <h3>{title}</h3> : null}
-          {actions ? <div className="row">{actions}</div> : null}
-        </div>
-      ) : null}
+    <Card title={title} actions={actions} className={cx('ds-compat-panel', className)}>
       {children}
-    </section>
+    </Card>
   );
 }
 
@@ -27,11 +26,11 @@ export interface MetricProps {
   value: ReactNode;
 }
 
+/** Слой совместимости: прежняя карточка-метрика на основе Metric дизайн-системы. */
 export function Metric({ label, value }: MetricProps) {
   return (
-    <div className="panel metric">
-      <small>{label}</small>
-      <strong>{value}</strong>
-    </div>
+    <Card className="ds-compat-metric">
+      <DsMetric label={label} value={value} />
+    </Card>
   );
 }

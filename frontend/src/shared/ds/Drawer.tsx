@@ -1,5 +1,6 @@
 import { useId, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { cx } from '../ui/cx';
 import { IconClose } from '../ui/icons';
 import { IconButton } from './Button';
 import { useModal } from './useModal';
@@ -11,6 +12,8 @@ export interface DrawerProps {
   children?: ReactNode;
   footer?: ReactNode;
   width?: number;
+  className?: string;
+  closeLabel?: string;
 }
 
 export function Drawer({
@@ -20,6 +23,8 @@ export function Drawer({
   children,
   footer,
   width,
+  className,
+  closeLabel = 'Закрыть',
 }: DrawerProps) {
   const panelRef = useModal(open, onClose);
   const titleId = `${useId()}-title`;
@@ -39,7 +44,7 @@ export function Drawer({
     >
       <div
         ref={panelRef}
-        className="ds-drawer"
+        className={cx('ds-drawer', className)}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -50,7 +55,7 @@ export function Drawer({
           <h2 id={titleId} className="ds-drawer-title">
             {title}
           </h2>
-          <IconButton label="Закрыть" size="sm" onClick={onClose}>
+          <IconButton label={closeLabel} size="sm" onClick={onClose}>
             <IconClose size={14} />
           </IconButton>
         </div>

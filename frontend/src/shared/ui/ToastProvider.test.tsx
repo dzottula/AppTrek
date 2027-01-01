@@ -87,7 +87,7 @@ describe('ToastProvider', () => {
 
     const region = screen.getByText('Сохранено');
     expect(region).toBeInTheDocument();
-    expect(region.closest('.toast-region')).toHaveAttribute('aria-live', 'polite');
+    expect(region.closest('.ds-toast-region')).toHaveAttribute('aria-live', 'polite');
 
     await waitFor(() =>
       expect(screen.queryByText('Сохранено')).not.toBeInTheDocument(),
@@ -100,16 +100,16 @@ describe('ToastProvider', () => {
 
     await user.click(screen.getByRole('button', { name: 'Показать' }));
 
-    expect(screen.getByText('Сохранено').closest('.toast')).toHaveClass('toast');
-    expect(screen.getByText('Сохранено').closest('.toast')).not.toHaveClass(
-      'toast-success',
+    expect(screen.getByText('Сохранено').closest('.ds-toast')).toHaveClass('ds-toast');
+    expect(screen.getByText('Сохранено').closest('.ds-toast')).not.toHaveClass(
+      'ds-toast--success',
     );
-    expect(screen.getByText('Сохранено').closest('.toast')).not.toHaveClass(
-      'toast-error',
+    expect(screen.getByText('Сохранено').closest('.ds-toast')).not.toHaveClass(
+      'ds-toast--error',
     );
   });
 
-  it('marks a success toast with the toast-success tone class', async () => {
+  it('marks a success toast with the ds-toast--success tone class', async () => {
     const user = userEvent.setup();
     renderWithProvider(
       <ToastProvider><Harness options={{ tone: 'success', timeout: 150 }} /></ToastProvider>,
@@ -117,8 +117,8 @@ describe('ToastProvider', () => {
 
     await user.click(screen.getByRole('button', { name: 'Показать' }));
 
-    expect(screen.getByText('Сохранено').closest('.toast')).toHaveClass(
-      'toast-success',
+    expect(screen.getByText('Сохранено').closest('.ds-toast')).toHaveClass(
+      'ds-toast--success',
     );
 
     await waitFor(() =>
@@ -126,7 +126,7 @@ describe('ToastProvider', () => {
     );
   });
 
-  it('marks an error toast with the toast-error tone class', async () => {
+  it('marks an error toast with the ds-toast--error tone class', async () => {
     const user = userEvent.setup();
     renderWithProvider(
       <ToastProvider>
@@ -136,15 +136,15 @@ describe('ToastProvider', () => {
 
     await user.click(screen.getByRole('button', { name: 'Показать' }));
 
-    const toast = screen.getByText('provider_unavailable: boom').closest('.toast');
-    expect(toast).toHaveClass('toast-error');
+    const toast = screen.getByText('provider_unavailable: boom').closest('.ds-toast');
+    expect(toast).toHaveClass('ds-toast--error');
 
     await waitFor(() =>
       expect(screen.queryByText('provider_unavailable: boom')).not.toBeInTheDocument(),
     );
   });
 
-  it('marks a warning toast with the toast-warning tone class', async () => {
+  it('marks a warning toast with the ds-toast--warning tone class', async () => {
     const user = userEvent.setup();
     renderWithProvider(
       <ToastProvider>
@@ -154,8 +154,8 @@ describe('ToastProvider', () => {
 
     await user.click(screen.getByRole('button', { name: 'Показать' }));
 
-    expect(screen.getByText('Квота почти исчерпана').closest('.toast')).toHaveClass(
-      'toast-warning',
+    expect(screen.getByText('Квота почти исчерпана').closest('.ds-toast')).toHaveClass(
+      'ds-toast--warning',
     );
 
     await waitFor(() =>
@@ -163,7 +163,7 @@ describe('ToastProvider', () => {
     );
   });
 
-  it('marks an info toast with the toast-info tone class', async () => {
+  it('marks an info toast with the ds-toast--info tone class', async () => {
     const user = userEvent.setup();
     renderWithProvider(
       <ToastProvider>
@@ -173,8 +173,8 @@ describe('ToastProvider', () => {
 
     await user.click(screen.getByRole('button', { name: 'Показать' }));
 
-    expect(screen.getByText('Импорт начат').closest('.toast')).toHaveClass(
-      'toast-info',
+    expect(screen.getByText('Импорт начат').closest('.ds-toast')).toHaveClass(
+      'ds-toast--info',
     );
 
     await waitFor(() =>
@@ -188,11 +188,11 @@ describe('ToastProvider', () => {
 
     await user.click(screen.getByRole('button', { name: 'Показать' }));
 
-    const first = screen.getByText('Первое уведомление').closest('.toast');
-    const second = screen.getByText('Второе уведомление').closest('.toast');
+    const first = screen.getByText('Первое уведомление').closest('.ds-toast');
+    const second = screen.getByText('Второе уведомление').closest('.ds-toast');
     expect(first).not.toBeNull();
     expect(second).not.toBeNull();
-    expect(first?.closest('.toast-region')).toBe(second?.closest('.toast-region'));
+    expect(first?.closest('.ds-toast-region')).toBe(second?.closest('.ds-toast-region'));
   });
 
   it('renders a second line as a separate smaller toast-detail element', async () => {
@@ -213,7 +213,7 @@ describe('ToastProvider', () => {
 
     await user.click(screen.getByRole('button', { name: 'Показать' }));
 
-    const toast = screen.getByText('Тест пройден · 12 ms').closest('.toast');
+    const toast = screen.getByText('Тест пройден · 12 ms').closest('.ds-toast');
     expect(toast).not.toBeNull();
     const detail = within(toast as HTMLElement).getByText('Найдено 5 моделей');
     expect(detail).toHaveClass('toast-detail');
@@ -238,8 +238,8 @@ describe('toast manual close', () => {
 
     await user.click(screen.getByRole('button', { name: 'Показать' }));
 
-    const firstToast = screen.getByText('Первое уведомление').closest('.toast') as HTMLElement;
-    const secondToast = screen.getByText('Второе уведомление').closest('.toast') as HTMLElement;
+    const firstToast = screen.getByText('Первое уведомление').closest('.ds-toast') as HTMLElement;
+    const secondToast = screen.getByText('Второе уведомление').closest('.ds-toast') as HTMLElement;
 
     await user.click(
       within(firstToast).getByRole('button', { name: /Закрыть уведомление/ }),
@@ -253,7 +253,7 @@ describe('toast manual close', () => {
     );
 
     expect(screen.queryByText('Второе уведомление')).not.toBeInTheDocument();
-    expect(document.querySelector('.toast-region')?.children).toHaveLength(0);
+    expect(document.querySelector('.ds-toast-region')?.children).toHaveLength(0);
   });
 
   it('closes a toast from the keyboard', async () => {
@@ -360,8 +360,8 @@ describe('toast auto-hide timings', () => {
     fireEvent.click(
       screen
         .getByText('Ошибка без тайминга')
-        .closest('.toast')!
-        .querySelector('.toast-close')!,
+        .closest('.ds-toast')!
+        .querySelector<HTMLButtonElement>('button[aria-label]')!,
     );
     expect(screen.queryByText('Ошибка без тайминга')).not.toBeInTheDocument();
   });
@@ -407,6 +407,6 @@ describe('toast auto-hide timings', () => {
         vi.advanceTimersByTime(8000);
       });
     }).not.toThrow();
-    expect(document.querySelectorAll('.toast-region')).toHaveLength(0);
+    expect(document.querySelectorAll('.ds-toast-region')).toHaveLength(0);
   });
 });

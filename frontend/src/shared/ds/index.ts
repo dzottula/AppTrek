@@ -38,13 +38,22 @@ export {
   type AlertProps,
   type AlertTone,
 } from './Card';
-export { Tabs, type TabsProps, type TabsItem } from './Tabs';
+export { LinkButton, type LinkButtonProps } from './LinkButton';
+export {
+  Tabs,
+  LinkTabs,
+  type TabsProps,
+  type TabsItem,
+  type LinkTabsProps,
+  type LinkTabItem,
+} from './Tabs';
 export {
   DataTable,
   type DataTableProps,
   type DataTableColumn,
 } from './DataTable';
 export { Dialog, type DialogProps } from './Dialog';
+export { ConfirmDialog, type ConfirmDialogProps } from './ConfirmDialog';
 export { Drawer, type DrawerProps } from './Drawer';
 export {
   ToastProvider,
@@ -67,3 +76,28 @@ export {
   type NavItemProps,
   type NavSectionProps,
 } from './Nav';
+export {
+  Menu,
+  Popover,
+  type MenuProps,
+  type MenuItem,
+  type PopoverProps,
+} from './Menu';
+export {
+  Tooltip,
+  HelpHint,
+  type TooltipProps,
+  type HelpHintProps,
+} from './Tooltip';
+export { FilterChip, type FilterChipProps } from './FilterChip';
+export {
+  SettingsActionBar,
+  type SettingsActionBarProps,
+} from './SettingsActionBar';
+export { Markdown, parseMarkdownBlocks, type MarkdownProps } from './Markdown';
+export { BrandLogo, type BrandLogoVariant } from './BrandLogo';
+export {
+  StatusIndicator,
+  type StatusIndicatorProps,
+  type StatusIndicatorTone,
+} from './StatusIndicator';

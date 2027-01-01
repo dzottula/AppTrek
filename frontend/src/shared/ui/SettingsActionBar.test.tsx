@@ -16,7 +16,7 @@ describe('SettingsActionBar', () => {
       </SettingsActionBar>,
     );
 
-    const bar = document.querySelector('.setting-actions');
+    const bar = document.querySelector('.ds-setting-actions');
     expect(bar).not.toBeNull();
     const buttons = Array.from(bar!.querySelectorAll('button')).map(
       (button) => button.textContent,

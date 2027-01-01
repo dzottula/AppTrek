@@ -192,7 +192,7 @@ describe('settings: providers and models', () => {
       `${ru['models.testPassed']} · 34 мс`,
     );
     // Без models_discovered второй строки нет.
-    const secondToast = secondLine.closest('.toast');
+    const secondToast = secondLine.closest('.ds-toast');
     expect(secondToast).not.toBeNull();
     expect(
       within(secondToast as HTMLElement).queryByText(/Найдено/),
@@ -260,7 +260,7 @@ describe('settings: providers and models', () => {
     // A known failure code shows the friendly text, not the raw detail.
     const detail = await screen.findByText(ru['models.testAuthFailed']);
     expect(detail).toHaveClass('toast-detail');
-    const failureToast = detail.closest('.toast');
+    const failureToast = detail.closest('.ds-toast');
     expect(failureToast).not.toBeNull();
     const link = within(failureToast as HTMLElement).getByRole('link', {
       name: ru['models.testErrorJournal'],
@@ -271,7 +271,7 @@ describe('settings: providers and models', () => {
     const secondLine = await screen.findByText(
       `${ru['models.testFail']} · access_denied`,
     );
-    const secondToast = secondLine.closest('.toast');
+    const secondToast = secondLine.closest('.ds-toast');
     expect(secondToast).not.toBeNull();
     expect(
       within(secondToast as HTMLElement).getByText(ru['models.testAccessDenied']),
@@ -287,7 +287,7 @@ describe('settings: providers and models', () => {
     const successLine = await screen.findByText(
       `${ru['models.testPassed']} · 20 мс`,
     );
-    const successToast = successLine.closest('.toast');
+    const successToast = successLine.closest('.ds-toast');
     expect(successToast).not.toBeNull();
     expect(
       within(successToast as HTMLElement).queryByRole('link'),
@@ -436,7 +436,7 @@ describe('settings: providers and models', () => {
     );
     const detail = await screen.findByText('Rate limit exceeded');
     expect(detail).toHaveClass('toast-detail');
-    const toast = line.closest('.toast');
+    const toast = line.closest('.ds-toast');
     expect(toast).not.toBeNull();
     const link = within(toast as HTMLElement).getByRole('link', {
       name: ru['models.testErrorJournal'],

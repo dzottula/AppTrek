@@ -46,9 +46,9 @@ describe('Button', () => {
         <Button type="submit">d</Button>
       </>,
     );
-    expect(screen.getByRole('button', { name: 'a' })).toHaveClass('primary');
-    expect(screen.getByRole('button', { name: 'b' })).toHaveClass('danger');
-    expect(screen.getByRole('button', { name: 'c' })).toHaveClass('ghost');
+    expect(screen.getByRole('button', { name: 'a' })).toHaveClass('ds-btn--primary');
+    expect(screen.getByRole('button', { name: 'b' })).toHaveClass('ds-btn--danger');
+    expect(screen.getByRole('button', { name: 'c' })).toHaveClass('ds-btn--ghost');
     expect(screen.getByRole('button', { name: 'd' })).toHaveAttribute('type', 'submit');
   });
 });

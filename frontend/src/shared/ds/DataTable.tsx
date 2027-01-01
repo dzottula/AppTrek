@@ -16,11 +16,13 @@ export interface DataTableProps<T> {
   columns: Array<DataTableColumn<T>>;
   rows: T[];
   rowKey: (row: T) => string;
-  ariaLabel: string;
+  ariaLabel?: string;
   /** Минимальная ширина таблицы внутри горизонтальной прокрутки, px. */
   minWidth?: number;
   defaultSort?: { key: string; dir: 'asc' | 'desc' };
-  emptyText?: string;
+  emptyText?: ReactNode;
+  /** Подпись таблицы над шапкой (caption). */
+  caption?: ReactNode;
   onRowClick?: (row: T) => void;
   className?: string;
 }
@@ -35,6 +37,7 @@ export function DataTable<T>({
   minWidth,
   defaultSort,
   emptyText,
+  caption,
   onRowClick,
   className,
 }: DataTableProps<T>) {
@@ -81,6 +84,7 @@ export function DataTable<T>({
         aria-label={ariaLabel}
         style={minWidth ? { minWidth: `${minWidth}px` } : undefined}
       >
+        {caption ? <caption className="ds-table-caption">{caption}</caption> : null}
         <thead>
           <tr>
             {columns.map((column) => {
@@ -93,7 +97,13 @@ export function DataTable<T>({
                   className={alignClass}
                   style={column.width ? { width: column.width } : undefined}
                   aria-sort={
-                    sorted ? (sort!.dir === 'asc' ? 'ascending' : 'descending') : undefined
+                    sorted
+                      ? sort!.dir === 'asc'
+                        ? 'ascending'
+                        : 'descending'
+                      : column.sortValue
+                        ? 'none'
+                        : undefined
                   }
                 >
                   {column.sortValue ? (

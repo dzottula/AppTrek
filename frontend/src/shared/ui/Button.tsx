@@ -1,42 +1,20 @@
 import { forwardRef, type ButtonHTMLAttributes } from 'react';
-import { cx } from './cx';
+import { Button as DsButton } from '../ds/Button';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'ghost';
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
-  /** Pending shows a busy state and disables the control honestly. */
+  /** Pending честно блокирует кнопку и показывает крутящийся индикатор. */
   pending?: boolean;
 }
 
+/**
+ * Слой совместимости: прежние имя и пропсы, рендер — кнопка дизайн-системы
+ * (shared/ds). Файл удаляется на этапе Э9 миграции.
+ */
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
-  function Button(
-    {
-      variant = 'secondary',
-      pending = false,
-      disabled,
-      className,
-      type = 'button',
-      children,
-      ...rest
-    },
-    ref,
-  ) {
-    return (
-      <button
-        ref={ref}
-        type={type}
-        className={cx(
-          'btn',
-          variant !== 'secondary' && variant,
-          className,
-        )}
-        disabled={disabled || pending}
-        aria-busy={pending || undefined}
-        {...rest}
-      >
-        {children}
-      </button>
-    );
+  function Button({ variant = 'secondary', pending = false, ...rest }, ref) {
+    return <DsButton ref={ref} variant={variant} size="md" pending={pending} {...rest} />;
   },
 );

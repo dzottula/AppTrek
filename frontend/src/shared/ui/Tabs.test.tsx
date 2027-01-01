@@ -41,7 +41,7 @@ describe('Tabs', () => {
     const mine = screen.getByRole('tab', { name: 'Мои' });
     await user.click(mine);
     expect(mine).toHaveAttribute('aria-selected', 'true');
-    expect(mine).toHaveClass('active');
+    expect(mine).toHaveClass('is-active');
     expect(screen.getByRole('tab', { name: 'Все' })).toHaveAttribute(
       'aria-selected',
       'false',

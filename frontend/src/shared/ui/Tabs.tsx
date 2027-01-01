@@ -1,4 +1,4 @@
-import { cx } from './cx';
+import { Tabs as DsTabs } from '../ds/Tabs';
 
 export interface TabItem {
   id: string;
@@ -13,24 +13,19 @@ export interface TabsProps {
   className?: string;
 }
 
+/**
+ * Слой совместимости: вкладки дизайн-системы с полной клавиатурой.
+ * Панель не рендерится — содержимое по-прежнему рисует сам экран.
+ */
 export function Tabs({ tabs, active, onChange, ariaLabel, className }: TabsProps) {
   return (
-    <div className={cx('tabs', className)} role="tablist" aria-label={ariaLabel}>
-      {tabs.map((tab) => {
-        const selected = tab.id === active;
-        return (
-          <button
-            key={tab.id}
-            type="button"
-            role="tab"
-            aria-selected={selected}
-            className={cx(selected && 'active')}
-            onClick={() => onChange(tab.id)}
-          >
-            {tab.label}
-          </button>
-        );
-      })}
-    </div>
+    <DsTabs
+      items={tabs}
+      value={active}
+      onChange={onChange}
+      ariaLabel={ariaLabel}
+      panel={false}
+      className={className}
+    />
   );
 }

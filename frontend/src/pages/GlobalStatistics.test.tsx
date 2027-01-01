@@ -47,10 +47,10 @@ function metricValue(label: string): string {
   if (!metrics) {
     return '';
   }
-  const block = Array.from(metrics.querySelectorAll('.metric')).find(
-    (el) => el.querySelector('small')?.textContent === label,
+  const block = Array.from(metrics.querySelectorAll('.ds-metric')).find(
+    (el) => el.querySelector('.ds-metric-label')?.textContent === label,
   );
-  return block?.querySelector('strong')?.textContent ?? '';
+  return block?.querySelector('.ds-metric-value')?.textContent ?? '';
 }
 
 function statsClient(

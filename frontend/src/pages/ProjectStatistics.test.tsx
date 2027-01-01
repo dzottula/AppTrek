@@ -96,39 +96,39 @@ describe('project statistics', () => {
     await screen.findByText(ru['ps.metricTotal']);
     await waitFor(() => {
       expect(
-        screen.getByText(ru['ps.metricTotal']).closest('.metric')!.textContent,
+        screen.getByText(ru['ps.metricTotal']).closest('.ds-metric')!.textContent,
       ).toContain('6');
     });
     const createdMetric = screen
       .getByText(ru['ps.metricCreated'])
-      .closest('.metric')!;
+      .closest('.ds-metric')!;
     const doneMetric = screen
       .getByText(ru['ps.metricDone'])
-      .closest('.metric')!;
+      .closest('.ds-metric')!;
 
     // Default period is 30 days: created t1(3d)+t2(10d) = 2, done t3(2d)+t4(20d) = 2.
     expect(createdMetric.textContent).toContain('2');
     expect(doneMetric.textContent).toContain('2');
     expect(
-      screen.getByText(ru['ps.metricTotal']).closest('.metric')!.textContent,
+      screen.getByText(ru['ps.metricTotal']).closest('.ds-metric')!.textContent,
     ).toContain('6');
 
     // Narrow the period to 7 days: created t1 = 1, done t3 = 1.
     await user.selectOptions(screen.getByLabelText(ru['ps.period']), '7');
     await waitFor(() => {
       expect(
-        screen.getByText(ru['ps.metricCreated']).closest('.metric')!.textContent,
+        screen.getByText(ru['ps.metricCreated']).closest('.ds-metric')!.textContent,
       ).toContain('1');
     });
     expect(
-      screen.getByText(ru['ps.metricDone']).closest('.metric')!.textContent,
+      screen.getByText(ru['ps.metricDone']).closest('.ds-metric')!.textContent,
     ).toContain('1');
 
     // All time: done = 2.
     await user.selectOptions(screen.getByLabelText(ru['ps.period']), 'all');
     await waitFor(() => {
       expect(
-        screen.getByText(ru['ps.metricDone']).closest('.metric')!.textContent,
+        screen.getByText(ru['ps.metricDone']).closest('.ds-metric')!.textContent,
       ).toContain('2');
     });
 
@@ -145,7 +145,7 @@ describe('project statistics', () => {
 
     const panel = screen
       .getByText(ru['ps.budgetTitle'])
-      .closest('.panel') as HTMLElement;
+      .closest('.ds-card') as HTMLElement;
     expect(within(panel).getByText('100.000000 USD')).toBeInTheDocument();
     expect(within(panel).getByText('42.500000 USD')).toBeInTheDocument();
   });
@@ -173,7 +173,7 @@ describe('project statistics', () => {
     expect(screen.getByText(ru['ps.runsDenied'])).toBeInTheDocument();
     // Unknown values are not shown as zeros.
     expect(
-      within(screen.getByText(ru['ps.budgetTitle']).closest('.panel')!).queryByText(
+      within(screen.getByText(ru['ps.budgetTitle']).closest('.ds-card')!).queryByText(
         '0.000000 USD',
       ),
     ).not.toBeInTheDocument();

@@ -1,5 +1,8 @@
-import { useMemo, useState, type CSSProperties, type ReactNode } from 'react';
-import { cx } from './cx';
+import type { ReactNode } from 'react';
+import {
+  DataTable as DsDataTable,
+  type DataTableColumn as DsDataTableColumn,
+} from '../ds/DataTable';
 
 export interface DataTableColumn<T> {
   key: string;
@@ -22,8 +25,7 @@ export interface DataTableProps<T> {
   onRowClick?: (row: T) => void;
 }
 
-type SortState = { key: string; direction: 'asc' | 'desc' } | null;
-
+/** Слой совместимости: таблица дизайн-системы (скролл только внутри обёртки). */
 export function DataTable<T>({
   columns,
   rows,
@@ -34,104 +36,22 @@ export function DataTable<T>({
   ariaLabel,
   onRowClick,
 }: DataTableProps<T>) {
-  const [sort, setSort] = useState<SortState>(null);
-
-  const sortedRows = useMemo(() => {
-    if (!sort) {
-      return rows;
-    }
-    const column = columns.find((entry) => entry.key === sort.key);
-    if (!column?.sortValue) {
-      return rows;
-    }
-    const factor = sort.direction === 'asc' ? 1 : -1;
-    return [...rows].sort((a, b) => {
-      const left = column.sortValue!(a);
-      const right = column.sortValue!(b);
-      if (left < right) {
-        return -1 * factor;
-      }
-      if (left > right) {
-        return 1 * factor;
-      }
-      return 0;
-    });
-  }, [rows, sort, columns]);
-
-  const toggleSort = (key: string) => {
-    setSort((current) => {
-      if (!current || current.key !== key) {
-        return { key, direction: 'asc' };
-      }
-      if (current.direction === 'asc') {
-        return { key, direction: 'desc' };
-      }
-      return null;
-    });
-  };
-
+  const dsColumns: Array<DsDataTableColumn<T>> = columns.map((column) => ({
+    key: column.key,
+    header: column.header,
+    render: (row) => (column.render ? column.render(row) : null),
+    sortValue: column.sortValue,
+  }));
   return (
-    <div
-      className="table-wrap"
-      style={minWidth ? ({ '--table-min': `${minWidth}px` } as CSSProperties) : undefined}
-    >
-      <table aria-label={ariaLabel}>
-        {caption ? <caption className="muted">{caption}</caption> : null}
-        <thead>
-          <tr>
-            {columns.map((column) => {
-              const isSorted = sort?.key === column.key;
-              return (
-                <th
-                  key={column.key}
-                  scope="col"
-                  aria-sort={
-                    isSorted
-                      ? sort!.direction === 'asc'
-                        ? 'ascending'
-                        : 'descending'
-                      : column.sortValue
-                        ? 'none'
-                        : undefined
-                  }
-                >
-                  {column.sortValue ? (
-                    <button
-                      type="button"
-                      className={cx('sort', isSorted && 'active')}
-                      onClick={() => toggleSort(column.key)}
-                    >
-                      {column.header}
-                      {isSorted ? (sort!.direction === 'asc' ? ' ↑' : ' ↓') : ''}
-                    </button>
-                  ) : (
-                    column.header
-                  )}
-                </th>
-              );
-            })}
-          </tr>
-        </thead>
-        <tbody>
-          {sortedRows.length === 0 ? (
-            <tr>
-              <td colSpan={columns.length}>{emptyMessage ?? <span className="empty" />}</td>
-            </tr>
-          ) : (
-            sortedRows.map((row) => (
-              <tr
-                key={getRowId(row)}
-                className={cx(onRowClick && 'clickable')}
-                onClick={onRowClick ? () => onRowClick(row) : undefined}
-              >
-                {columns.map((column) => (
-                  <td key={column.key}>{column.render ? column.render(row) : null}</td>
-                ))}
-              </tr>
-            ))
-          )}
-        </tbody>
-      </table>
-    </div>
+    <DsDataTable
+      columns={dsColumns}
+      rows={rows}
+      rowKey={getRowId}
+      ariaLabel={ariaLabel ?? caption ?? 'Таблица'}
+      minWidth={minWidth}
+      caption={caption}
+      emptyText={emptyMessage}
+      onRowClick={onRowClick}
+    />
   );
 }

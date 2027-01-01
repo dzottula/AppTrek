@@ -14,6 +14,9 @@ export interface DialogProps {
   footer?: ReactNode;
   size?: 'sm' | 'md' | 'lg';
   closeOnOverlay?: boolean;
+  className?: string;
+  /** Доступное имя кнопки закрытия. */
+  closeLabel?: string;
 }
 
 export function Dialog({
@@ -25,6 +28,8 @@ export function Dialog({
   footer,
   size = 'md',
   closeOnOverlay = true,
+  className,
+  closeLabel = 'Закрыть',
 }: DialogProps) {
   const panelRef = useModal(open, onClose);
   const baseId = useId();
@@ -46,7 +51,7 @@ export function Dialog({
     >
       <div
         ref={panelRef}
-        className={cx('ds-dialog', `ds-dialog--${size}`)}
+        className={cx('ds-dialog', `ds-dialog--${size}`, className)}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -64,7 +69,7 @@ export function Dialog({
               </p>
             ) : null}
           </div>
-          <IconButton label="Закрыть" size="sm" onClick={onClose}>
+          <IconButton label={closeLabel} size="sm" onClick={onClose}>
             <IconClose size={14} />
           </IconButton>
         </div>

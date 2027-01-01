@@ -1,65 +1,171 @@
 /*
- * AppTrek design tokens (APPTREK_DESIGN_SYSTEM.md §2).
- * Default (no attribute): Observatory, dark.
- * html[data-theme='light']: Alpine Soft.
+ * AppTrek design tokens — единственный источник дизайн-токенов приложения
+ * (APPTREK_DESIGN_SYSTEM.md, версия 2.1).
+ *
+ * :root                     — Observatory (тёмная тема, по умолчанию)
+ * html[data-theme='light']  — Alpine Soft (светлая тема)
+ *
+ * Компоненты и экраны используют только эти переменные; цветовые литералы
+ * (hex/rgb/hsl) допустимы только в этом файле.
  */
 
 :root {
+  /* ---------- поверхности и текст (Observatory) ---------- */
   --bg: #101820;
   --surface: #18242e;
-  --line: #30434e;
-  --accent: #53d9be;
-  --ink: #e7f0f3;
-  --muted: #91a7b3;
+  --surface-2: #1c2a36;
   --side: #111d26;
   --sel: #243b42;
-  --on: #092b26;
-  --warn: #ffc57b;
-  --green: #68e0b3;
-
-  /* Дополнительные семантические токены (обе темы задают централизованно). */
-  --danger: #ff8f80;
-  --info: #85b6ea;
-  --focus: #9be1ff;
-  --disabled: #5f7580;
+  --field: #0e1921;
+  --line: #30434e;
+  --line-strong: #62798a;
+  --ink: #e7f0f3;
+  --muted: #91a7b3;
   --overlay: rgba(5, 11, 15, 0.62);
 
-  /* Тени и глубина (UX-D-005), значения прототипа; темы не различает. */
-  --shadow-menu: 0 8px 30px rgba(0, 0, 0, 0.2);
-  --shadow-hint: 0 8px 25px rgba(0, 0, 0, 0.267);
-  --shadow-pop: 0 10px 30px rgba(0, 0, 0, 0.333);
-  --shadow-left: -12px 0 30px rgba(0, 0, 0, 0.2);
-  --shadow-right: 12px 0 30px rgba(0, 0, 0, 0.2);
+  /* ---------- акцент и статусы ---------- */
+  --accent: #53d9be;
+  --accent-hover: #6ee3cb;
+  --accent-soft: rgba(83, 217, 190, 0.12);
+  --on-accent: #092b26;
+  --green: #68e0b3;
+  --green-soft: rgba(104, 224, 179, 0.12);
+  --warn: #ffc57b;
+  --warn-soft: rgba(255, 197, 123, 0.12);
+  --on-warn: #2b1a05;
+  --danger: #ff8f80;
+  --danger-hover: #ffa699;
+  --danger-soft: rgba(255, 143, 128, 0.12);
+  --on-danger: #1b0c08;
+  --info: #85b6ea;
+  --info-soft: rgba(133, 182, 234, 0.12);
+  --on-info: #0b1a2e;
+  --focus: #9be1ff;
+  --disabled: #5f7580;
+
+  /* ---------- тени (только оверлеи: меню, поповеры, диалоги) ---------- */
+  --shadow-drop: 0 8px 24px rgba(0, 0, 0, 0.35);
+  --shadow-modal: 0 18px 50px rgba(0, 0, 0, 0.45);
+
+  /* ---------- типографика ---------- */
+  --font-sans: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  --text-2xs: 11px;
+  --leading-2xs: 16px;
+  --text-xs: 12px;
+  --leading-xs: 16px;
+  --text-sm: 13px;
+  --leading-sm: 20px;
+  --text-base: 14px;
+  --leading-base: 21px;
+  --text-md: 15px;
+  --leading-md: 22px;
+  --text-lg: 18px;
+  --leading-lg: 24px;
+  --text-xl: 20px;
+  --leading-xl: 28px;
+  --text-2xl: 28px;
+  --leading-2xl: 34px;
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --fw-bold: 700;
+
+  /* ---------- отступы (шкала 2…32px) ---------- */
+  --sp-1: 2px;
+  --sp-2: 4px;
+  --sp-3: 6px;
+  --sp-4: 8px;
+  --sp-5: 10px;
+  --sp-6: 12px;
+  --sp-7: 14px;
+  --sp-8: 16px;
+  --sp-9: 18px;
+  --sp-10: 20px;
+  --sp-11: 24px;
+  --sp-12: 28px;
+  --sp-13: 32px;
+
+  /* ---------- радиусы ---------- */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+
+  /* ---------- размеры контролов, иконок, каркаса ---------- */
+  --control-sm: 28px;
+  --control-md: 34px;
+  --control-lg: 40px;
+  --icon-sm: 14px;
+  --icon-md: 16px;
+  --icon-lg: 18px;
+  --icon-xl: 20px;
+  --sidebar-w: 236px;
+  --topbar-h: 56px;
+  --content-pad: 24px;
+  --content-max: 1500px;
+
+  /* ---------- движение ---------- */
+  --dur-fast: 120ms;
+  --dur-base: 180ms;
+  --dur-slow: 240ms;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
 
   color-scheme: dark;
 
-  /* Legacy-алиасы для ещё не переписанных страниц (удаляются на следующих этапах). */
+  /* ---------- временные легаси-алиасы (живут до этапа Э9 миграции) ---------- */
+  --on: var(--on-accent);
   --surf: var(--surface);
   --mute: var(--muted);
   --acc: var(--accent);
   --soft: var(--sel);
   --blue: var(--info);
   --purple: var(--info);
+  --shadow-menu: 0 8px 30px rgba(0, 0, 0, 0.2);
+  --shadow-hint: 0 8px 25px rgba(0, 0, 0, 0.267);
+  --shadow-pop: 0 10px 30px rgba(0, 0, 0, 0.333);
+  --shadow-left: -12px 0 30px rgba(0, 0, 0, 0.2);
+  --shadow-right: 12px 0 30px rgba(0, 0, 0, 0.2);
 }
 
 html[data-theme='light'] {
+  /* ---------- поверхности и текст (Alpine Soft) ---------- */
   --bg: #dedfd9;
   --surface: #f2f0e9;
-  --line: #d0d7d2;
-  --accent: #237d70;
-  --ink: #243539;
-  --muted: #657772;
+  --surface-2: #ecebe4;
   --side: #e7e8e1;
   --sel: #d4e4dc;
-  --on: #ffffff;
-  --warn: #9a601d;
-  --green: #237d70;
-
-  --danger: #a4341f;
-  --info: #31629e;
-  --focus: #1660b8;
-  --disabled: #96a29b;
+  --field: #fbfaf6;
+  --line: #d0d7d2;
+  --line-strong: #6f7f79;
+  --ink: #243539;
+  --muted: #52605b;
   --overlay: rgba(36, 53, 57, 0.42);
+
+  /* ---------- акцент и статусы ---------- */
+  --accent: #1c6b60;
+  --accent-hover: #17594f;
+  --accent-soft: rgba(28, 107, 96, 0.10);
+  --on-accent: #ffffff;
+  --green: #1c6b60;
+  --green-soft: rgba(28, 107, 96, 0.10);
+  --warn: #87501a;
+  --warn-soft: rgba(135, 80, 26, 0.10);
+  --on-warn: #ffffff;
+  --danger: #a4341f;
+  --danger-hover: #8c2b18;
+  --danger-soft: rgba(164, 52, 31, 0.10);
+  --on-danger: #ffffff;
+  --info: #31629e;
+  --info-soft: rgba(49, 98, 158, 0.10);
+  --on-info: #ffffff;
+  --focus: #1660b8;
+  --disabled: #7b8983;
+
+  /* ---------- тени ---------- */
+  --shadow-drop: 0 6px 18px rgba(36, 53, 57, 0.14);
+  --shadow-modal: 0 18px 44px rgba(36, 53, 57, 0.22);
 
   color-scheme: light;
 }

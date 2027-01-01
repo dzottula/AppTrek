@@ -45,7 +45,7 @@ describe('DataTable', () => {
 
     const nameHeader = screen.getByRole('button', { name: 'Название' });
     await user.click(nameHeader);
-    expect(screen.getByRole('columnheader', { name: 'Название ↑' })).toHaveAttribute(
+    expect(screen.getByRole('columnheader', { name: /Название/ })).toHaveAttribute(
       'aria-sort',
       'ascending',
     );
@@ -53,7 +53,7 @@ describe('DataTable', () => {
     expect(cells[0]).toBe('Альфа');
 
     await user.click(screen.getByRole('button', { name: /Название/ }));
-    expect(screen.getByRole('columnheader', { name: 'Название ↓' })).toHaveAttribute(
+    expect(screen.getByRole('columnheader', { name: /Название/ })).toHaveAttribute(
       'aria-sort',
       'descending',
     );
@@ -61,7 +61,7 @@ describe('DataTable', () => {
     expect(cells[0]).toBe('Гамма');
 
     await user.click(screen.getByRole('button', { name: /Название/ }));
-    expect(screen.getByRole('columnheader', { name: 'Название' })).toHaveAttribute(
+    expect(screen.getByRole('columnheader', { name: /Название/ })).toHaveAttribute(
       'aria-sort',
       'none',
     );
@@ -72,8 +72,8 @@ describe('DataTable', () => {
       <DataTable columns={columns} rows={rows} getRowId={(row) => row.id} minWidth={720} />,
     );
     const wrapper = screen.getByRole('table').parentElement;
-    expect(wrapper).toHaveClass('table-wrap');
-    expect(wrapper).toHaveStyle({ '--table-min': '720px' });
+    expect(wrapper).toHaveClass('ds-table-wrap');
+    expect(screen.getByRole('table')).toHaveStyle({ minWidth: '720px' });
   });
 
   it('shows an honest empty message for zero rows', () => {

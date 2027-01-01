@@ -8,7 +8,7 @@ describe('HelpHint', () => {
     render(<HelpHint text="L0 — простая карточка" />);
     const hint = screen.getByRole('button', { name: 'L0 — простая карточка' });
     expect(hint).toHaveAttribute('aria-expanded', 'false');
-    expect(hint).toHaveClass('help');
+    expect(hint).toHaveClass('ds-help');
   });
 
   it('opens on hover and closes on mouse leave', async () => {
@@ -17,7 +17,7 @@ describe('HelpHint', () => {
     const hint = screen.getByRole('button', { name: 'Пояснение поля' });
     await user.hover(hint);
     expect(hint).toHaveAttribute('aria-expanded', 'true');
-    expect(hint).toHaveClass('open');
+    expect(hint).toHaveClass('is-open');
     await user.unhover(hint);
     expect(hint).toHaveAttribute('aria-expanded', 'false');
   });

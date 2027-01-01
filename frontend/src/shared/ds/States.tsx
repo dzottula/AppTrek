@@ -2,8 +2,8 @@ import type { ReactNode } from 'react';
 import { cx } from '../ui/cx';
 
 export interface EmptyStateProps {
-  title: string;
-  description?: string;
+  title: ReactNode;
+  description?: ReactNode;
   action?: ReactNode;
   className?: string;
 }
@@ -19,7 +19,7 @@ export function EmptyState({ title, description, action, className }: EmptyState
 }
 
 export interface LoadingStateProps {
-  label?: string;
+  label?: ReactNode;
   className?: string;
 }
 
@@ -33,21 +33,17 @@ export function LoadingState({ label = 'Загрузка…', className }: Loadi
 }
 
 export interface ErrorStateProps {
-  title?: string;
-  description: string;
+  /** Заголовок; без него показывается только описание (локализует вызывающий). */
+  title?: ReactNode;
+  description: ReactNode;
   action?: ReactNode;
   className?: string;
 }
 
-export function ErrorState({
-  title = 'Ошибка',
-  description,
-  action,
-  className,
-}: ErrorStateProps) {
+export function ErrorState({ title, description, action, className }: ErrorStateProps) {
   return (
     <div role="alert" className={cx('ds-state', 'ds-state--error', className)}>
-      <p className="ds-state-title">{title}</p>
+      {title ? <p className="ds-state-title">{title}</p> : null}
       <p className="ds-state-desc">{description}</p>
       {action ? <div className="ds-state-action">{action}</div> : null}
     </div>

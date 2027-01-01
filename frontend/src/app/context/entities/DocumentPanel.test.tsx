@@ -140,7 +140,7 @@ describe('document entity route and panel', () => {
 
     // HTML из содержимого не превращается в DOM-разметку.
     expect(within(drawer).queryByRole('img')).not.toBeInTheDocument();
-    expect(drawer.querySelector('.doc-preview b')).toBeNull();
+    expect(drawer.querySelector('.ds-markdown b')).toBeNull();
     expect(
       within(drawer).getByText(/<img src=x onerror="alert\(1\)">/),
     ).toBeInTheDocument();

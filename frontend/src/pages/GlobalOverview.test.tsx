@@ -21,7 +21,7 @@ function renderAt(path: string, client: ReturnType<typeof makeApi>) {
 }
 
 function metricFor(label: string): HTMLElement {
-  const metric = screen.getByText(label).closest('.metric') as HTMLElement | null;
+  const metric = screen.getByText(label).closest('.ds-metric, .metric') as HTMLElement | null;
   if (!metric) {
     throw new Error(`metric "${label}" not found`);
   }
@@ -113,7 +113,7 @@ describe('global overview attention and pulse', () => {
 
     const attention = await screen
       .findByText(ru['go.attentionTitle'])
-      .then((node) => node.closest('.panel') as HTMLElement | null);
+      .then((node) => node.closest('.ds-card') as HTMLElement | null);
     expect(attention).not.toBeNull();
 
     await waitFor(() =>

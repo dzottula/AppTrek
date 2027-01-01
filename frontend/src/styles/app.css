@@ -418,7 +418,7 @@ small,
   background: var(--surface);
 }
 
-.side-toggle {
+.top .side-toggle {
   display: none;
 }
 
@@ -1148,7 +1148,8 @@ summary {
   padding-right: 7px;
 }
 
-.pulse-scroll .panel {
+.pulse-scroll .panel,
+.pulse-scroll .ds-compat-panel {
   margin-bottom: 8px;
 }
 
@@ -1653,7 +1654,7 @@ summary {
     z-index: 40;
   }
 
-  .side-toggle {
+  .top .side-toggle {
     display: inline-flex;
   }
 
@@ -3821,10 +3822,10 @@ summary {
   border-radius: 2px;
 }
 .task-bar-seg.state-idea {
-  background: #82939c;
+  background: var(--disabled);
 }
 .task-bar-seg.state-planned {
-  background: #91a3bd;
+  background: var(--muted);
 }
 .task-bar-seg.state-in_progress {
   background: var(--info);
@@ -4014,12 +4015,12 @@ summary {
   color: var(--accent);
 }
 .idea-status[data-state='rejected'] {
-  border-color: var(--danger, #b42318);
-  color: var(--danger, #b42318);
+  border-color: var(--danger);
+  color: var(--danger);
 }
 .idea-status[data-state='matured'] {
-  border-color: var(--warn, #b54708);
-  color: var(--warn, #b54708);
+  border-color: var(--warn);
+  color: var(--warn);
 }
 .idea-description {
   white-space: pre-wrap;

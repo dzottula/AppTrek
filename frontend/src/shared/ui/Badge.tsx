@@ -1,7 +1,15 @@
 import type { ReactNode } from 'react';
-import { cx } from './cx';
+import { StatusBadge, Tag as DsTag, type StatusTone } from '../ds/Badge';
 
 export type BadgeTone = 'neutral' | 'accent' | 'warn' | 'danger' | 'success';
+
+const TONE_MAP: Record<BadgeTone, StatusTone> = {
+  neutral: 'neutral',
+  accent: 'accent',
+  warn: 'warning',
+  danger: 'danger',
+  success: 'success',
+};
 
 export interface BadgeProps {
   tone?: BadgeTone;
@@ -9,22 +17,16 @@ export interface BadgeProps {
   className?: string;
 }
 
-const TONE_CLASS: Record<BadgeTone, string | null> = {
-  neutral: null,
-  accent: 'accent',
-  warn: 'warn',
-  danger: 'danger',
-  success: 'accent',
-};
-
+/** Слой совместимости: статусный бейдж дизайн-системы (цвет дублируется текстом). */
 export function Badge({ tone = 'neutral', children, className }: BadgeProps) {
-  const toneClass = TONE_CLASS[tone];
   return (
-    <span className={cx('badge', toneClass, className)}>{children}</span>
+    <StatusBadge tone={TONE_MAP[tone]} className={className}>
+      {children}
+    </StatusBadge>
   );
 }
 
-/** Tag is a neutral keyword marker; kept as a distinct name for semantics. */
+/** Нейтральная метка-ключевое слово дизайн-системы. */
 export function Tag({ children, className }: { children: ReactNode; className?: string }) {
-  return <span className={cx('tag', className)}>{children}</span>;
+  return <DsTag className={className}>{children}</DsTag>;
 }

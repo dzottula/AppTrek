@@ -1,5 +1,4 @@
-import { IconClose } from './icons';
-import { IconSearch } from './icons';
+import { SearchInput as DsSearchInput } from '../ds/Field';
 
 export interface SearchInputProps {
   value: string;
@@ -11,6 +10,7 @@ export interface SearchInputProps {
   className?: string;
 }
 
+/** Слой совместимости: поиск дизайн-системы с прежними пропсами. */
 export function SearchInput({
   value,
   onChange,
@@ -21,27 +21,14 @@ export function SearchInput({
   className,
 }: SearchInputProps) {
   return (
-    <span className={className ? `searchbox ${className}` : 'searchbox'}>
-      <IconSearch size={15} />
-      <input
-        type="search"
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        placeholder={placeholder}
-        aria-label={ariaLabel}
-        autoFocus={autoFocus}
-      />
-      {value ? (
-        <button
-          type="button"
-          className="clear"
-          onClick={() => onChange('')}
-          aria-label={clearLabel}
-          title={clearLabel}
-        >
-          <IconClose size={13} />
-        </button>
-      ) : null}
-    </span>
+    <DsSearchInput
+      ariaLabel={ariaLabel}
+      value={value}
+      onChange={onChange}
+      placeholder={placeholder}
+      clearLabel={clearLabel}
+      autoFocus={autoFocus}
+      className={className}
+    />
   );
 }

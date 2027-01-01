@@ -236,6 +236,9 @@ export interface SearchInputProps {
   placeholder?: string;
   className?: string;
   disabled?: boolean;
+  /** Доступное имя кнопки очистки (локализуется вызывающим). */
+  clearLabel?: string;
+  autoFocus?: boolean;
 }
 
 export function SearchInput({
@@ -246,6 +249,8 @@ export function SearchInput({
   placeholder,
   className,
   disabled,
+  clearLabel = 'Очистить',
+  autoFocus,
 }: SearchInputProps) {
   const handleClear = () => {
     if (onClear) {
@@ -266,11 +271,12 @@ export function SearchInput({
         value={value}
         placeholder={placeholder}
         disabled={disabled}
+        autoFocus={autoFocus}
         onChange={(event) => onChange(event.target.value)}
       />
       {value ? (
         <IconButton
-          label="Очистить"
+          label={clearLabel}
           size="sm"
           className="ds-search-clear"
           onClick={handleClear}

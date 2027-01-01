@@ -5,24 +5,34 @@ import {
   Button,
   Card,
   Checkbox,
+  ConfirmDialog,
   DataTable,
   Dialog,
   Drawer,
   EmptyState,
   ErrorState,
+  FilterChip,
+  HelpHint,
   IconButton,
   Input,
+  LinkButton,
+  LinkTabs,
   LoadingState,
+  Markdown,
+  Menu,
   Metric,
   NavItem,
   NavSection,
   SearchInput,
   Select,
+  SettingsActionBar,
   StatusBadge,
+  StatusIndicator,
   Switch,
   Tabs,
   Tag,
   Textarea,
+  Tooltip,
   useToast,
   type DataTableColumn,
   type SelectOption,
@@ -48,6 +58,7 @@ import {
   IconSearch,
   IconSettings,
   IconStar,
+  IconStop,
   IconTasks,
   IconTeam,
   IconTheme,
@@ -73,6 +84,7 @@ const SECTIONS: Array<[string, string]> = [
   ['statuses', 'Статусы и уведомления'],
   ['dialogs', 'Диалоговые окна'],
   ['states', 'Состояния'],
+  ['extended', 'Расширение библиотеки'],
 ];
 
 const COLOR_TOKENS: Array<{ token: string; role: string }> = [
@@ -445,6 +457,126 @@ function showcaseColumns(): Array<DataTableColumn<DemoTask>> {
   ];
 }
 
+
+function ExtendedDemo() {
+  const [filter, setFilter] = useState('all');
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [linkTab, setLinkTab] = useState('overview');
+
+  return (
+    <div className="ds-kit-stack">
+      <p className="ds-kit-sub">Menu</p>
+      <div className="ds-kit-row">
+        <Menu
+          label="Действия задачи"
+          trigger={
+            <>
+              <IconMore size={16} /> Действия
+            </>
+          }
+          items={[
+            { id: 'edit', label: 'Редактировать', icon: <IconEdit size={14} />, onSelect: () => undefined },
+            { id: 'copy', label: 'Дублировать', icon: <IconCopy size={14} />, onSelect: () => undefined },
+            { id: 'stop', label: 'Остановить', icon: <IconStop size={14} />, danger: true, onSelect: () => undefined },
+            { id: 'locked', label: 'Недоступный пункт', disabled: true, onSelect: () => undefined },
+          ]}
+        />
+        <span className="ds-kit-note">
+          Стрелки/Home/End двигают фокус по пунктам, Escape закрывает и возвращает фокус на кнопку.
+        </span>
+      </div>
+
+      <p className="ds-kit-sub">FilterChip</p>
+      <div className="ds-kit-row">
+        <FilterChip selected={filter === 'all'} onClick={() => setFilter('all')} count={12}>
+          Все
+        </FilterChip>
+        <FilterChip selected={filter === 'mine'} onClick={() => setFilter('mine')} count={4}>
+          Мои
+        </FilterChip>
+        <FilterChip selected={filter === 'review'} onClick={() => setFilter('review')} count={2}>
+          На проверке
+        </FilterChip>
+        <FilterChip disabled>Недоступный</FilterChip>
+      </div>
+
+      <p className="ds-kit-sub">HelpHint и Tooltip</p>
+      <div className="ds-kit-row">
+        <HelpHint text="Уровень формальности карточки: L0 — самая простая" />
+        <Tooltip text="Подсказка появляется по наведению и фокусу">
+          <span className="ds-kit-note">Наведите на меня</span>
+        </Tooltip>
+      </div>
+
+      <p className="ds-kit-sub">LinkButton и вкладки-ссылки</p>
+      <div className="ds-kit-row">
+        <LinkButton href="#extended" variant="primary">
+          Открыть раздел
+        </LinkButton>
+        <LinkButton href="#extended" icon={<IconExternal size={14} />}>
+          Внешняя ссылка
+        </LinkButton>
+      </div>
+      <LinkTabs
+        ariaLabel="Вкладки-ссылки (демо)"
+        value={linkTab}
+        items={[
+          { id: 'overview', label: 'Обзор', href: '#extended' },
+          { id: 'tasks', label: 'Задачи', href: '#extended', badge: 3 },
+          { id: 'team', label: 'Команда', href: '#extended' },
+        ]}
+      />
+      <div className="ds-kit-row">
+        <Button size="sm" onClick={() => setLinkTab('overview')}>
+          Активна «Обзор»
+        </Button>
+        <Button size="sm" onClick={() => setLinkTab('tasks')}>
+          Активна «Задачи»
+        </Button>
+      </div>
+
+      <p className="ds-kit-sub">StatusIndicator</p>
+      <div className="ds-kit-row">
+        <StatusIndicator tone="online" label="Онлайн" />
+        <StatusIndicator tone="pending" label="Подключение…" />
+        <StatusIndicator tone="offline" label="Нет соединения" />
+      </div>
+
+      <p className="ds-kit-sub">SettingsActionBar</p>
+      <SettingsActionBar
+        onCancel={() => undefined}
+        cancelLabel="Отмена"
+        onSave={() => undefined}
+        saveLabel="Сохранить изменения"
+      >
+        <Button size="sm" variant="danger">
+          Аварийная остановка
+        </Button>
+      </SettingsActionBar>
+
+      <p className="ds-kit-sub">Markdown</p>
+      <Markdown content={'## Сводка\n\nТекст с **жирным** и `кодом`.\n\n- пункт один\n- пункт два'} />
+
+      <p className="ds-kit-sub">ConfirmDialog</p>
+      <div className="ds-kit-row">
+        <Button variant="danger" onClick={() => setConfirmOpen(true)}>
+          Открыть подтверждение
+        </Button>
+      </div>
+      <ConfirmDialog
+        open={confirmOpen}
+        onClose={() => setConfirmOpen(false)}
+        onConfirm={() => setConfirmOpen(false)}
+        title="Остановить задачу?"
+        description="Действие необратимо в рамках демо-стенда."
+        confirmLabel="Остановить"
+        cancelLabel="Отмена"
+        danger
+      />
+    </div>
+  );
+}
+
 export function KitComponents() {
   return (
     <>
@@ -769,6 +901,11 @@ export function KitComponents() {
             <ErrorState description="Сервер недоступен (демо-пример)" />
           </Card>
         </div>
+      </section>
+
+      <section className="ds-kit-section" id="extended">
+        <h2 className="ds-kit-h2">Расширение библиотеки</h2>
+        <ExtendedDemo />
       </section>
     </>
   );
