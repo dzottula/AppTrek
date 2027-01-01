@@ -7,9 +7,10 @@ export interface DialogProps {
   title: ReactNode;
   children: ReactNode;
   actions?: ReactNode;
+  className?: string;
 }
 
-export function Dialog({ open, onClose, title, children, actions }: DialogProps) {
+export function Dialog({ open, onClose, title, children, actions, className }: DialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const restoreRef = useRef<HTMLElement | null>(null);
   // The close handler is read through a ref so a new function identity on a
@@ -54,7 +55,7 @@ export function Dialog({ open, onClose, title, children, actions }: DialogProps)
     >
       <div
         ref={dialogRef}
-        className="modal"
+        className={className ? `modal ${className}` : 'modal'}
         role="dialog"
         aria-modal="true"
         aria-label={typeof title === 'string' ? title : undefined}

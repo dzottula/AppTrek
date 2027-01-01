@@ -4,11 +4,11 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { App } from '../App';
 import { ApiError } from '../api/client';
-import type { StrategyChannel, StrategyTurn } from '../api/types';
+import type { ManagementProposal, StrategyChannel, StrategyTurn } from '../api/types';
 import { I18nProvider } from '../i18n';
 import { ThemeProvider } from '../theme/ThemeProvider';
 import { ru } from '../i18n/ru';
-import { makeApi, makeColleague, makeProject, testParticipant } from '../test-utils';
+import { makeApi, makeColleague, makeProject, makeTask, testParticipant } from '../test-utils';
 import { portraitForParticipant } from '../shared/ui/portraits';
 
 function renderAt(path: string, client: ReturnType<typeof makeApi>) {
@@ -75,6 +75,32 @@ function clientWith(strategy: Partial<Parameters<typeof makeApi>[0]> = {}) {
 }
 
 describe('Стратегическая сессия (PRJ-01.4)', () => {
+  it('закрывает диалог принятого предложения при переходе в карточку задачи', async () => {
+    const user = userEvent.setup();
+    const title = 'Выгрузка категорий в CSV';
+    const task = makeTask({ id: 't1', project_id: 'p1', title });
+    const proposal: ManagementProposal = {
+      id: 'proposal1', message_id: 'm2', source_message_id: 'm1', digest: 'digest', status: 'accepted',
+      payload: { kind: 'create_tasks', directions: [], tasks: [{
+        ref: 'csv', title, description: 'Выгрузить категории', goal: 'Сверка каталога',
+        reason: 'Учёт категорий', risk: 'low', direction_ref: null, parent_ref: null, depends_on: [],
+      }] },
+      result: { task_ids: [task.id] },
+    };
+    renderAt('/projects/p1/strategy', clientWith({
+      getTask: vi.fn().mockResolvedValue(task),
+      getStrategyChannel: vi.fn().mockResolvedValue(channel({ proposals: [proposal] })),
+    }));
+
+    await user.click(await screen.findByRole('button', { name: ru['mgt02.viewProposal'] }));
+    const dialog = screen.getByRole('dialog', { name: ru['mgt02.proposedTasks'] });
+    await user.click(within(dialog).getByRole('link', { name: title }));
+
+    expect(await screen.findByRole('heading', { name: title })).toBeVisible();
+    expect(screen.queryByRole('dialog', { name: ru['mgt02.proposedTasks'] })).not.toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: ru['task.tabManagement'] })).toBeEnabled();
+  });
+
   it('показывает участников, историю с именами и ролями и поле сообщения', async () => {
     renderAt('/projects/p1/strategy', clientWith());
     expect(await screen.findByText('Ответ менеджера по стратегии')).toBeInTheDocument();
