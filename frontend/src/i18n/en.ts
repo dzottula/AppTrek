@@ -2292,9 +2292,28 @@ export const en: Record<TranslationKey, string> = {
   'secretary.status.running': 'Dasha is thinking…',
   'secretary.status.completed': 'Reply received',
   'secretary.status.blocked': 'No answer received',
+  // KNOW-04.2 (§8): turn states and stopping.
+  'secretary.status.stopping': 'Stopping…',
+  'secretary.status.stopped': 'Dasha stopped',
+  'secretary.status.analysisDone': 'Analysis completed',
+  'secretary.status.noChanges': 'No knowledge changes needed',
+  'secretary.status.proposalsCreated': 'Proposals prepared: {count}',
+  'secretary.stop': 'Stop turn',
+  'secretary.usageCalls': 'Model calls',
   'secretary.reason.secretary_missing': 'System secretary is not assigned',
-  'secretary.reason.colleague_disabled': 'The secretary is disabled',
+  'secretary.reason.colleague_disabled': 'The secretary is unavailable',
   'secretary.reason.colleague_external': 'The secretary is an external colleague',
+  // KNOW-04.2 (§1): reasons possible in turn.reason.
+  'secretary.reason.turn_stopped': 'Turn stopped by the owner',
+  'secretary.reason.max_steps': 'Analysis step limit reached',
+  'secretary.reason.budget_exceeded': 'Model call budget exhausted',
+  'secretary.reason.model_unavailable': 'The model provider is unavailable',
+  'secretary.reason.config_disabled': 'The model configuration is disabled',
+  'secretary.reason.delegation_revoked': 'Access to the source was revoked',
+  'secretary.reason.stale_assignment': 'The secretary was reassigned',
+  'secretary.reason.membership_revoked': 'Project access was revoked',
+  'secretary.reason.context_overflow': 'Context exceeds the model limit',
+  'secretary.reason.worker_interrupted': 'Turn interrupted by the worker',
   'secretary.unavailableNotice': 'Dasha is unavailable now — no new answers will arrive until the secretary is assigned and active.',
 
   // KNOW-04 (stage 3): Dasha knowledge proposals.
@@ -2345,6 +2364,9 @@ export const en: Record<TranslationKey, string> = {
   'proposals.loadError': 'Could not load Dasha proposals.',
   'proposals.metadata.before': 'Before',
   'proposals.metadata.after': 'After',
+  // KNOW-04.2 (§5): closed-source publication requires confirmation.
+  'proposals.closedSourcesWarning': 'The proposal relies on materials from closed channels. Once applied, its content becomes available to all project participants.',
+  'proposals.closedSourcesConfirm': 'I confirm the publication of closed information',
 
   // KNOW-04: secretary channel and proposal error codes (stages 1–2).
   'error.owner_required': 'Only the project owner can write to the Dasha channel.',
@@ -2362,5 +2384,7 @@ export const en: Record<TranslationKey, string> = {
   'error.stale_document_version': 'The document state version is stale — refresh and retry.',
   'error.invalid_source_ref': 'The source is unavailable or does not exist.',
   'error.secretary_required': 'The action is available only to the project system secretary.',
+  // KNOW-04.2 (§5): decision on a proposal with closed sources.
+  'error.closed_sources_confirmation_required': 'The proposal relies on closed materials — confirm the publication.',
 
 };

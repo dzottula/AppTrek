@@ -2297,9 +2297,28 @@ export const ru = {
   'secretary.status.running': 'Даша думает…',
   'secretary.status.completed': 'Ответ получен',
   'secretary.status.blocked': 'Ответ не получен',
+  // KNOW-04.2 (§8): состояния хода и остановка.
+  'secretary.status.stopping': 'Останавливается…',
+  'secretary.status.stopped': 'Даша остановлена',
+  'secretary.status.analysisDone': 'Анализ завершён',
+  'secretary.status.noChanges': 'Изменения знаний не требуются',
+  'secretary.status.proposalsCreated': 'Подготовлено предложений: {count}',
+  'secretary.stop': 'Остановить ход',
+  'secretary.usageCalls': 'Вызовов модели',
   'secretary.reason.secretary_missing': 'Системный секретарь не назначен',
-  'secretary.reason.colleague_disabled': 'Секретарь отключён',
+  'secretary.reason.colleague_disabled': 'Секретарь недоступен',
   'secretary.reason.colleague_external': 'Секретарь — внешний коллега',
+  // KNOW-04.2 (§1): причины, возможные в turn.reason.
+  'secretary.reason.turn_stopped': 'Ход остановлен владельцем',
+  'secretary.reason.max_steps': 'Достигнут лимит шагов анализа',
+  'secretary.reason.budget_exceeded': 'Исчерпан бюджет вызовов модели',
+  'secretary.reason.model_unavailable': 'Провайдер модели недоступен',
+  'secretary.reason.config_disabled': 'Конфигурация модели отключена',
+  'secretary.reason.delegation_revoked': 'Доступ к источнику отозван',
+  'secretary.reason.stale_assignment': 'Секретарь переназначен',
+  'secretary.reason.membership_revoked': 'Доступ к проекту отозван',
+  'secretary.reason.context_overflow': 'Контекст превышает лимит модели',
+  'secretary.reason.worker_interrupted': 'Ход прерван воркером',
   'secretary.unavailableNotice': 'Даша сейчас недоступна — новые ответы не будут получены, пока секретарь не назначен и не активен.',
 
   // KNOW-04 (этап 3): предложения Даши по знаниям.
@@ -2350,6 +2369,9 @@ export const ru = {
   'proposals.loadError': 'Не удалось загрузить предложения Даши.',
   'proposals.metadata.before': 'До',
   'proposals.metadata.after': 'После',
+  // KNOW-04.2 (§5): публикация закрытых источников требует подтверждения.
+  'proposals.closedSourcesWarning': 'Предложение опирается на материалы закрытых каналов. После применения его содержание станет доступно всем участникам проекта.',
+  'proposals.closedSourcesConfirm': 'Подтверждаю публикацию закрытых сведений',
 
   // KNOW-04: коды ошибок канала Даши и предложений (этапы 1–2).
   'error.owner_required': 'Писать в канал Даши может только владелец проекта.',
@@ -2367,6 +2389,8 @@ export const ru = {
   'error.stale_document_version': 'Версия состояния документа устарела — обновите и повторите.',
   'error.invalid_source_ref': 'Источник недоступен или не существует.',
   'error.secretary_required': 'Действие доступно только системному секретарю проекта.',
+  // KNOW-04.2 (§5): решение по предложению с закрытыми источниками.
+  'error.closed_sources_confirmation_required': 'Предложение опирается на закрытые материалы — подтвердите публикацию.',
 
 };
 export type TranslationKey = keyof typeof ru;
