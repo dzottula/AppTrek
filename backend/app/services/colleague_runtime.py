@@ -53,7 +53,7 @@ from app.services import membership as membership_service
 from app.services.audit import record_audit
 from app.services.auth import utcnow
 from app.services.jobs import enqueue_job, renew_lease
-from app.services.stops import check_stop
+from app.services.stops import check_run_stop, check_stop
 from app.services import plan_chat
 from app.services.diagnostics import observe
 
@@ -2005,6 +2005,17 @@ def _run_loop(
                 now=now,
             )
             return
+        if check_run_stop(db, run.id) is not None:
+            # KNOW-04.2 F1: the per-run stop switch engages between steps.
+            _finalize_blocked(
+                db,
+                run=run,
+                colleague=colleague,
+                participant=participant,
+                code="turn_stopped",
+                now=now,
+            )
+            return
         if secretary_run:
             # В2: the owner delegation is re-derived before every model step;
             # a revoked owner stops the turn like any other stop.
@@ -2076,6 +2087,20 @@ def _run_loop(
         run.steps = step
         db.flush()
 
+        if check_run_stop(db, run.id) is not None:
+            # The provider answered after the stop request: the result is
+            # discarded (no answer message, no tool calls, no proposals); its
+            # model_run row stays journaled for usage accounting (KNOW-04.2 F3).
+            _finalize_blocked(
+                db,
+                run=run,
+                colleague=colleague,
+                participant=participant,
+                code="turn_stopped",
+                now=now,
+            )
+            return
+
         tool_calls = result.get("tool_calls") or []
         content = result.get("content")
         if use_plan:
@@ -2130,6 +2155,11 @@ def _run_loop(
         )
         stopped_mid_turn: str | None = None
         for index, tool_call in enumerate(tool_calls):
+            if stopped_mid_turn is not None:
+                # KNOW-04.2 F1: the stop engaged during this step; the
+                # remaining calls of the same step are skipped outright —
+                # no dispatch, no tool call rows for them.
+                continue
             name, arguments, parse_error = _parse_tool_call(tool_call)
             if parse_error is not None or name is None or arguments is None:
                 allowed = False
@@ -2145,6 +2175,10 @@ def _run_loop(
                         participant_id=participant.id,
                         lock=True,
                     )
+                if stop is None:
+                    # KNOW-04.2 F1: the per-run stop is checked before every
+                    # dispatch, not only for side-effecting tools.
+                    stop = check_run_stop(db, run.id)
                 if stop is not None:
                     allowed = False
                     output = {"error": stop}
@@ -2192,7 +2226,7 @@ def _run_loop(
                 # KNOW-04.2 F1: only the per-run stop switch posts the chat
                 # reason line; the pre-existing installation/project/participant
                 # stop flags keep their old no-final-message behaviour.
-                participant=None,
+                participant=participant if stopped_mid_turn == "turn_stopped" else None,
                 code=stopped_mid_turn,
                 now=now,
             )
@@ -2322,6 +2356,18 @@ def execute_run(
             reason=exc.reason_code,
         )
         db.flush()
+        return run
+
+    if check_run_stop(db, run.id) is not None:
+        # KNOW-04.2 F1: the run was stopped before it started.
+        _finalize_blocked(
+            db,
+            run=run,
+            colleague=colleague,
+            participant=participant,
+            code="turn_stopped",
+            now=moment,
+        )
         return run
 
     stop = _stop_reason(

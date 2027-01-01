@@ -3,9 +3,10 @@
 One permanent per-project discussion of kind ``secretary``. The owner writes
 and reads; everybody else gets 404, including the project lead (KNOW-04.2
 §5.3). Dasha answers through the existing colleague runtime
-(``colleague_turn``). No tasks are created or changed here and no stop/resume
-endpoints are exposed: stops keep working through the existing stop
-mechanisms.
+(``colleague_turn``). No tasks are created or changed here. There is no
+resume: a stopped or interrupted turn is simply replaced by a new one when
+the owner sends the next message (KNOW-04.2 F1 adds ``POST
+/turns/{run_id}/stop`` to arm the per-run stop switch mid-turn).
 """
 import uuid
 from typing import Annotated
@@ -18,7 +19,8 @@ from sqlalchemy.orm import Session
 from app.api import idempotency
 from app.api.deps import (Principal, enforce_scope, get_db, get_principal,
                           get_settings, require_csrf)
-from app.api.v1.management_chat import project_messages, session_actor
+from app.api.v1.management_chat import (TurnControl, project_messages,
+                                        session_actor)
 from app.config import Settings
 from app.core.errors import DomainError
 from app.api.v1.serializers import proposal_dict
@@ -30,6 +32,7 @@ from app.models.pipeline import Job
 from app.policy.engine import evaluate
 from app.services import colleague_runtime as runtime
 from app.services import secretary_chat as svc
+from app.services.audit import record_audit
 from app.services.stops import check_run_stop
 
 router = APIRouter(prefix="/projects/{project_id}/secretary/channel")
@@ -268,3 +271,36 @@ def send(project_id: uuid.UUID, body: PostSecretaryMessage, request: Request,
     idempotency.store(db, guard, status=201, body=result)
     db.commit()
     return result
+
+
+@router.post("/turns/{run_id}/stop")
+def stop_turn(project_id: uuid.UUID, run_id: uuid.UUID, body: TurnControl,
+              principal: Principal = Depends(require_csrf), db: Session = Depends(get_db)):
+    """KNOW-04.2 F1: arm the per-run stop switch of a secretary turn.
+
+    Owner only (everybody else gets 404 like the whole channel). The switch
+    row is plain, so it commits immediately even though the worker holds the
+    ``colleague_run`` row FOR UPDATE for the whole turn. A finished or already
+    blocked run records nothing (idempotent race with completion); a repeated
+    stop is 200 with a single row and audit only on the first insert.
+    """
+    enforce_scope(principal, "discussions:write")
+    actor = session_actor(principal)
+    project, _ = svc.access(db, project_id, actor)
+    thread = svc.channel(db, project_id)
+    run = db.get(ColleagueRun, run_id)
+    if (thread is None or run is None or run.discussion_id != thread.id
+            or run.secretary_version is None):
+        svc.deny("not_found", 404)
+    if body.generation != run.management_job_id:
+        svc.deny("stale_turn_generation")
+    inserted = False
+    if run.status in svc.ACTIVE:
+        inserted = svc.request_stop(db, project_id=project.id, run=run, actor_id=actor)
+    if inserted:
+        record_audit(db, action="secretary.turn.stop", result="allow",
+                     actor_participant_id=actor, project_id=project.id,
+                     target_type="colleague_run", target_id=str(run.id))
+        svc.notify(db, project_id)
+    db.commit()
+    return turn_state(db, project, run)

@@ -10,9 +10,10 @@ assign Dasha materials of closed channels, and answers, history, proposals
 and source labels would otherwise leak them to the lead.
 """
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.models.collab import Discussion
-from app.models.colleague_runtime import ColleagueRun
+from app.models.colleague_runtime import ColleagueRun, ColleagueRunStop
 from app.models.gateway import Colleague
 from app.models.instance_settings import InstanceSettings
 from app.models.membership import Membership
@@ -100,6 +101,22 @@ def current_run(db, discussion):
     return db.scalar(select(ColleagueRun).where(
         ColleagueRun.discussion_id == discussion.id, ColleagueRun.status.in_(ACTIVE)
     ).order_by(ColleagueRun.created_at.desc()).limit(1))
+
+
+def request_stop(db, *, project_id, run, actor_id) -> bool:
+    """KNOW-04.2 F1: record a per-run stop switch.
+
+    True when it was newly inserted. Idempotent: a repeated stop for the same
+    run conflicts on the primary key and inserts nothing. The plain row is
+    committed by the endpoint while the worker still holds the ``colleague_run``
+    row FOR UPDATE — that is why the table has no foreign key (see the model).
+    """
+    stmt = (pg_insert(ColleagueRunStop)
+            .values(run_id=run.id, project_id=project_id,
+                    requested_at=utcnow(), requested_by=actor_id)
+            .on_conflict_do_nothing(index_elements=["run_id"])
+            .returning(ColleagueRunStop.run_id))
+    return db.execute(stmt).scalar_one_or_none() is not None
 
 
 def schedule(db, project, discussion, message, settings):
