@@ -50,13 +50,18 @@ export interface ChatAttachmentDraft {
   previewUrl?: string | null;
   /** Человеческий текст ошибки загрузки/валидации. */
   error?: string | null;
+  /** Символов текста в готовом текстовом файле (сервер); у изображений null. */
+  textChars?: number | null;
   retry?: () => void;
   onRemove: () => void;
 }
 
 /** Вложение уже отправленного сообщения (лента). */
 export interface ChatSentAttachment {
-  id: string; filename: string; mime: string; kind: 'image' | 'text'; sizeBytes: number; url: string;
+  id: string; filename: string; mime: string; kind: 'image' | 'text'; sizeBytes: number;
+  /** Символов текста в текстовом вложении; у изображений null. */
+  textChars?: number | null;
+  url: string;
 }
 
 export interface ChatAction {

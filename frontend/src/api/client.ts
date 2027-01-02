@@ -641,7 +641,7 @@ export const managementChat = {
   read: (id: string, before?: number) => request<import('./types').ManagementChannel>(
     managementPath(id) + (before === undefined ? '' : `?before=${before}`)),
   send: (id: string, body: { body: string; intent: 'note' | 'request_reply' | 'reply';
-    lead_version: number; run_id?: string | null }, key: string) =>
+    lead_version: number; run_id?: string | null; attachment_ids?: string[] }, key: string) =>
     request(`${managementPath(id)}/messages`, {
       method: 'POST', body, headers: { 'Idempotency-Key': key },
     }),

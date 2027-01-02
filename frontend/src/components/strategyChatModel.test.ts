@@ -355,11 +355,12 @@ describe('buildStrategyChatModel', () => {
     }));
 
     const [withFiles, without] = model.messages;
+    // Этап E2: у вложений ленты появился textChars (для изображений null).
     expect(withFiles.attachments).toEqual([
       { id: 'att-1', filename: 'schema.png', mime: 'image/png', kind: 'image',
-        sizeBytes: 2048, url: '/api/v1/attachments/att-1/content' },
+        sizeBytes: 2048, textChars: null, url: '/api/v1/attachments/att-1/content' },
       { id: 'att-2', filename: 'report.md', mime: 'text/markdown', kind: 'text',
-        sizeBytes: 4096, url: '/api/v1/attachments/att-2/content' },
+        sizeBytes: 4096, textChars: null, url: '/api/v1/attachments/att-2/content' },
     ]);
     expect(without.attachments).toBeUndefined();
   });
@@ -381,13 +382,13 @@ describe('buildStrategyChatModel', () => {
   });
 
   it('chatErrorText: блочный маппинг кодов вложений, иначе запасной текст', () => {
-    expect(chatErrorText(s, 'attachment_unsupported_type', 'x')).toBe('Неподдерживаемый формат файла');
-    expect(chatErrorText(s, 'attachment_too_large', 'x')).toBe('Файл слишком большой');
-    expect(chatErrorText(s, 'attachment_limit', 'x')).toBe('Слишком много вложений');
-    expect(chatErrorText(s, 'attachment_invalid', 'x')).toBe('Не удалось загрузить файл');
-    expect(chatErrorText(s, 'attachment_conflict', 'x')).toBe('Не удалось загрузить файл');
-    expect(chatErrorText(s, 'upload_failed', 'x')).toBe('Не удалось загрузить файл');
-    expect(chatErrorText(s, 'vision_unsupported', 'x')).toBe('Модель адресата не поддерживает изображения');
+    expect(chatErrorText(s, 'attachment_unsupported_type', 'x')).toBe(s.unsupportedType);
+    expect(chatErrorText(s, 'attachment_too_large', 'x')).toBe(s.fileTooLarge);
+    expect(chatErrorText(s, 'attachment_limit', 'x')).toBe(s.attachmentLimit);
+    expect(chatErrorText(s, 'attachment_invalid', 'x')).toBe(s.uploadFailed);
+    expect(chatErrorText(s, 'attachment_conflict', 'x')).toBe(s.uploadFailed);
+    expect(chatErrorText(s, 'upload_failed', 'x')).toBe(s.uploadFailed);
+    expect(chatErrorText(s, 'vision_unsupported', 'x')).toBe(s.visionUnsupported);
     expect(chatErrorText(s, null, 'запасной')).toBe('запасной');
     expect(chatErrorText(s, 'http_500', 'запасной')).toBe('запасной');
   });

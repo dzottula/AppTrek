@@ -158,14 +158,27 @@ export function MyChat({ messages }: { messages: ChatModel['messages'] }) {
 - **Чат без `onFiles`** (например, управленческий чат на этапе D): кнопки «+»
   нет, drop/paste не перехватываются, строки вложений композера нет; вложения
   в ленте сообщений показываются как обычно.
-- **Маппинг ошибок** — чистая функция адаптера
-  `chatErrorText(s, reason_code, fallback)` (`strategyChatModel.ts`):
+- **Маппинг ошибок** — чистая функция общей логики вложений
+  `chatErrorText(s, reason_code, fallback)` (`chatAttachments.ts`; этап E2,
+  из `strategyChatModel.ts` остался реэкспорт):
   `attachment_unsupported_type → s.unsupportedType`,
   `attachment_too_large → s.fileTooLarge`, `attachment_limit → s.attachmentLimit`,
   `attachment_invalid`/`attachment_conflict`/`upload_failed → s.uploadFailed`,
   `vision_unsupported → s.visionUnsupported`, иначе — запасной текст.
+- **Общий стейт вложений (этап E2)** — React-хук `useChatAttachments`
+  (`useChatAttachments.ts`, реэкспорт из `index.ts`): черновики, загрузка с
+  повтором, удаление, очистка, клиентская валидация (`validateAttachmentFile`)
+  и производные флаги (`readyIds`, `uploading`, `failed`, `images`, `longText`).
+  Адаптер отдаёт в композер `attachments: drafts` и `onFiles: addFiles`, при
+  отправке берёт `readyIds`, после успеха вызывает `clear()`. Лимиты и тексты
+  подсказок — там же (`chatAttachments.ts`, `chatText.ts`): у кнопки «+»
+  `title=attachHint`, под строкой вложений строка `chat-attach-hints`
+  (`imagesCurrentOnlyHint`/`longTextHint`), у миниатюр изображений в ленте
+  `title=imagesCurrentOnlyHint`.
 
 ## Примеры использования
 
 - Стратегический чат: `frontend/src/components/StrategyChat.tsx` + `strategyChatModel.ts`.
+- Управленческий чат «Плана работ»: `frontend/src/components/ManagementChat.tsx`
+  + `managementChatModel.ts` (этап E2).
 - Стенд UI Kit: `frontend/src/ui-kit/demo/DemoChat.tsx` (маршрут `/ui-kit/chat`, dev-only).

@@ -1,9 +1,7 @@
 import { describeReason } from '../api/errors';
 import type {
-  Attachment,
   Colleague,
   StrategyChannel,
-  StrategyMessage,
   StrategyParticipant,
   StrategyTarget,
   StrategyTurn,
@@ -11,6 +9,7 @@ import type {
 import type { TranslationKey } from '../i18n/ru';
 import {
   chatStrings,
+  sentChatAttachments,
   type ChatActivityItem,
   type ChatAddressee,
   type ChatAttachmentDraft,
@@ -19,8 +18,6 @@ import {
   type ChatMessageItem,
   type ChatModel,
   type ChatParticipant,
-  type ChatSentAttachment,
-  type ChatStrings,
 } from '../shared/chat';
 import { portraitForParticipant } from '../shared/ui/portraits';
 
@@ -81,45 +78,9 @@ export interface StrategyChatModelInput {
   onRetry?: () => void;
 }
 
-/**
- * Человеческий текст ошибки вложений по коду причины сервера (этап D);
- * неизвестный код — запасной текст (detail). Чистая функция без React.
- */
-export function chatErrorText(s: ChatStrings, code: string | null, fallback: string): string {
-  switch (code) {
-    case 'attachment_unsupported_type':
-      return s.unsupportedType;
-    case 'attachment_too_large':
-      return s.fileTooLarge;
-    case 'attachment_limit':
-      return s.attachmentLimit;
-    case 'attachment_invalid':
-    case 'attachment_conflict':
-    case 'upload_failed':
-      return s.uploadFailed;
-    case 'vision_unsupported':
-      return s.visionUnsupported;
-    default:
-      return fallback;
-  }
-}
-
-/** Вложения истории канала → вложения сообщения чата; без вложений — undefined. */
-function sentAttachmentsOf(message: StrategyMessage): ChatSentAttachment[] | undefined {
-  if (!message.attachments || message.attachments.length === 0) {
-    return undefined;
-  }
-  return message.attachments.map(
-    (attachment: Attachment): ChatSentAttachment => ({
-      id: attachment.id,
-      filename: attachment.filename,
-      mime: attachment.mime,
-      kind: attachment.kind,
-      sizeBytes: attachment.size_bytes,
-      url: `/api/v1/attachments/${attachment.id}/content`,
-    }),
-  );
-}
+// Этап E2: человеческие тексты ошибок вложений — общая логика в shared/chat;
+// реэкспорт сохраняет прежний импорт из strategyChatModel (этап D).
+export { chatErrorText } from '../shared/chat/chatAttachments';
 
 /**
  * Чистый адаптер стратегической сессии к универсальному чату (UX-CHAT-01):
@@ -205,7 +166,7 @@ export function buildStrategyChatModel(input: StrategyChatModelInput): ChatModel
       body: message.body,
       createdAt: message.created_at,
       mine,
-      attachments: sentAttachmentsOf(message),
+      attachments: sentChatAttachments(message.attachments),
     };
   });
 

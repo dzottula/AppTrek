@@ -781,6 +781,19 @@ body.apptrek-chat-modal {
   min-width: 0;
 }
 
+/* Подсказки об ограничениях вложений (этап E2, п.6): мелкий muted-текст
+   под строкой вложений; без черновиков элемент не рисуется вовсе. */
+.apptrek-chat__attach-hints {
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.apptrek-chat__attach-hints .apptrek-chat__attach-hint {
+  display: block;
+}
+
 .apptrek-chat-attach {
   display: inline-flex;
   align-items: center;

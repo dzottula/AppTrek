@@ -29,3 +29,16 @@ export {
   type ChatTableBlock,
 } from './markdown';
 export { ChatMarkdown } from './ChatMarkdown';
+export {
+  MAX_ATTACHMENTS,
+  MAX_IMAGE_BYTES,
+  MAX_IMAGE_TOTAL_BYTES,
+  MAX_TEXT_BYTES,
+  MESSAGE_TEXT_CHARS,
+  TEXT_PROMPT_CHARS,
+  chatErrorText,
+  sentChatAttachments,
+  validateAttachmentFile,
+  type ChatAttachmentValidationCode,
+} from './chatAttachments';
+export { useChatAttachments, type ChatAttachmentsController } from './useChatAttachments';

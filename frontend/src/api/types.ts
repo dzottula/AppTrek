@@ -76,6 +76,8 @@ export interface Attachment {
   kind: 'image' | 'text';
   size_bytes: number;
   sha256: string;
+  /** Символов текста для kind='text'; для изображений null (этап E2). */
+  text_chars?: number | null;
 }
 
 export type StrategyTarget = 'lead' | 'advisor';

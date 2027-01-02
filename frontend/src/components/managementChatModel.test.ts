@@ -57,7 +57,7 @@ function input(overrides: Partial<ManagementChatModelInput> = {}): ManagementCha
     onDraftChange: vi.fn(),
     onSend: vi.fn(),
     pending: false,
-    error: false,
+    actionError: '',
     hasOlder: false,
     loadingOlder: false,
     onLoadOlder: vi.fn(),
@@ -310,10 +310,10 @@ describe('buildManagementChatModel', () => {
     expect(buildManagementChatModel(input()).technical).toBeUndefined();
   });
 
-  it('error: текст ошибки и повтор; без ошибки — null', () => {
+  it('actionError: человеческий текст ошибки действия и повтор; без ошибки — null', () => {
     const onRetry = vi.fn();
-    const failed = buildManagementChatModel(input({ error: true, onRetry }));
-    expect(failed.error).toBe(ru['mgchat.error']);
+    const failed = buildManagementChatModel(input({ actionError: s.uploadFailed, onRetry }));
+    expect(failed.error).toBe(s.uploadFailed);
     failed.onRetry?.();
     expect(onRetry).toHaveBeenCalledTimes(1);
     expect(buildManagementChatModel(input()).error).toBeNull();

@@ -2,7 +2,9 @@ import type { Colleague, ManagementChannel } from '../api/types';
 import type { TranslationKey } from '../i18n/ru';
 import {
   chatStrings,
+  sentChatAttachments,
   type ChatActivityItem,
+  type ChatAttachmentDraft,
   type ChatAuthor,
   type ChatDetail,
   type ChatLang,
@@ -43,8 +45,12 @@ export interface ManagementChatModelInput {
   onDraftChange: (value: string) => void;
   onSend: (intent: ManagementIntent) => void;
   pending: boolean;
-  /** Ошибка действия/загрузки: показывается текстом t('mgchat.error'). */
-  error: boolean;
+  /** Человеческий текст ошибки действия/отправки (этап E2); пусто — ошибки нет. */
+  actionError: string;
+  /** Черновики вложений композера (этап E2); без них строки и чипов нет. */
+  drafts?: ChatAttachmentDraft[];
+  /** Приём новых файлов; без него кнопка «+» и drop/paste недоступны. */
+  onFiles?: (files: File[]) => void;
   /** Есть ли более старая страница: `page != null`, где page — cursor ?? channel.before. */
   hasOlder: boolean;
   loadingOlder: boolean;
@@ -93,6 +99,8 @@ export function buildManagementChatModel(input: ManagementChatModelInput): ChatM
       author,
       body: message.body,
       mine: message.author_participant_id === me,
+      // Вложения истории канала (этап E2): миниатюры/чипы-ссылки под текстом.
+      attachments: sentChatAttachments(message.attachments),
     };
   });
 
@@ -145,7 +153,7 @@ export function buildManagementChatModel(input: ManagementChatModelInput): ChatM
     onLoadOlder: input.onLoadOlder,
     activity,
     technical,
-    error: input.error ? t('mgchat.error') : null,
+    error: input.actionError || null,
     loadError: false,
     onRetry: input.onRetry,
     empty: messages.length === 0
@@ -157,8 +165,16 @@ export function buildManagementChatModel(input: ManagementChatModelInput): ChatM
     // Формула основного действия — как в прежних disabled кнопок:
     // reply — всегда при непустом черновике; request_reply — только владелец,
     // без активного хода, лид назначен и это не сам «я»; note — по черновику.
+    // Этап E2: сообщение может состоять только из вложений — при пустом теле
+    // нужно готовое вложение; черновики в загрузке/ошибке блокируют отправку.
+    const drafts = input.drafts ?? [];
+    const uploading = drafts.some((item) => item.status === 'uploading');
+    const failed = drafts.some((item) => item.status === 'error');
+    const hasReady = drafts.some((item) => item.status === 'ready');
     const canSend =
-      !!input.draft.trim() &&
+      (!!input.draft.trim() || hasReady) &&
+      !uploading &&
+      !failed &&
       !pending &&
       ((!channel.owner || primaryIntent === 'reply'
         ? true
@@ -179,6 +195,8 @@ export function buildManagementChatModel(input: ManagementChatModelInput): ChatM
             : 'mgchat.note',
       ),
       maxLength: 30000,
+      attachments: input.drafts,
+      onFiles: input.onFiles,
       secondaryActions:
         primaryIntent !== 'note'
           ? [

@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { I18nProvider } from '../../i18n';
 import { ThemeProvider } from '../../theme/ThemeProvider';
+import { chatStrings } from './chatText';
 import { AppTrekChat, classifyFeedChange, composerHeightMetrics, formatBytes, shouldSendOnKeyDown } from './AppTrekChat';
 import type { AppTrekChatProps, ChatAttachmentDraft, ChatMessageItem, ChatModel } from './types';
 
@@ -1567,6 +1568,8 @@ describe('AppTrekChat', () => {
     const clickSpy = vi.spyOn(input, 'click').mockImplementation(() => undefined);
     const plus = screen.getByTestId('chat-attach');
     expect(plus).toHaveAttribute('aria-label', 'Прикрепить файлы');
+    // Этап E2, п.6: подсказка у кнопки «+» с допустимыми типами и лимитами.
+    expect(plus).toHaveAttribute('title', chatStrings('ru').attachHint);
     // «+» — первый элемент инструментов, левее выбора адресата.
     const tools = screen.getByTestId('chat-attach').closest('.apptrek-chat__composer-tools');
     expect(tools?.firstElementChild).toBe(plus);
@@ -1758,8 +1761,7 @@ describe('AppTrekChat', () => {
     expect(onFiles).toHaveBeenCalledTimes(1);
   });
 
-  it('attachments: лента — миниатюра и чип-ссылка на содержимое вложения', () => {
-    renderChat({
+  it('attachments: лента — миниатюра и чип-ссылка на содержимое вложения', () => {    renderChat({
       model: baseModel({
         messages: [
           {
@@ -1794,7 +1796,9 @@ describe('AppTrekChat', () => {
     expect(imageLink).toHaveAttribute('target', '_blank');
     expect(imageLink).toHaveAttribute('rel', 'noreferrer');
     expect(imageLink).toHaveAttribute('aria-label', 'Открыть вложение');
-    expect(imageLink).toHaveAttribute('title', 'shot.png');
+    // Этап E2, п.6: у миниатюры изображения в ленте — подсказка об ограничении
+    // видимости изображений моделью (вместо имени файла).
+    expect(imageLink).toHaveAttribute('title', chatStrings('ru').imagesCurrentOnlyHint);
     const img = imageLink?.querySelector('img');
     expect(img).toHaveAttribute('src', '/api/v1/attachments/a-img/content');
     expect(img).toHaveAttribute('loading', 'lazy');
@@ -1822,5 +1826,179 @@ describe('AppTrekChat', () => {
     expect(formatBytes(1536)).toBe('1,5 КБ');
     expect(formatBytes(5 * 1024 * 1024)).toBe('5 МБ');
     expect(formatBytes(219136)).toBe('214 КБ');
+  });
+
+  /* ---------- Подсказки об ограничениях: UX-CHAT-02 этап E2, п.6 ---------- */
+
+  it('hints: изображение в композере — imagesCurrentOnlyHint без longTextHint', () => {
+    renderChat({
+      model: baseModel({
+        composer: {
+          value: '',
+          onChange: () => undefined,
+          onSend: vi.fn(),
+          canSend: true,
+          attachments: [
+            draftOf({ id: 'img', filename: 'pic.png', mime: 'image/png', kind: 'image' }),
+          ],
+        },
+      }),
+    });
+    const hints = screen.getByTestId('chat-attach-hints');
+    expect(hints).toHaveTextContent(chatStrings('ru').imagesCurrentOnlyHint);
+    expect(hints).not.toHaveTextContent(chatStrings('ru').longTextHint);
+  });
+
+  it('hints: готовый текст с textChars > 16000 — longTextHint', () => {
+    renderChat({
+      model: baseModel({
+        composer: {
+          value: '',
+          onChange: () => undefined,
+          onSend: vi.fn(),
+          canSend: true,
+          attachments: [draftOf({ textChars: 20000 })],
+        },
+      }),
+    });
+    const hints = screen.getByTestId('chat-attach-hints');
+    expect(hints).toHaveTextContent(chatStrings('ru').longTextHint);
+    expect(hints).not.toHaveTextContent(chatStrings('ru').imagesCurrentOnlyHint);
+  });
+
+  it('hints: сумма textChars готовых текстов > 60000 — longTextHint даже при коротких файлах', () => {
+    renderChat({
+      model: baseModel({
+        composer: {
+          value: '',
+          onChange: () => undefined,
+          onSend: vi.fn(),
+          canSend: true,
+          attachments: [
+            draftOf({ id: 't1', textChars: 35000 }),
+            draftOf({ id: 't2', textChars: 35000 }),
+          ],
+        },
+      }),
+    });
+    expect(screen.getByTestId('chat-attach-hints')).toHaveTextContent(
+      chatStrings('ru').longTextHint,
+    );
+  });
+
+  it('hints: загружающийся текст с большим textChars подсказки не даёт (нужен ready)', () => {
+    renderChat({
+      model: baseModel({
+        composer: {
+          value: '',
+          onChange: () => undefined,
+          onSend: vi.fn(),
+          canSend: true,
+          attachments: [draftOf({ status: 'uploading', textChars: null })],
+        },
+      }),
+    });
+    expect(screen.queryByTestId('chat-attach-hints')).toBeNull();
+  });
+
+  it('hints: без черновиков или без применимых условий элемента нет', () => {
+    const first = renderChat({ model: baseModel() });
+    expect(screen.queryByTestId('chat-attach-hints')).toBeNull();
+    first.unmount();
+
+    // Короткий готовый текст: подсказки не применимы.
+    renderChat({
+      model: baseModel({
+        composer: {
+          value: '',
+          onChange: () => undefined,
+          onSend: vi.fn(),
+          canSend: true,
+          attachments: [draftOf({ textChars: 120 })],
+        },
+      }),
+    });
+    expect(screen.queryByTestId('chat-attach-hints')).toBeNull();
+  });
+
+  it('hints: применимы обе подсказки — показаны обе', () => {
+    renderChat({
+      model: baseModel({
+        composer: {
+          value: '',
+          onChange: () => undefined,
+          onSend: vi.fn(),
+          canSend: true,
+          attachments: [
+            draftOf({ id: 'img', filename: 'pic.png', mime: 'image/png', kind: 'image' }),
+            draftOf({ id: 'big', textChars: 20000 }),
+          ],
+        },
+      }),
+    });
+    const hints = screen.getByTestId('chat-attach-hints');
+    expect(hints).toHaveTextContent(chatStrings('ru').imagesCurrentOnlyHint);
+    expect(hints).toHaveTextContent(chatStrings('ru').longTextHint);
+    expect(within(hints).getAllByText(/.+/)).toHaveLength(2);
+  });
+
+  /* ---------- CR-03: пересчёт высоты при смене ширины ---------- */
+
+  it('composer: ResizeObserver пересчитывает высоту при смене ширины и не зацикливается', () => {
+    const callbacks: Array<ResizeObserverCallback> = [];
+    class MockResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        callbacks.push(callback);
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+    try {
+      renderChat({
+        model: baseModel({
+          composer: {
+            value: 'Длинный черновик сообщения',
+            onChange: () => undefined,
+            onSend: vi.fn(),
+            canSend: true,
+          },
+        }),
+      });
+      const input = screen.getByTestId('chat-input') as HTMLTextAreaElement;
+      // Раскладка в jsdom подменяется: метрики — inline-стили, geometry — свойства.
+      input.style.lineHeight = '20px';
+      input.style.paddingTop = '0px';
+      input.style.paddingBottom = '0px';
+      const setScrollHeight = (value: number) => {
+        Object.defineProperty(input, 'scrollHeight', { configurable: true, value });
+      };
+      const setClientWidth = (value: number) => {
+        Object.defineProperty(input, 'clientWidth', { configurable: true, value });
+      };
+      expect(callbacks).toHaveLength(1);
+      const callback = callbacks[0];
+
+      // Первое срабатывание после смены ширины: высота по текущему scrollHeight.
+      setScrollHeight(40);
+      setClientWidth(100);
+      act(() => callback([], {} as ResizeObserver));
+      expect(input.style.height).toBe('40px');
+      expect(input.style.overflowY).toBe('hidden');
+
+      // Ширина изменилась (окно/полноэкранный/панель) — высота пересчитана.
+      setScrollHeight(100);
+      setClientWidth(200);
+      act(() => callback([], {} as ResizeObserver));
+      expect(input.style.height).toBe('100px');
+
+      // Повтор без смены ширины (сработал на собственную высоту поля) — пересчёта нет.
+      setScrollHeight(200);
+      act(() => callback([], {} as ResizeObserver));
+      expect(input.style.height).toBe('100px');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

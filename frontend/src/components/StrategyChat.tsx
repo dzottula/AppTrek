@@ -3,7 +3,6 @@ import { Link, useNavigate } from 'react-router-dom';
 import { ApiError, managementChat } from '../api/client';
 import { apiReasonCode, describeApiError } from '../api/errors';
 import type {
-  Attachment,
   Colleague,
   Project,
   StrategyChannel,
@@ -12,11 +11,7 @@ import type {
 import { useApiClient, useAuth } from '../auth/AuthProvider';
 import { useI18n } from '../i18n';
 import { useManagementUpdates } from '../realtime/EventStreamProvider';
-import {
-  AppTrekChat,
-  chatStrings,
-  type ChatAttachmentDraft,
-} from '../shared/chat';
+import { AppTrekChat, chatStrings, useChatAttachments } from '../shared/chat';
 import { ManagementProposalDialog } from './ManagementProposalDialog';
 import {
   buildStrategyChatModel,
@@ -24,48 +19,6 @@ import {
   STRATEGY_ACTIVE_STATUSES,
   type StrategySendTarget,
 } from './strategyChatModel';
-
-/* Лимиты вложений (этап UX-CHAT-02 D) — зеркальное отражение серверных:
-   изображения png/jpeg/webp ≤ 5 МиБ (суммарно ≤ 10 МиБ на сообщение),
-   текст txt/md/csv/json ≤ 1 МиБ, не более 10 вложений на сообщение. */
-const IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
-const TEXT_EXTENSIONS = new Set(['.txt', '.md', '.csv', '.json']);
-const IMAGE_MAX_BYTES = 5 * 1024 * 1024;
-const IMAGE_TOTAL_MAX_BYTES = 10 * 1024 * 1024;
-const TEXT_MAX_BYTES = 1024 * 1024;
-const MAX_ATTACHMENTS = 10;
-
-interface DraftPlan {
-  kind: 'image' | 'text';
-  ok: boolean;
-  error?: string;
-}
-
-/**
- * Предварительная валидация файла на клиенте: неподходящие сразу получают
- * черновик с ошибкой, без сетевого запроса. Суммарный объём изображений
- * считается по уже принятым черновикам сообщения.
- */
-function classifyFile(file: File, s: ReturnType<typeof chatStrings>, imageTotalBytes: number): DraftPlan {
-  const dot = file.name.lastIndexOf('.');
-  const extension = dot >= 0 ? file.name.slice(dot).toLowerCase() : '';
-  if (file.type.startsWith('image/')) {
-    if (!IMAGE_MIME_TYPES.has(file.type)) {
-      return { kind: 'image', ok: false, error: s.unsupportedType };
-    }
-    if (file.size > IMAGE_MAX_BYTES || imageTotalBytes + file.size > IMAGE_TOTAL_MAX_BYTES) {
-      return { kind: 'image', ok: false, error: s.fileTooLarge };
-    }
-    return { kind: 'image', ok: true };
-  }
-  if (TEXT_EXTENSIONS.has(extension)) {
-    if (file.size > TEXT_MAX_BYTES) {
-      return { kind: 'text', ok: false, error: s.fileTooLarge };
-    }
-    return { kind: 'text', ok: true };
-  }
-  return { kind: 'text', ok: false, error: s.unsupportedType };
-}
 
 /**
  * Сервер нумерует сообщения обсуждения (`Message.number`), но публичный тип
@@ -132,15 +85,8 @@ export function StrategyChat({ project, taskId, onApplied }: {
   const [loadError, setLoadError] = useState(false);
   const [actionError, setActionError] = useState('');
   const [proposalId, setProposalId] = useState<string>();
-  // Черновики вложений (этап D): локальные id — crypto.randomUUID или счётчик;
-  // файл, ответ сервера, AbortController и object URL держим в ref-картах.
-  const [drafts, setDrafts] = useState<ChatAttachmentDraft[]>([]);
-  const draftsRef = useRef<ChatAttachmentDraft[]>([]);
-  const attachmentFiles = useRef(new Map<string, File>());
-  const attachmentUploads = useRef(new Map<string, Attachment>());
-  const attachmentAbort = useRef(new Map<string, AbortController>());
-  const attachmentUrls = useRef(new Map<string, string>());
-  const attachmentSeq = useRef(0);
+  // Вложения (этапы D/E2): общий стейт-механизм вынесен в useChatAttachments.
+  const attachments = useChatAttachments({ projectId, client });
   const generation = useRef(0);
   const reads = useRef(0);
   const busy = useRef(false);
@@ -232,138 +178,6 @@ export function StrategyChat({ project, taskId, onApplied }: {
     else if (advisor.available) setTarget('advisor');
   }, [data, picked, taskId]);
 
-  /** Единая точка записи черновиков: ref-зеркало даёт синхронную валидацию лимитов. */
-  const writeDrafts = useCallback((next: ChatAttachmentDraft[]) => {
-    draftsRef.current = next;
-    setDrafts(next);
-  }, []);
-
-  /** Точечная правка одного черновика: ref и состояние меняются согласованно. */
-  const patchDraft = useCallback((id: string, patch: (item: ChatAttachmentDraft) => ChatAttachmentDraft) => {
-    writeDrafts(draftsRef.current.map((item) => (item.id === id ? patch(item) : item)));
-  }, [writeDrafts]);
-
-  /** Загрузка одного черновика; повтор — тот же File с новым запросом. */
-  const uploadDraft = useCallback((id: string) => {
-    const file = attachmentFiles.current.get(id);
-    if (!file) return;
-    const controller = new AbortController();
-    attachmentAbort.current.set(id, controller);
-    client.uploadAttachment(projectId, file, controller.signal)
-      .then((attachment) => {
-        attachmentUploads.current.set(id, attachment);
-        patchDraft(id, (item) => ({ ...item, status: 'ready', error: null, retry: undefined }));
-      })
-      .catch((err) => {
-        if (controller.signal.aborted) return;
-        const fallback = err instanceof Error ? err.message : String(err);
-        const error = chatErrorText(chatStrings(lang), apiReasonCode(err), fallback);
-        patchDraft(id, (item) => ({
-          ...item,
-          status: 'error',
-          error,
-          retry: () => {
-            patchDraft(id, (current) => ({
-              ...current,
-              status: 'uploading',
-              error: null,
-              retry: undefined,
-            }));
-            uploadDraft(id);
-          },
-        }));
-      })
-      .finally(() => {
-        if (attachmentAbort.current.get(id) === controller) attachmentAbort.current.delete(id);
-      });
-  }, [client, projectId, lang, patchDraft]);
-
-  /** Приём новых файлов: валидация без сети, изображения получают локальное превью. */
-  const addFiles = useCallback((files: File[]) => {
-    const strings = chatStrings(lang);
-    const next = [...draftsRef.current];
-    let imageTotal = next
-      .filter((item) => item.kind === 'image' && item.status !== 'error')
-      .reduce((sum, item) => sum + item.sizeBytes, 0);
-    for (const file of files) {
-      const id = typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID()
-        : `att-${++attachmentSeq.current}`;
-      if (next.length >= MAX_ATTACHMENTS) {
-        next.push({
-          id,
-          filename: file.name,
-          mime: file.type,
-          sizeBytes: file.size,
-          kind: file.type.startsWith('image/') ? 'image' : 'text',
-          status: 'error',
-          previewUrl: null,
-          error: strings.attachmentLimit,
-          onRemove: () => removeAttachmentRef.current(id),
-        });
-        continue;
-      }
-      const plan = classifyFile(file, strings, imageTotal);
-      const previewUrl = plan.ok && plan.kind === 'image' ? URL.createObjectURL(file) : null;
-      if (previewUrl) attachmentUrls.current.set(id, previewUrl);
-      if (plan.ok) {
-        attachmentFiles.current.set(id, file);
-        imageTotal += plan.kind === 'image' ? file.size : 0;
-      }
-      next.push({
-        id,
-        filename: file.name,
-        mime: file.type,
-        sizeBytes: file.size,
-        kind: plan.kind,
-        status: plan.ok ? 'uploading' : 'error',
-        previewUrl,
-        error: plan.ok ? null : plan.error ?? null,
-        onRemove: () => removeAttachmentRef.current(id),
-      });
-      if (plan.ok) uploadDraft(id);
-    }
-    writeDrafts(next);
-  }, [lang, uploadDraft, writeDrafts]);
-
-  /** Удаление черновика: снимаем загрузку, освобождаем object URL, чистим карты. */
-  const removeAttachment = useCallback((id: string) => {
-    attachmentAbort.current.get(id)?.abort();
-    attachmentAbort.current.delete(id);
-    const url = attachmentUrls.current.get(id);
-    if (url) {
-      URL.revokeObjectURL(url);
-      attachmentUrls.current.delete(id);
-    }
-    attachmentFiles.current.delete(id);
-    attachmentUploads.current.delete(id);
-    writeDrafts(draftsRef.current.filter((item) => item.id !== id));
-  }, [writeDrafts]);
-
-  // onRemove в черновиках замыкается на актуальный обработчик без пересоздания
-  // самих черновиков при каждом рендере.
-  const removeAttachmentRef = useRef(removeAttachment);
-  useEffect(() => {
-    removeAttachmentRef.current = removeAttachment;
-  }, [removeAttachment]);
-
-  /** Очистка черновиков после успешной отправки: abort + revokeObjectURL. */
-  const clearDrafts = useCallback(() => {
-    for (const controller of attachmentAbort.current.values()) controller.abort();
-    attachmentAbort.current.clear();
-    for (const url of attachmentUrls.current.values()) URL.revokeObjectURL(url);
-    attachmentUrls.current.clear();
-    attachmentFiles.current.clear();
-    attachmentUploads.current.clear();
-    writeDrafts([]);
-  }, [writeDrafts]);
-
-  // Размонтирование: не оставляем висящих запросов и object URL.
-  useEffect(() => () => {
-    for (const controller of attachmentAbort.current.values()) controller.abort();
-    for (const url of attachmentUrls.current.values()) URL.revokeObjectURL(url);
-  }, []);
-
   async function perform(action: () => Promise<unknown>) {
     if (busy.current) return;
     busy.current = true;
@@ -392,22 +206,17 @@ export function StrategyChat({ project, taskId, onApplied }: {
     : target === 'lead' ? !!lead?.available : !!advisor?.available;
   const active = !!data?.turns.some(turn => STRATEGY_ACTIVE_STATUSES.includes(turn.status));
   // Сообщение может состоять только из вложений: текст или хотя бы одно готовое
-  // вложение; черновики в загрузке/ошибке отправку блокируют (этап D).
-  const readyAttachmentIds = drafts
-    .filter((item) => item.status === 'ready')
-    .map((item) => attachmentUploads.current.get(item.id)?.id)
-    .filter((id): id is string => Boolean(id));
-  const attachmentsSettled = drafts.every((item) => item.status === 'ready');
+  // вложение; черновики в загрузке/ошибке отправку блокируют (этапы D/E2).
   const canSend = !!data && data.owner && data.active && !pending
-    && (!!draft.trim() || readyAttachmentIds.length > 0)
-    && targetReady && !active && attachmentsSettled;
+    && (!!draft.trim() || attachments.readyIds.length > 0)
+    && targetReady && !active && !attachments.uploading && !attachments.failed;
 
   const send = () => {
     if (!data || !canSend) return;
     const body = {
       body: draft.trim(), target,
       lead_version: data.lead_version, advisor_version: data.advisor_version,
-      attachment_ids: readyAttachmentIds,
+      attachment_ids: attachments.readyIds,
     };
     const fingerprint = JSON.stringify(body);
     void perform(async () => {
@@ -418,7 +227,7 @@ export function StrategyChat({ project, taskId, onApplied }: {
       else await client.sendStrategyMessage(projectId, body, request.current.key);
       request.current = undefined;
       setDraft('');
-      clearDrafts();
+      attachments.clear();
     });
   };
 
@@ -457,8 +266,8 @@ export function StrategyChat({ project, taskId, onApplied }: {
         canSend,
         pending,
         actionError,
-        drafts,
-        onFiles: addFiles,
+        drafts: attachments.drafts,
+        onFiles: attachments.addFiles,
         onLoadOlder,
         onControlTurn: (turn, action) => void perform(() => taskId
           ? client.controlStrategyTurn(projectId, turn.id, action, turn.generation, taskId)

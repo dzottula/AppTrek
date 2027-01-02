@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, managementChat } from '../api/client';
+import { apiReasonCode, describeApiError } from '../api/errors';
 import type { Colleague, ManagementChannel } from '../api/types';
 import { useApiClient, useAuth } from '../auth/AuthProvider';
 import { useI18n } from '../i18n';
 import { useManagementUpdates } from '../realtime/EventStreamProvider';
-import { AppTrekChat } from '../shared/chat';
+import { AppTrekChat, chatErrorText, chatStrings, useChatAttachments } from '../shared/chat';
 import { buildManagementChatModel } from './managementChatModel';
 
 /**
@@ -27,7 +28,11 @@ export function ManagementChat({ projectId, expanded = false }: { projectId: str
   const [planRequest, setPlanRequest] = useState('');
   const [planResponse, setPlanResponse] = useState('');
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState(false);
+  // Этап E2: две независимые ошибки — чтение канала (fallback-чат) и действие.
+  const [loadError, setLoadError] = useState(false);
+  const [actionError, setActionError] = useState('');
+  // Вложения (этап E2): общий хук shared/chat, как в StrategyChat.
+  const attachments = useChatAttachments({ projectId, client });
   const generation = useRef(0);
   const reads = useRef(0);
   const pollRef = useRef<() => void>(() => {});
@@ -52,7 +57,7 @@ export function ManagementChat({ projectId, expanded = false }: { projectId: str
         setCursor(undefined);
         setDraft('');
       }
-      setError(true);
+      setLoadError(true);
     }
   }, [projectId]);
   useManagementUpdates(projectId, () => pollRef.current());
@@ -88,13 +93,15 @@ export function ManagementChat({ projectId, expanded = false }: { projectId: str
     busy.current = true;
     ++reads.current;
     setPending(true);
-    setError(false);
+    setActionError('');
     const epoch = generation.current;
     try {
       await action();
       await refresh(epoch);
-    } catch {
-      if (generation.current === epoch) setError(true);
+    } catch (err) {
+      if (generation.current === epoch) {
+        setActionError(chatErrorText(chatStrings(lang), apiReasonCode(err), describeApiError(err, t).message));
+      }
       await refresh(epoch);
     } finally {
       busy.current = false;
@@ -108,9 +115,15 @@ export function ManagementChat({ projectId, expanded = false }: { projectId: str
   const canAnswerConsultation = !!consultation && consultation.expected_actor_id === me && data?.active
     && !['proposed', 'blocked', 'cancelled'].includes(consultation.state);
   const send = (intent: 'note' | 'request_reply' | 'reply') => {
-    if (!data || !draft.trim()) return;
-    const body = { body: draft.trim(), intent, lead_version: data.lead_version,
-      run_id: intent === 'reply' ? turn?.id : null };
+    // Сообщение может состоять только из вложений; загрузка/ошибка блокируют.
+    if (!data || attachments.uploading || attachments.failed) return;
+    if (draft.trim() === '' && attachments.readyIds.length === 0) return;
+    // attachment_ids уходит только при непустом списке (этап E2).
+    const body = {
+      body: draft.trim(), intent, lead_version: data.lead_version,
+      run_id: intent === 'reply' ? turn?.id : null,
+      ...(attachments.readyIds.length > 0 ? { attachment_ids: attachments.readyIds } : {}),
+    };
     const fingerprint = JSON.stringify(body);
     void perform(async () => {
       if (request.current?.fingerprint !== fingerprint) {
@@ -119,6 +132,7 @@ export function ManagementChat({ projectId, expanded = false }: { projectId: str
       await managementChat.send(projectId, body, request.current.key);
       request.current = undefined;
       setDraft('');
+      attachments.clear();
     });
   };
   const page = cursor === undefined ? data?.before : cursor;
@@ -135,7 +149,9 @@ export function ManagementChat({ projectId, expanded = false }: { projectId: str
     onDraftChange: setDraft,
     onSend: send,
     pending,
-    error,
+    actionError,
+    drafts: attachments.drafts,
+    onFiles: attachments.addFiles,
     hasOlder: page != null,
     loadingOlder: pending,
     onLoadOlder: () => {
@@ -154,14 +170,14 @@ export function ManagementChat({ projectId, expanded = false }: { projectId: str
 
   return <section className={expanded ? 'panel stack chat-workspace' : 'stack'} aria-label={title}>
     {!expanded && <button className="button" type="button" aria-expanded={shown} disabled={pending}
-      onClick={() => { show(!shown); setError(false); if (shown) { setData(undefined); setOlder([]); setCursor(undefined); } }}>
+      onClick={() => { show(!shown); setActionError(''); if (shown) { setData(undefined); setOlder([]); setCursor(undefined); } }}>
       {title}
     </button>}
     {expanded && <h3>{title}</h3>}
     {shown && <>
       {data && model ? <AppTrekChat model={model} mode="full" showTitle={false}
         testId="management-chat" ariaLabel={title} />
-        : !data && error ? <AppTrekChat
+        : !data && loadError ? <AppTrekChat
           model={{ participants: [], messages: [], loadError: true, error: t('mgchat.error'),
             onRetry: () => void pollRef.current() }}
           testId="management-chat" showTitle={false} ariaLabel={title} />

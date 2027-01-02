@@ -34,6 +34,7 @@ import {
   IconTeam,
 } from '../ui/icons';
 import { ChatMarkdown } from './ChatMarkdown';
+import { MESSAGE_TEXT_CHARS, TEXT_PROMPT_CHARS } from './chatAttachments';
 import { chatStrings, type ChatLang, type ChatStrings } from './chatText';
 import { formatChatDay, formatChatTime } from './markdown';
 import type {
@@ -474,7 +475,7 @@ function ChatMessageView({
                   target="_blank"
                   rel="noreferrer"
                   aria-label={s.openAttachment}
-                  title={attachment.filename}
+                  title={s.imagesCurrentOnlyHint}
                 >
                   <img
                     src={attachment.url}
@@ -767,7 +768,7 @@ function Composer({ model, s, inputRef }: ComposerProps) {
   // дальше — внутренняя прокрутка. Метрики считает чистая
   // composerHeightMetrics; компактный режим учитывается сам через
   // getComputedStyle (другой line-height), без хардкода пикселей.
-  useLayoutEffect(() => {
+  const applyHeight = useCallback(() => {
     const el = inputRef.current;
     if (!el) {
       return;
@@ -792,7 +793,38 @@ function Composer({ model, s, inputRef }: ComposerProps) {
     );
     el.style.height = `${height}px`;
     el.style.overflowY = scrollable ? 'auto' : 'hidden';
-  }, [value, inputRef]);
+  }, [inputRef]);
+
+  // Пересчёт при наборе текста (этап A).
+  useLayoutEffect(() => {
+    applyHeight();
+  }, [value, applyHeight]);
+
+  // Пересчёт при смене ширины поля (этап E2, CR-03): окно, полноэкранный
+  // режим, ресайз панели — длинный текст должен переразбиться на строки.
+  // Сравниваем только ширину: изменение собственной высоты поля (результат
+  // applyHeight) снова будит observer и зацикливает пересчёт.
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) {
+      return;
+    }
+    if (typeof ResizeObserver === 'undefined') {
+      // Запасной путь без ResizeObserver (jsdom): событие окна.
+      window.addEventListener('resize', applyHeight);
+      return () => window.removeEventListener('resize', applyHeight);
+    }
+    let lastWidth = el.clientWidth;
+    const observer = new ResizeObserver(() => {
+      const width = el.clientWidth;
+      if (width !== lastWidth) {
+        lastWidth = width;
+        applyHeight();
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [applyHeight]);
 
   // Возврат фокуса после отправки: на время pending поле disabled и браузер
   // снимает фокус; когда pending/disabled отпустило — возвращаем его в поле.
@@ -849,6 +881,23 @@ function Composer({ model, s, inputRef }: ComposerProps) {
 
   const disabled = Boolean(composer.disabled || composer.pending);
 
+  // Подсказки об ограничениях вложений (этап E2, п.6): универсальная логика по
+  // черновикам композера, без предметной логики чатов. Показываются только при
+  // наличии черновиков — вместе со строкой вложений.
+  const attachHints: string[] = [];
+  if (attachments.some((draft) => draft.kind === 'image')) {
+    attachHints.push(s.imagesCurrentOnlyHint);
+  }
+  const readyTexts = attachments.filter(
+    (draft) => draft.kind === 'text' && draft.status === 'ready',
+  );
+  if (
+    readyTexts.some((draft) => (draft.textChars ?? 0) > TEXT_PROMPT_CHARS) ||
+    readyTexts.reduce((sum, draft) => sum + (draft.textChars ?? 0), 0) > MESSAGE_TEXT_CHARS
+  ) {
+    attachHints.push(s.longTextHint);
+  }
+
   const pickFiles = () => {
     fileInputRef.current?.click();
   };
@@ -872,6 +921,15 @@ function Composer({ model, s, inputRef }: ComposerProps) {
             <AttachmentChip key={draft.id} draft={draft} s={s} />
           ))}
         </div>
+      ) : null}
+      {attachHints.length > 0 ? (
+        <p className="apptrek-chat__attach-hints" data-testid="chat-attach-hints">
+          {attachHints.map((hint) => (
+            <span key={hint} className="apptrek-chat__attach-hint">
+              {hint}
+            </span>
+          ))}
+        </p>
       ) : null}
       <textarea
         ref={inputRef}
@@ -898,6 +956,7 @@ function Composer({ model, s, inputRef }: ComposerProps) {
                 variant="ghost"
                 size="md"
                 label={s.attach}
+                title={s.attachHint}
                 disabled={disabled}
                 data-testid="chat-attach"
                 onClick={pickFiles}
