@@ -50,6 +50,12 @@ def accept(
     db, *, actor, task_id, expected_version, submission_id, review_id, reason,
     limitations, now, request_id=None, ip=None,
 ):
+    task, membership = tasks._load_task(db, actor=actor, task_id=task_id, lock=False)
+    tasks._enforce_policy(
+        db, action="approve", actor=actor, project_id=task.project_id, task=task,
+        audit_action="task.result_accepted", target_type="task", target_id=task.id,
+        request_id=request_id, ip=ip, membership=membership,
+    )
     task, membership = tasks._load_task(db, actor=actor, task_id=task_id, lock=True)
     tasks._enforce_policy(
         db, action="approve", actor=actor, project_id=task.project_id, task=task,

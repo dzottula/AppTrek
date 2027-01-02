@@ -205,9 +205,8 @@ def publish(db, project, thread, run, trigger, answer, settings):
         if already_requested is None:
             chat.schedule_strategy(db, project, thread, trigger, settings, "advisor")
         return response
-    response = chat.append(db, thread, project.lead_id, body)
     if action is None:
-        return response
+        return chat.append(db, thread, project.lead_id, body)
     payload = action.model_dump(mode="json")
     title = "Task specification" if thread.task_id else "Proposed tasks and directions"
     if isinstance(action, AssignExecutor):
@@ -220,7 +219,8 @@ def publish(db, project, thread, run, trigger, answer, settings):
         if (task.state != "planned" or task.approved_spec_revision_id is None
                 or task.version != trigger.meta.get("task_version") or candidate is None
                 or (coder is not None and coder != str(candidate.id))):
-            return response
+            return chat.append(db, thread, project.lead_id,
+                               "No executor was assigned. The proposed candidate or approved task is no longer available.")
         payload.update(
             participant_name=candidate.display_name,
             spec_revision_id=str(task.approved_spec_revision_id),
@@ -229,27 +229,31 @@ def publish(db, project, thread, run, trigger, answer, settings):
     elif isinstance(action, RESULT_ACTIONS):
         task = task_structure.project_row(db, Task, project.id, thread.task_id)
         if task.version != trigger.meta.get("task_version"):
-            return response
+            return chat.append(db, thread, project.lead_id, body)
         spec = tasks.execution_revision(db, task.id)
         current = result_acceptance.current_result(db, task, spec.id) if spec else None
         if current is None or current[0].id != action.submission_id:
-            return response
+            return chat.append(db, thread, project.lead_id, body)
         submission, assignment = current
         payload.update(spec_revision_id=str(spec.id), assignment_id=str(assignment.id))
         title = "Result analysis"
         if isinstance(action, AssignReviewer):
             candidate = result_review.eligible_reviewer(db, project, task, submission, action.participant_id)
             if candidate is None or task.state not in ("in_progress", "in_review"):
-                return response
+                return chat.append(db, thread, project.lead_id, body)
             payload["participant_name"] = candidate.display_name
             title = "Proposed reviewer"
         elif isinstance(action, RequestRevision):
-            if task.state != "in_review" or result_review.revision_count(db, task, spec.id) >= settings.mgt_revision_limit:
-                return response
+            if task.state != "in_review":
+                return chat.append(db, thread, project.lead_id, body)
+            if result_review.revision_count(db, task, spec.id) >= settings.mgt_revision_limit:
+                return chat.append(db, thread, project.lead_id,
+                                   "The rework limit has been reached. The project owner must decide how to proceed.")
             review = db.get(Review, action.review_id)
             if review is None or review.submission_id != submission.id or review.verdict not in ("request_changes", "reject"):
-                return response
+                return chat.append(db, thread, project.lead_id, body)
             title = "Proposed revision"
+    response = chat.append(db, thread, project.lead_id, body)
     policy = engine.latest_policy(db, project.id)
     subject = {
         "payload": payload, "lead_version": run.lead_version,
