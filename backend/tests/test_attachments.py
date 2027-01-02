@@ -8,6 +8,7 @@ runtime and dog01 integration modules, like in the neighbouring chat tests;
 
 import base64
 import hashlib
+import json
 import pathlib
 import uuid
 from datetime import timedelta
@@ -17,12 +18,17 @@ from sqlalchemy import select
 
 from app.config import Settings
 from app.models.attachment import Attachment
+from app.models.collab import Message
+from app.models.project import Project
+from app.services import attachments as attachments_service
+from app.services import management_chat as chat_service
 from app.services.auth import utcnow
 from test_colleague_runtime_integration import (
     _clean_database, _login, app, client, csrf_and_owner, engine, session_factory,
 )
 from test_dog01_colleague_lifecycle_integration import (
     OWNER_EMAIL, OWNER_PASSWORD, _add_member, _create_participant, _create_project,
+    _create_task,
 )
 
 pytestmark = pytest.mark.integration
@@ -32,9 +38,17 @@ PNG = base64.b64decode(
 )
 JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
 WEBP = b"RIFF\x18\x00\x00\x00WEBPVP8 \x0c\x00\x00\x00" + b"\x00" * 12
-PUBLIC_KEYS = {"id", "filename", "mime", "kind", "size_bytes", "sha256"}
+PUBLIC_KEYS = {"id", "filename", "mime", "kind", "size_bytes", "sha256", "text_chars"}
 MEMBER_EMAIL = "member@example.com"
 MEMBER_PASSWORD = "another long password"
+LEAD_EMAIL = "lead.human@example.com"
+LEAD_PASSWORD = "fourth long password"
+ADVISOR_EMAIL = "advisor.human@example.com"
+ADVISOR_PASSWORD = "fifth long password"
+VIEWER_EMAIL = "viewer.human@example.com"
+VIEWER_PASSWORD = "sixth long password"
+OUTSIDER_EMAIL = "outsider2@example.com"
+OUTSIDER_PASSWORD = "seventh long password"
 
 
 @pytest.fixture
@@ -57,6 +71,39 @@ def headers(csrf):
 
 def relogin_owner(client):
     return _login(client, email=OWNER_EMAIL, password=OWNER_PASSWORD)
+
+
+def human_project(client, csrf, owner):
+    """Project with a human lead, human advisor, viewer and an outsider.
+
+    Human participants authenticate with sessions, so every access helper
+    (owner/lead/advisor/viewer/outsider) can be exercised through the API.
+    """
+    project = _create_project(client, csrf)
+    pid, path = project["id"], "/api/v1/projects/" + project["id"]
+    lead_id = _create_participant(client, csrf, handle="leadhuman",
+                                  email=LEAD_EMAIL, password=LEAD_PASSWORD)
+    advisor_id = _create_participant(client, csrf, handle="advisorhuman",
+                                     email=ADVISOR_EMAIL, password=ADVISOR_PASSWORD)
+    viewer_id = _create_participant(client, csrf, handle="peeker",
+                                    email=VIEWER_EMAIL, password=VIEWER_PASSWORD)
+    assert _add_member(client, csrf, project_id=pid, participant_id=lead_id).status_code == 201
+    assert _add_member(client, csrf, project_id=pid, participant_id=advisor_id).status_code == 201
+    assert _add_member(client, csrf, project_id=pid, participant_id=viewer_id,
+                       role="viewer").status_code == 201
+    assert client.put(path + "/lead", headers=headers(csrf), json={
+        "previous": owner, "candidate": lead_id, "version": 1,
+    }).status_code == 200
+    state = client.get(path + "/management/state").json()
+    assert client.put(path + "/management/settings", headers=headers(csrf), json={
+        "advisor_id": advisor_id, "advisor_version": state["advisor_version"],
+        "lead_version": state["lead_version"], "policy_version": state["policy_version"],
+        "mode": state["mode"],
+    }).status_code == 200
+    _create_participant(client, csrf, handle="outsider2",
+                        email=OUTSIDER_EMAIL, password=OUTSIDER_PASSWORD)
+    return {"pid": pid, "path": path, "lead_id": lead_id,
+            "advisor_id": advisor_id, "viewer_id": viewer_id}
 
 
 def staged_png(client, csrf, pid):
@@ -110,6 +157,7 @@ def test_upload_images_and_text_kinds(client, csrf_and_owner, settings, session_
         assert view["kind"] == "image" and view["mime"] == mime
         assert view["size_bytes"] == len(data)
         assert view["sha256"] == hashlib.sha256(data).hexdigest()
+        assert view["text_chars"] is None
         assert set(view) == PUBLIC_KEYS
         stored = pathlib.Path(settings.attachments_dir) / pid / f"{view['id']}.bin"
         assert stored.read_bytes() == data
@@ -120,7 +168,10 @@ def test_upload_images_and_text_kinds(client, csrf_and_owner, settings, session_
         assert response.status_code == 201, response.text
         view = response.json()
         assert view["kind"] == "text" and view["mime"] == mime
+        assert view["text_chars"] == len(f"{name} body")
         assert set(view) == PUBLIC_KEYS
+        # The decoded text itself never leaves the server.
+        assert f"{name} body" not in json.dumps(view)
     rows = {row.filename: row for row in staged_rows(session_factory, pid)}
     assert rows["notes.txt"].text_content == "notes.txt body"
     assert rows["data.json"].text_content == "data.json body"
@@ -302,3 +353,161 @@ def test_expired_staged_uploads_are_purged(client, csrf_and_owner, session_facto
     names = {row.filename for row in staged_rows(session_factory, pid)}
     assert "old.txt" not in names
     assert {"fresh.txt", "photo.png"} <= names
+
+
+def content_url(attachment_id):
+    return f"/api/v1/attachments/{attachment_id}/content"
+
+
+def test_strategy_attachment_access_matrix(client, csrf_and_owner):
+    csrf, owner = csrf_and_owner
+    setup = human_project(client, csrf, owner)
+    pid, path = setup["pid"], setup["path"]
+    csrf = relogin_owner(client)
+    image = staged_png(client, csrf, pid)
+    sent = strategy_send(client, path + "/strategy/channel", csrf,
+                         body="Direction check.", attachment_ids=[image["id"]])
+    assert sent.status_code == 201, sent.text
+    url = content_url(image["id"])
+    assert client.get(url).status_code == 200
+    lead_csrf = _login(client, email=LEAD_EMAIL, password=LEAD_PASSWORD)
+    assert client.get(url, headers=headers(lead_csrf)).status_code == 200
+    advisor_csrf = _login(client, email=ADVISOR_EMAIL, password=ADVISOR_PASSWORD)
+    assert client.get(url, headers=headers(advisor_csrf)).status_code == 200
+    viewer_csrf = _login(client, email=VIEWER_EMAIL, password=VIEWER_PASSWORD)
+    assert client.get(url, headers=headers(viewer_csrf)).status_code == 404
+    outsider_csrf = _login(client, email=OUTSIDER_EMAIL, password=OUTSIDER_PASSWORD)
+    assert client.get(url, headers=headers(outsider_csrf)).status_code == 404
+
+
+def test_hidden_message_download_owner_only(client, csrf_and_owner, session_factory):
+    csrf, owner = csrf_and_owner
+    setup = human_project(client, csrf, owner)
+    path = setup["path"]
+    csrf = relogin_owner(client)
+    image = staged_png(client, csrf, setup["pid"])
+    sent = strategy_send(client, path + "/strategy/channel", csrf,
+                         body="To be moderated.", attachment_ids=[image["id"]])
+    assert sent.status_code == 201, sent.text
+    url = content_url(image["id"])
+    with session_factory() as db:
+        message = db.get(Message, uuid.UUID(sent.json()["message"]["id"]))
+        message.hidden_at = utcnow()
+        db.commit()
+    assert client.get(url).status_code == 200
+    lead_csrf = _login(client, email=LEAD_EMAIL, password=LEAD_PASSWORD)
+    assert client.get(url, headers=headers(lead_csrf)).status_code == 404
+    advisor_csrf = _login(client, email=ADVISOR_EMAIL, password=ADVISOR_PASSWORD)
+    assert client.get(url, headers=headers(advisor_csrf)).status_code == 404
+
+
+def test_staged_attachment_download_rules(client, csrf_and_owner):
+    csrf, owner = csrf_and_owner
+    setup = human_project(client, csrf, owner)
+    pid, path, lead_id = setup["pid"], setup["path"], setup["lead_id"]
+    # The lead uploads a staged attachment while holding the lead seat.
+    lead_csrf = _login(client, email=LEAD_EMAIL, password=LEAD_PASSWORD)
+    staged = staged_text(client, lead_csrf, pid)
+    url = content_url(staged["id"])
+    assert client.get(url, headers=headers(lead_csrf)).status_code == 200
+    csrf = relogin_owner(client)
+    assert client.get(url).status_code == 404
+    viewer_csrf = _login(client, email=VIEWER_EMAIL, password=VIEWER_PASSWORD)
+    assert client.get(url, headers=headers(viewer_csrf)).status_code == 404
+    outsider_csrf = _login(client, email=OUTSIDER_EMAIL, password=OUTSIDER_PASSWORD)
+    assert client.get(url, headers=headers(outsider_csrf)).status_code == 404
+    # The uploader is stripped of the lead role and is not the owner.
+    csrf = relogin_owner(client)
+    assert client.put(path + "/lead", headers=headers(csrf), json={
+        "previous": lead_id, "candidate": owner, "version": 2,
+    }).status_code == 200
+    lead_csrf = _login(client, email=LEAD_EMAIL, password=LEAD_PASSWORD)
+    assert client.get(url, headers=headers(lead_csrf)).status_code == 404
+    # The uploader's membership is revoked entirely.
+    csrf = relogin_owner(client)
+    remove = client.delete(f"{path}/members/{lead_id}", headers=headers(csrf))
+    assert remove.status_code == 200, remove.text
+    lead_csrf = _login(client, email=LEAD_EMAIL, password=LEAD_PASSWORD)
+    assert client.get(url, headers=headers(lead_csrf)).status_code == 404
+
+
+def test_management_attachment_access_and_author_revocation(client, csrf_and_owner):
+    csrf, owner = csrf_and_owner
+    setup = human_project(client, csrf, owner)
+    pid, path, lead_id = setup["pid"], setup["path"], setup["lead_id"]
+    url = path + "/management/channel"
+    # Owner note with an owner upload: owner and lead may read, advisor may not.
+    csrf = relogin_owner(client)
+    own_image = staged_png(client, csrf, pid)
+    note = management_note(client, url, csrf, body="Owner note.",
+                           attachment_ids=[own_image["id"]])
+    assert note.status_code == 201, note.text
+    own_url = content_url(own_image["id"])
+    assert client.get(own_url).status_code == 200
+    lead_csrf = _login(client, email=LEAD_EMAIL, password=LEAD_PASSWORD)
+    assert client.get(own_url, headers=headers(lead_csrf)).status_code == 200
+    advisor_csrf = _login(client, email=ADVISOR_EMAIL, password=ADVISOR_PASSWORD)
+    assert client.get(own_url, headers=headers(advisor_csrf)).status_code == 404
+    # A lead note bound to the lead's own upload keeps working while the
+    # author holds the lead seat.
+    lead_csrf = _login(client, email=LEAD_EMAIL, password=LEAD_PASSWORD)
+    lead_image = staged_png(client, lead_csrf, pid)
+    lead_note = management_note(client, url, lead_csrf, body="Lead note.",
+                                attachment_ids=[lead_image["id"]])
+    assert lead_note.status_code == 201, lead_note.text
+    lead_url = content_url(lead_image["id"])
+    assert client.get(lead_url, headers=headers(lead_csrf)).status_code == 200
+    # After the author loses the lead seat and membership the same download
+    # is refused; the owner still passes the management chat access check.
+    csrf = relogin_owner(client)
+    assert client.put(path + "/lead", headers=headers(csrf), json={
+        "previous": lead_id, "candidate": owner, "version": 2,
+    }).status_code == 200
+    assert client.delete(f"{path}/members/{lead_id}",
+                         headers=headers(csrf)).status_code == 200
+    lead_csrf = _login(client, email=LEAD_EMAIL, password=LEAD_PASSWORD)
+    assert client.get(lead_url, headers=headers(lead_csrf)).status_code == 404
+    csrf = relogin_owner(client)
+    assert client.get(lead_url).status_code == 200
+
+
+def test_task_management_attachment_access(client, csrf_and_owner, session_factory):
+    csrf, owner = csrf_and_owner
+    setup = human_project(client, csrf, owner)
+    pid, path = setup["pid"], setup["path"]
+    task = _create_task(client, csrf, project_id=pid)
+    channel = f"{path}/tasks/{task['id']}/management/channel"
+    csrf = relogin_owner(client)
+    image = staged_png(client, csrf, pid)
+    view = client.get(channel).json()
+    sent = client.post(channel + "/messages", headers=headers(csrf), json={
+        "body": "Task discussion.", "attachment_ids": [image["id"]], "target": "lead",
+        "lead_version": view["lead_version"], "advisor_version": view["advisor_version"],
+    })
+    assert sent.status_code == 201, sent.text
+    url = content_url(image["id"])
+    assert client.get(url).status_code == 200
+    lead_csrf = _login(client, email=LEAD_EMAIL, password=LEAD_PASSWORD)
+    assert client.get(url, headers=headers(lead_csrf)).status_code == 200
+    advisor_csrf = _login(client, email=ADVISOR_EMAIL, password=ADVISOR_PASSWORD)
+    assert client.get(url, headers=headers(advisor_csrf)).status_code == 404
+    viewer_csrf = _login(client, email=VIEWER_EMAIL, password=VIEWER_PASSWORD)
+    assert client.get(url, headers=headers(viewer_csrf)).status_code == 404
+    outsider_csrf = _login(client, email=OUTSIDER_EMAIL, password=OUTSIDER_PASSWORD)
+    assert client.get(url, headers=headers(outsider_csrf)).status_code == 404
+    # A task_management discussion whose task belongs to another project is
+    # always a plain 404, even for the owner.
+    csrf = relogin_owner(client)
+    other = _create_project(client, csrf, slug="beta")
+    other_task = _create_task(client, csrf, project_id=other["id"])
+    foreign = staged_png(client, csrf, pid)
+    with session_factory() as db:
+        project = db.get(Project, uuid.UUID(pid))
+        thread = chat_service.open_channel(db, project, uuid.UUID(owner),
+                                           kind=chat_service.TASK_MANAGEMENT_KIND,
+                                           task_id=uuid.UUID(other_task["id"]))
+        message = chat_service.append(db, thread, uuid.UUID(owner), "Cross-task note")
+        attachments_service.bind(db, project_id=uuid.UUID(pid), message=message,
+                                 attachment_ids=[uuid.UUID(foreign["id"])])
+        db.commit()
+    assert client.get(content_url(foreign["id"])).status_code == 404

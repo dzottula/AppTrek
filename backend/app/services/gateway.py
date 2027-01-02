@@ -14,7 +14,6 @@ import base64
 import hashlib
 import ipaddress
 import json
-import re
 import socket
 import threading
 import time
@@ -631,31 +630,61 @@ def _record_run(
     return run
 
 
-_DATA_URL_RE = re.compile(r"data:([A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)")
+def _digest_image_url(url: str) -> str:
+    """Keep a data URL's prefix and replace its base64 payload by a digest.
 
-
-def _digest_data_urls(value):
-    """Copy of ``value`` where every image payload is replaced by its digest.
-
-    The prompt fingerprint must stay stable and cheap regardless of the size
-    of attached images, so a data URL keeps its mime but the base64 payload
-    becomes ``sha256:<hex>``. Strings without data URLs are returned as is,
-    which keeps the fingerprint of plain-text prompts byte-identical.
+    The digest is taken over the decoded bytes, so the fingerprint stays
+    stable and cheap no matter how large the image is. A payload that fails
+    to decode never crashes the fingerprint: the raw payload text is hashed
+    instead, which keeps the ``sha256:<hex>`` shape, stays stable for the
+    same input and still separates that input from every other image.
     """
 
-    if isinstance(value, str):
-        return _DATA_URL_RE.sub(
-            lambda match: (
-                f"data:{match.group(1)};base64,sha256:"
-                f"{hashlib.sha256(base64.b64decode(match.group(2))).hexdigest()}"
-            ),
-            value,
-        )
-    if isinstance(value, dict):
-        return {key: _digest_data_urls(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_digest_data_urls(item) for item in value]
-    return value
+    prefix, separator, payload = url.partition(";base64,")
+    try:
+        decoded = base64.b64decode(payload, validate=True)
+    except ValueError:
+        decoded = payload.encode("utf-8")
+    return f"{prefix}{separator}sha256:{hashlib.sha256(decoded).hexdigest()}"
+
+
+def _digest_content_parts(parts):
+    """Digest base64 payloads of structured ``image_url`` parts only."""
+
+    digested = []
+    for part in parts:
+        if isinstance(part, dict) and part.get("type") == "image_url":
+            image_url = part.get("image_url")
+            if isinstance(image_url, dict) and isinstance(image_url.get("url"), str):
+                url = image_url["url"]
+                if url.startswith("data:") and ";base64," in url:
+                    part = {**part, "image_url": {**image_url,
+                                                  "url": _digest_image_url(url)}}
+        digested.append(part)
+    return digested
+
+
+def _digest_data_urls(messages):
+    """Copy of ``messages`` where structured image parts carry digests.
+
+    Only content *lists* are inspected: a part of the form ``{"type":
+    "image_url", "image_url": {"url": ...}}`` whose url is a base64 data URL
+    keeps its mime prefix while the payload becomes ``sha256:<hex>``. Every
+    plain string — a string ``content``, message bodies, text parts, tool
+    messages, system prompts — is returned untouched, so a text that merely
+    contains ``data:...;base64,...`` keeps the fingerprint of its raw bytes
+    (UX-CHAT-02 E1, CR-04).
+    """
+
+    if not isinstance(messages, list):
+        return messages
+    normalized = []
+    for message in messages:
+        if isinstance(message, dict) and isinstance(message.get("content"), list):
+            message = {**message,
+                       "content": _digest_content_parts(message["content"])}
+        normalized.append(message)
+    return normalized
 
 
 def prompt_fingerprint(messages: list[dict]) -> str:

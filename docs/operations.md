@@ -114,6 +114,29 @@ Verification uses the archived image IDs already present locally, a new database
 
 On a replacement isolated host verify the trusted manifest first. Decrypt images.tar.gpg directly into docker image load using gpg --decrypt with a protected passphrase file. Run verify. Restore instance.tar.gpg only to protected storage, check file permissions, database roles and exact keys before starting anything. Stream db.dump.gpg to pg_restore --exit-on-error --no-owner --no-acl on an empty database with the intended owner. The encrypted runtime.gpg contains an emergency copy of effective application keys and version. Do not display it. Check counts, links, API readiness and assets. Reconcile pending work against external facts before enabling any worker or traffic. Never start a second executor on the same assignments. Keep the old installation isolated until acceptance.
 
+## Chat attachments
+
+Chat attachments keep their metadata in the `attachment` table and their bytes in the named volume `attachments_data`, mounted read-write into the `api` and `worker` containers at `/data/attachments` (`Settings.attachments_dir`, env `ATTACHMENTS_DIR`, default `/data/attachments`). The directory is outside Git and outside the operator-owned knowledge mount. File names follow `<project uuid>/<attachment uuid>.bin`; the database stores metadata only.
+
+The attachments volume is not covered by `pg_dump`. Take it together with the database dump in the same maintenance window, while the application is not writing:
+
+~~~sh
+docker run --rm -v apptrek_attachments_data:/data:ro -v "$BACKUP_DIR":/backup alpine \
+  tar -C /data -czf /backup/attachments-<stamp>.tgz .
+sha256sum "$BACKUP_DIR"/attachments-<stamp>.tgz
+~~~
+
+Restore with the matching stamp after the database restore, into the same volume:
+
+~~~sh
+docker run --rm -v apptrek_attachments_data:/data -v "$BACKUP_DIR":/backup alpine \
+  tar -C /data -xzf /backup/attachments-<stamp>.tgz
+~~~
+
+Restoring the volume and the database from different moments leaves inconsistencies: attachment rows without files, or files without rows. `scripts/fin00_snapshot.py` and `scripts/release_deploy.py` cover the database and images; this document does not extend them to the attachments volume — take it manually in the same window.
+
+Cleanup is mostly automatic: staged uploads expire after 24 hours and are removed lazily when a project uploads again. For a full sweep run `python -m app.cli.attachments purge` (add `--dry-run` to only print the counters). It deletes expired staged rows with their files and orphaned files that no row claims; rows without files are only counted. Deleting a project cascades its attachment rows; the files are then removed by a later purge.
+
 ## Reviewing historical response limits
 
 Run python -m app.cli.output_upgrade with the maintenance database connection

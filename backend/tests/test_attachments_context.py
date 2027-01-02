@@ -26,6 +26,7 @@ from app.services.gateway import _digest_data_urls, active_revision, prompt_fing
 from app.services.model_protocol import encode
 from app.services.output_limits import VISION_IMAGE_TOKENS, estimate_input_tokens
 from test_attachments import (
+    JPEG,
     PNG,
     headers,
     management_note,
@@ -365,3 +366,75 @@ def test_prompt_fingerprint_normalizes_images_keeps_plain_strings():
     assert norm_small == prefix + hashlib.sha256(b"A" + b"\x00" * 10).hexdigest()
     assert norm_big == prefix + hashlib.sha256(b"A" + b"\x00" * 100000).hexdigest()
     assert all(len(fp) == 64 for fp in (fp_small, fp_big, fp_diff))
+
+
+def raw_fingerprint(messages):
+    return hashlib.sha256(
+        json.dumps(messages, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+
+
+def test_prompt_fingerprint_plain_text_with_data_url_stays_raw():
+    # CR-04: a message text that literally contains a data URL is never
+    # decoded; the fingerprint equals the raw serialization.
+    messages = [
+        {"role": "system", "content": "rule mentioning data:image/png;base64,CCCC"},
+        {"role": "user", "content": "See data:image/png;base64,AAAA and "
+                                    "data:image/jpeg;base64,BBBB inline."},
+    ]
+    assert prompt_fingerprint(messages) == raw_fingerprint(messages)
+
+
+def test_prompt_fingerprint_text_parts_and_tool_messages_stay_raw():
+    messages = [
+        {"role": "user", "content": [
+            {"type": "text", "text": "Inline data:image/png;base64,AAAA in a part."},
+        ]},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "t1", "type": "function",
+             "function": {"name": "f", "arguments": '{"u":"data:image/png;base64,AAAA"}'}},
+        ]},
+        {"role": "tool", "tool_call_id": "t1", "content": "data:image/png;base64,AAAA"},
+    ]
+    assert prompt_fingerprint(messages) == raw_fingerprint(messages)
+
+
+def test_prompt_fingerprint_digests_only_structured_image_parts():
+    def image_messages(payload):
+        return [{"role": "user", "content": [
+            {"type": "text", "text": "Describe data:image/png;base64,AAAA"},
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{payload}"}},
+        ]}]
+
+    png = base64.b64encode(PNG).decode()
+    jpeg = base64.b64encode(JPEG).decode()
+    first, second, other = image_messages(png), image_messages(png), image_messages(jpeg)
+    fp_first, fp_other = prompt_fingerprint(first), prompt_fingerprint(other)
+    assert fp_first != raw_fingerprint(first)
+    assert fp_first == prompt_fingerprint(second)
+    assert fp_first != fp_other
+    assert fp_first != prompt_fingerprint([{"role": "user", "content": "Describe"}])
+
+
+def test_prompt_fingerprint_survives_invalid_base64():
+    messages = [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,!!!not-base64!!"}},
+    ]}]
+    fingerprint = prompt_fingerprint(messages)
+    assert len(fingerprint) == 64
+    assert fingerprint == prompt_fingerprint(messages)
+    assert fingerprint != raw_fingerprint(messages)
+
+
+def test_prompt_fingerprint_image_difference_is_detected():
+    def messages_with(seed):
+        payload = base64.b64encode(seed + b"\x00" * 32).decode()
+        return [
+            {"role": "user", "content": "Look."},
+            {"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{payload}"}},
+            ]},
+        ]
+
+    assert prompt_fingerprint(messages_with(b"A")) != prompt_fingerprint(messages_with(b"B"))
+    assert prompt_fingerprint(messages_with(b"A")) == prompt_fingerprint(messages_with(b"A"))

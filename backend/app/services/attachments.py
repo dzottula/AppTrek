@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.core.errors import DomainError
 from app.models.attachment import Attachment
+from app.models.collab import Discussion, Message
 from app.models.gateway import Colleague, ModelConfig
 from app.services import gateway as gateway_service
 from app.services.auth import utcnow
@@ -48,6 +49,57 @@ JPEG_SIGNATURE = b"\xff\xd8\xff"
 
 def deny(code, status=409):
     raise DomainError(status_code=status, reason_code=code, message=code)
+
+
+def can_read(db: Session, attachment: Attachment, actor_id: uuid.UUID) -> tuple[bool, ...]:
+    """Whether ``actor_id`` may download ``attachment`` (UX-CHAT-02 E1, CR-01).
+
+    Only the existing chat access helpers decide; no role matrix is invented
+    here and the uploader never gets a bypass of their own. The helpers
+    resolve the active membership on every call, so a revoked or archived
+    membership, a dropped lead/advisor role or a moderation hide takes
+    effect on the next request; nothing is cached on the row. Denials come
+    back as ``(False,)`` so the route can answer with the same 404 as a
+    missing row and never disclose that an attachment exists.
+    """
+    # Deferred imports: the strategy chat helpers live in the API layer and
+    # import this service at module load.
+    from app.api.v1.strategy_chat import access as strategy_access, scope as strategy_scope
+    from app.services import management_chat as chat
+
+    project_id = attachment.project_id
+    if attachment.message_id is None:
+        # Staged: only the uploader, and only while they still hold an
+        # owner/lead seat (active membership, not a viewer).
+        if attachment.uploader_participant_id != actor_id:
+            return (False,)
+        try:
+            chat.access(db, project_id, actor_id)
+        except DomainError:
+            return (False,)
+        return (True, attachment)
+    message = db.get(Message, attachment.message_id)
+    if message is None or attachment.discussion_id is None:
+        return (False,)
+    discussion = db.get(Discussion, attachment.discussion_id)
+    if discussion is None:
+        return (False,)
+    try:
+        if discussion.kind == "strategy":
+            _, is_owner = strategy_access(db, project_id, actor_id)
+        elif discussion.kind == "task_management":
+            if discussion.task_id is None:
+                return (False,)
+            _, is_owner, _, _ = strategy_scope(db, project_id, actor_id, discussion.task_id)
+        elif discussion.kind == "management":
+            _, is_owner = chat.access(db, project_id, actor_id)
+        else:
+            return (False,)
+    except DomainError:
+        return (False,)
+    if message.hidden_at is not None and not is_owner:
+        return (False,)
+    return (True, attachment)
 
 
 def sniff_image(data: bytes) -> str | None:
@@ -229,7 +281,11 @@ def read_content(attachment: Attachment, settings: Settings) -> bytes:
 
 
 def public(attachment: Attachment) -> dict:
-    """Metadata view for message cards; ``text_content`` stays internal."""
+    """Metadata view for message cards; ``text_content`` stays internal.
+
+    ``text_chars`` lets the client warn about truncation (16 000 characters
+    per file) without exposing the text itself.
+    """
     return {
         "id": str(attachment.id),
         "filename": attachment.filename,
@@ -237,6 +293,7 @@ def public(attachment: Attachment) -> dict:
         "kind": attachment.kind,
         "size_bytes": attachment.size_bytes,
         "sha256": attachment.sha256,
+        "text_chars": len(attachment.text_content) if attachment.kind == "text" else None,
     }
 
 
@@ -284,3 +341,94 @@ def require_vision_for_images(
         )
         if not vision_supported(db, config):
             deny("vision_unsupported", 422)
+
+
+def _attachment_file_id(name: str) -> uuid.UUID | None:
+    """Parse the ``<attachment uuid>.bin`` layout; anything else is foreign.
+
+    The canonical string form is required, so bracketed or urn-style spellings
+    are treated as foreign names and never deleted.
+    """
+    if not name.endswith(".bin"):
+        return None
+    try:
+        parsed = uuid.UUID(name[:-len(".bin")])
+    except ValueError:
+        return None
+    return parsed if str(parsed) == name[:-len(".bin")] else None
+
+
+def purge_expired_all(db: Session, settings: Settings, *, dry_run: bool = False) -> int:
+    """Delete expired staged attachments of every project.
+
+    Rows with ``message_id IS NULL`` whose ``expires_at`` has passed lose
+    their files and rows, like the per-project lazy purge on upload. With
+    ``dry_run`` nothing is deleted and only the number of candidates is
+    returned.
+    """
+    expired = list(db.scalars(select(Attachment).where(
+        Attachment.message_id.is_(None),
+        Attachment.expires_at <= utcnow(),
+    )))
+    if dry_run:
+        return len(expired)
+    for attachment in expired:
+        _remove_content(attachment, settings)
+        db.delete(attachment)
+    if expired:
+        db.flush()
+    return len(expired)
+
+
+def count_missing_files(db: Session, settings: Settings) -> int:
+    """Rows whose stored file is absent; reported, never deleted."""
+    rows = db.execute(select(Attachment.id, Attachment.project_id)).all()
+    return sum(
+        1 for attachment_id, project_id in rows
+        if not os.path.isfile(os.path.join(
+            settings.attachments_dir, str(project_id), f"{attachment_id}.bin"))
+    )
+
+
+def purge_orphan_files(db: Session, settings: Settings, *, dry_run: bool = False) -> dict:
+    """Delete stored files that no attachment row claims (UX-CHAT-02 E1).
+
+    Only the production layout ``<attachments_dir>/<project uuid>/<attachment
+    uuid>.bin`` is scanned. Files named differently, unexpected directories
+    and stray entries are counted as ignored and left untouched. A missing
+    file for an existing row only raises the ``missing_files`` counter; the
+    row itself stays. With ``dry_run`` the disk is scanned but nothing is
+    removed.
+    """
+    removed = 0
+    ignored = 0
+    root = settings.attachments_dir
+    if os.path.isdir(root):
+        for entry in os.scandir(root):
+            if not entry.is_dir():
+                ignored += 1
+                continue
+            try:
+                uuid.UUID(entry.name)
+            except ValueError:
+                ignored += 1
+                continue
+            for file_entry in os.scandir(entry.path):
+                file_id = (
+                    _attachment_file_id(file_entry.name)
+                    if file_entry.is_file() else None
+                )
+                if file_id is None:
+                    ignored += 1
+                    continue
+                if db.get(Attachment, file_id) is not None:
+                    continue
+                if not dry_run:
+                    os.remove(file_entry.path)
+                removed += 1
+    return {
+        "orphans_removed": removed,
+        "ignored_files": ignored,
+        "missing_files": count_missing_files(db, settings),
+        "dry_run": dry_run,
+    }

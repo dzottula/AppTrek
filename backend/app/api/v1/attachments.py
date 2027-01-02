@@ -1,10 +1,11 @@
-"""Chat attachment upload and download endpoints (UX-CHAT-02 C1).
+"""Chat attachment upload and download endpoints (UX-CHAT-02 C1, E1).
 
 Uploads are multipart/form-data with a hard byte ceiling for the raw body.
 The stored kind is decided server-side by magic-byte sniffing; the declared
 Content-Type is ignored. Downloads serve the stored bytes with restrictive
-headers; the CSP default-src 'none' and nosniff keep the payload inert. No
-new policy actions are introduced here.
+headers; the CSP default-src 'none' and nosniff keep the payload inert. The
+download right is decided by ``attachments.can_read`` and re-evaluated on
+every request. No new policy actions are introduced here.
 """
 import uuid
 from urllib.parse import quote
@@ -14,7 +15,6 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import Principal, get_db, get_principal, get_settings, require_csrf
 from app.api.v1.management_chat import session_actor
-from app.api.v1.strategy_chat import access as strategy_access
 from app.config import Settings
 from app.models.attachment import Attachment
 from app.services import attachments, management_chat as chat
@@ -49,12 +49,10 @@ def download(attachment_id: uuid.UUID,
     attachment = db.get(Attachment, attachment_id)
     if attachment is None:
         attachments.deny("attachment_not_found", 404)
-    if actor != attachment.uploader_participant_id:
-        # Bound attachments are readable by the project roles; staged ones
-        # only by their uploader. Everything else is a plain 404.
-        if attachment.message_id is None:
-            attachments.deny("attachment_not_found", 404)
-        strategy_access(db, attachment.project_id, actor)
+    # Rights are re-evaluated on every request (UX-CHAT-02 E1, CR-01); any
+    # refusal answers with the same 404 as a missing row.
+    if not attachments.can_read(db, attachment, actor)[0]:
+        attachments.deny("attachment_not_found", 404)
     data = attachments.read_content(attachment, settings)
     disposition = "inline" if attachment.kind == "image" else "attachment"
     return Response(
