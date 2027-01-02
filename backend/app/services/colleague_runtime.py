@@ -1339,12 +1339,6 @@ def _dispatch(
                 select(SpecRevision).where(SpecRevision.task_id == task.id)
             ).scalars()
         }
-        active_result = (
-            result_acceptance.current_result(db, task, task.approved_spec_revision_id)
-            if task.approved_spec_revision_id is not None
-            else None
-        )
-        current_submission_id = str(active_result[0].id) if active_result else None
         return (
             True,
             {
@@ -1382,23 +1376,7 @@ def _dispatch(
                     for approval in approvals
                     if approval.subject_kind != result_acceptance.SUBJECT_KIND
                 ],
-                "result_acceptances": [
-                    {
-                        "id": str(approval.id),
-                        "submission_id": approval.subject_snapshot["submission_id"],
-                        "spec_revision_id": approval.subject_snapshot["spec_revision_id"],
-                        "assignment_id": approval.subject_snapshot["assignment_id"],
-                        "review_id": approval.subject_snapshot["review_id"],
-                        "active": (
-                            approval.invalidated_at is None
-                            and approval.subject_snapshot["submission_id"] == current_submission_id
-                            and task.state in ("in_review", "done")
-                        ),
-                        "created_at": approval.created_at.isoformat(),
-                    }
-                    for approval in approvals
-                    if approval.subject_kind == result_acceptance.SUBJECT_KIND
-                ],
+                "result_acceptances": result_acceptance.knowledge_decisions(db, task, approvals, submissions, reviews),
                 "spec": {
                     "state": task.spec_state,
                     "working_revision_number": spec_numbers.get(

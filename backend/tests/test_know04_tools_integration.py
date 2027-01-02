@@ -293,33 +293,41 @@ def test_task_results_and_spec_revisions_show_real_state(
 def test_secretary_distinguishes_result_acceptance_from_delivery(
     client, csrf_and_owner, session_factory, settings, gateway,
 ):
+    from datetime import timedelta
+    from app.models.participant import Participant
     from app.models.task import Task
     from app.models.work import Approval, Assignment, Review, Run, SpecRevision, Submission
+    from app.services.auth import utcnow
 
     csrf, owner = csrf_and_owner
     make_secretary(client, csrf)
     project = _create_project(client, csrf)
     task = _create_task(client, csrf, project_id=project["id"])
     owner_id, task_id = uuid.UUID(owner), uuid.UUID(task["id"])
+    now = utcnow()
     with session_factory() as db:
-        spec = SpecRevision(id=uuid.uuid4(), task_id=task_id, number=1, body="Test criteria", created_by=owner_id)
-        assignment = Assignment(id=uuid.uuid4(), task_id=task_id, participant_id=owner_id,
+        executor = Participant(id=uuid.uuid4(), handle="fixture-executor", display_name="Executor", kind="human")
+        db.add(executor)
+        db.flush()
+        spec = SpecRevision(id=uuid.uuid4(), task_id=task_id, number=1, body="Test criteria", created_by=owner_id,
+                            criteria=[{"key": "sample", "title": "Sample", "required": False}])
+        assignment = Assignment(id=uuid.uuid4(), task_id=task_id, participant_id=executor.id,
                                 role="assignee", assigned_by=owner_id)
         db.add_all([spec, assignment])
         db.flush()
         row = db.get(Task, task_id)
         row.state, row.spec_state = "in_review", "approved"
         row.working_spec_revision_id = row.approved_spec_revision_id = spec.id
-        row.assignee_participant_id = owner_id
+        row.assignee_participant_id = executor.id
         run = Run(id=uuid.uuid4(), task_id=task_id, assignment_id=assignment.id, kind="manual")
         db.add(run)
         db.flush()
         first = Submission(id=uuid.uuid4(), task_id=task_id, run_id=run.id, spec_revision_id=spec.id,
-                           summary="First delivery", created_by=owner_id)
+                           summary="First delivery", created_by=executor.id, created_at=now - timedelta(minutes=1))
         db.add(first)
         db.flush()
         second = Submission(id=uuid.uuid4(), task_id=task_id, run_id=run.id, spec_revision_id=spec.id,
-                            summary="Corrected delivery", created_by=owner_id)
+                            summary="Corrected delivery", created_by=executor.id, created_at=now)
         db.add(second)
         db.flush()
         notes = [
@@ -330,12 +338,29 @@ def test_secretary_distinguishes_result_acceptance_from_delivery(
         ]
         db.add_all(notes)
         db.flush()
-        subject = {"submission_id": str(second.id), "spec_revision_id": str(spec.id),
+        subject = {"task_id": str(task_id), "submission_id": str(second.id), "spec_revision_id": str(spec.id),
                    "assignment_id": str(assignment.id), "review_id": str(notes[1].id)}
         first_id = str(first.id)
-        db.add(Approval(id=uuid.uuid4(), task_id=task_id, kind="review", subject_kind="result_acceptance",
-                        decision="approve", approver_participant_id=owner_id, subject_snapshot=subject,
-                        comment="Private acceptance rationale sentinel"))
+        version = row.version
+        docs_before = db.scalar(text("select count(*) from document_revision"))
+        db.commit()
+    accepted_response = client.post(f"/api/v1/tasks/{task_id}/result-acceptance", headers=headers(csrf), json={
+        "expected_version": version, "submission_id": subject["submission_id"], "review_id": subject["review_id"],
+        "reason": "Private acceptance rationale sentinel",
+    })
+    assert accepted_response.status_code == 200, accepted_response.text
+    accepted_id = accepted_response.json()["decision"]["id"]
+    with session_factory() as db:
+        event = db.scalar(select(OutboxEvent).where(OutboxEvent.event_type == "task.result_accepted"))
+        assert event.payload == {**subject, "approval_id": accepted_id, "version": version + 1}
+        assert db.scalar(text("select count(*) from document_revision")) == docs_before
+        for extra in (
+            {"expires_at": now - timedelta(seconds=1), "subject_snapshot": subject},
+            {"invalidated_at": now, "subject_snapshot": subject},
+            {"subject_snapshot": {**subject, "assignment_id": str(uuid.uuid4())}},
+        ):
+            db.add(Approval(task_id=task_id, kind="review", subject_kind="result_acceptance",
+                            decision="approve", approver_participant_id=owner_id, **extra))
         db.commit()
     gateway.queue = [
         {"tool_calls": [_tool("get_task_results", {"task_id": task["id"]}, call_id="acceptance")]},
@@ -349,11 +374,15 @@ def test_secretary_distinguishes_result_acceptance_from_delivery(
         first_id: "Check empty input", subject["submission_id"]: "Checked both cases",
     }
     assert payload["approvals"] == []
-    assert len(payload["result_acceptances"]) == 1
-    accepted = payload["result_acceptances"][0]
+    assert len(payload["result_acceptances"]) == 3
+    active = [decision for decision in payload["result_acceptances"] if decision["active"]]
+    assert [decision["id"] for decision in active] == [accepted_id]
+    accepted = active[0]
     assert all(accepted[key] == value for key, value in subject.items())
     assert accepted["active"] is True
     assert "Private acceptance rationale sentinel" not in repr(payload)
+    with session_factory() as db:
+        assert db.scalar(text("select count(*) from document_revision")) == docs_before
 
 
 def test_spec_state_visible_after_real_approval(

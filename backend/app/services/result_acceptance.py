@@ -7,6 +7,7 @@ from sqlalchemy import select
 from app.core.errors import DomainError
 from app.models.work import Approval, Assignment, Run, Submission
 from app.services import tasks
+from app.services.auth import utcnow
 from app.services.outbox import record_event
 from app.services.specs import execution_revision
 
@@ -44,6 +45,43 @@ def current_result(db, task, spec_id):
         .order_by(Submission.created_at.desc(), Submission.id.desc())
         .limit(1)
     ).one_or_none()
+
+
+def knowledge_decisions(db, task, approvals, submissions, reviews):
+    """Expose joined task facts without approval text or closed sources."""
+    spec_id = task.approved_spec_revision_id
+    current = current_result(db, task, spec_id) if spec_id is not None else None
+    current_id = current[0].id if current and task.state in ("in_review", "done") else None
+    by_submission = {str(row.id): row for row in submissions}
+    by_review = {str(row.id): row for row in reviews}
+    now = utcnow()
+    result = []
+    for approval in approvals:
+        if approval.subject_kind != SUBJECT_KIND or approval.decision != "approve":
+            continue
+        subject = approval.subject_snapshot or {}
+        submission = by_submission.get(subject.get("submission_id"))
+        review = by_review.get(subject.get("review_id"))
+        if submission is None or review is None or review.submission_id != submission.id or review.verdict != "approve":
+            continue
+        run = db.get(Run, submission.run_id)
+        if run is None or run.assignment_id is None:
+            continue
+        expected = {
+            "task_id": str(task.id), "submission_id": str(submission.id),
+            "spec_revision_id": str(submission.spec_revision_id),
+            "assignment_id": str(run.assignment_id), "review_id": str(review.id),
+        }
+        if any(subject.get(key) != value for key, value in expected.items()):
+            continue
+        result.append({
+            "id": str(approval.id), **expected, "created_at": approval.created_at.isoformat(),
+            "active": (
+                submission.id == current_id and approval.invalidated_at is None
+                and (approval.expires_at is None or approval.expires_at > now)
+            ),
+        })
+    return result
 
 
 def accept(
