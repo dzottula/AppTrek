@@ -1,6 +1,7 @@
 """Small serializers shared by identity-related endpoints."""
 
 import uuid
+from datetime import timezone
 
 from sqlalchemy import select
 
@@ -180,7 +181,10 @@ def review_resolution_dict(resolution) -> dict:
     }
 
 
-def approval_dict(approval) -> dict:
+def approval_dict(approval, *, utc: bool = False) -> dict:
+    def timestamp(value):
+        return _iso(value.astimezone(timezone.utc) if utc and value is not None else value)
+
     return {
         "id": str(approval.id),
         "task_id": str(approval.task_id),
@@ -190,10 +194,10 @@ def approval_dict(approval) -> dict:
         "comment": approval.comment,
         "subject_kind": approval.subject_kind,
         "subject_snapshot": approval.subject_snapshot,
-        "created_at": _iso(approval.created_at),
-        "invalidated_at": _iso(approval.invalidated_at),
+        "created_at": timestamp(approval.created_at),
+        "invalidated_at": timestamp(approval.invalidated_at),
         "invalidated_reason": approval.invalidated_reason,
-        "expires_at": _iso(approval.expires_at),
+        "expires_at": timestamp(approval.expires_at),
     }
 
 

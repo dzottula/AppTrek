@@ -372,7 +372,7 @@ def list_submissions(
         reviews[review.submission_id].append(review_dict(review))
     decisions = {}
     for decision in db.scalars(result_acceptance.history(db, task_id)):
-        decisions.setdefault(decision.subject_snapshot["submission_id"], []).append(approval_dict(decision))
+        decisions.setdefault(decision.subject_snapshot["submission_id"], []).append(approval_dict(decision, utc=True))
     routed = result_review.history(db, task, [s.id for s in submissions])
     return {"submissions": [
         {**submission_dict(s), "evidence": [evidence_dict(e) for e in evidence[s.id]],
@@ -416,7 +416,7 @@ def read_result_acceptance(
 ) -> dict:
     enforce_scope(principal, "tasks:read")
     _result_task(db, principal, task_id)
-    return {"decisions": [approval_dict(row) for row in db.scalars(result_acceptance.history(db, task_id))]}
+    return {"decisions": [approval_dict(row, utc=True) for row in db.scalars(result_acceptance.history(db, task_id))]}
 
 
 @router.post("/tasks/{task_id}/result-acceptance")
@@ -433,7 +433,7 @@ def accept_result(
         request_id=request_id_var.get(), ip=client_ip(request), **body.model_dump(),
     )
     db.commit()
-    return {"decision": approval_dict(result)}
+    return {"decision": approval_dict(result, utc=True)}
 
 
 @router.get("/tasks/{task_id}/submissions/{submission_id}/review-package")
