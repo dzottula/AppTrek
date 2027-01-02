@@ -45,6 +45,13 @@ import type {
   IdeaDecisionInput,
   IdeaDetail,
   IdeaMessage,
+  KnowledgeProposal,
+  KnowledgeProposalDecisionRequest,
+  KnowledgeProposalDetail,
+  ProposalStateRequest,
+  SecretaryChannel,
+  SecretaryMessage,
+  SecretaryTurn,
   SubmissionComparison,
   Invitation,
   InvitationAcceptRequest,
@@ -138,6 +145,37 @@ export interface SystemApiClient {
   getHealth: () => Promise<HealthResponse>;
   getReady: () => Promise<ReadyResponse>;
   getVersion: () => Promise<VersionResponse>;
+}
+
+/** KNOW-04: канал Даши проекта (одно обсуждение kind='secretary'). */
+export interface SecretaryChatApi {
+  key: () => string;
+  read: (projectId: string, before?: number) => Promise<SecretaryChannel>;
+  send: (
+    projectId: string,
+    body: { body: string; client_message_id?: string | null },
+    key: string,
+  ) => Promise<{ message: SecretaryMessage; turns: SecretaryTurn[] }>;
+  /** KNOW-04.2: остановка активного хода (200 SecretaryTurn; 404 чужой; 409 stale_turn_generation). */
+  stop: (projectId: string, runId: string, generation: string | null) => Promise<SecretaryTurn>;
+}
+
+/** KNOW-04 (этап 2): предложения Даши по знаниям и решения по ним. */
+export interface KnowledgeProposalsApi {
+  list: (projectId: string) => Promise<{ proposals: KnowledgeProposal[] }>;
+  get: (proposalId: string) => Promise<{ proposal: KnowledgeProposalDetail }>;
+  decide: (
+    proposalId: string,
+    body: KnowledgeProposalDecisionRequest,
+  ) => Promise<{ decision: Decision; proposal: KnowledgeProposal }>;
+  defer: (
+    proposalId: string,
+    body: ProposalStateRequest,
+  ) => Promise<{ proposal: KnowledgeProposal }>;
+  reopen: (
+    proposalId: string,
+    body: ProposalStateRequest,
+  ) => Promise<{ proposal: KnowledgeProposal }>;
 }
 
 export interface AppTrekApiClient extends SystemApiClient {
@@ -462,6 +500,9 @@ export interface AppTrekApiClient extends SystemApiClient {
     taskId: string,
     body: PublicationRecheckRequest,
   ) => Promise<PublicationRecheckResult>;
+
+  secretaryChat: SecretaryChatApi;
+  knowledgeProposals: KnowledgeProposalsApi;
 }
 
 export function eventStreamUrl(lastEventId?: number | null): string {
@@ -1588,6 +1629,52 @@ export const apiClient: AppTrekApiClient = {
       `/api/v1/tasks/${taskId}/publication/recheck`,
       { method: 'POST', body },
     ),
+
+  secretaryChat: {
+    key: newIdempotencyKey,
+    read: (projectId, before) =>
+      request<SecretaryChannel>(
+        `/api/v1/projects/${projectId}/secretary/channel${
+          before === undefined ? '' : `?before=${before}`
+        }`,
+      ),
+    send: (projectId, body, key) =>
+      request<{ message: SecretaryMessage; turns: SecretaryTurn[] }>(
+        `/api/v1/projects/${projectId}/secretary/channel/messages`,
+        { method: 'POST', body, headers: { 'Idempotency-Key': key } },
+      ),
+    stop: (projectId, runId, generation) =>
+      request<SecretaryTurn>(
+        `/api/v1/projects/${projectId}/secretary/channel/turns/${runId}/stop`,
+        { method: 'POST', body: { generation } },
+      ),
+  },
+
+  knowledgeProposals: {
+    list: (projectId) =>
+      request<{ proposals: KnowledgeProposal[] }>(
+        `/api/v1/projects/${projectId}/secretary/channel/proposals`,
+      ),
+    get: (proposalId) =>
+      request<{ proposal: KnowledgeProposalDetail }>(
+        `/api/v1/proposals/${proposalId}`,
+      ),
+    decide: (proposalId, body) =>
+      request<{ decision: Decision; proposal: KnowledgeProposal }>(
+        `/api/v1/proposals/${proposalId}/decisions`,
+        { method: 'POST', body },
+      ),
+    defer: (proposalId, body) =>
+      request<{ proposal: KnowledgeProposal }>(
+        `/api/v1/proposals/${proposalId}/defer`,
+        { method: 'POST', body },
+      ),
+    reopen: (proposalId, body) =>
+      request<{ proposal: KnowledgeProposal }>(
+        `/api/v1/proposals/${proposalId}/reopen`,
+        { method: 'POST', body },
+      ),
+  },
 };
 
 

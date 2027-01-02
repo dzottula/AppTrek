@@ -26,7 +26,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
 
-PROPOSAL_STATUSES = ("open", "accepted", "rejected")
+PROPOSAL_STATUSES = ("open", "accepted", "rejected", "deferred")
 DECISION_KINDS = ("accept", "reject")
 
 
@@ -37,7 +37,7 @@ class Discussion(Base):
         CheckConstraint("version >= 1", name="ck_discussion_version_positive"),
         CheckConstraint(
             "kind IN ('ordinary', 'task_management') "
-            "OR (task_id IS NULL AND kind IN ('management', 'strategy'))",
+            "OR (task_id IS NULL AND kind IN ('management', 'strategy', 'secretary'))",
             name="ck_discussion_kind",
         ),
         Index("uq_discussion_management_project", "project_id", unique=True,
@@ -156,7 +156,7 @@ class Proposal(Base):
     management_result: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     __table_args__ = (
         CheckConstraint(
-            "status IN ('open', 'accepted', 'rejected')",
+            "status IN ('open', 'accepted', 'rejected', 'deferred')",
             name="ck_proposal_status",
         ),
         Index("ix_proposal_discussion", "discussion_id"),

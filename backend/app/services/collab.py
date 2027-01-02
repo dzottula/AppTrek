@@ -117,6 +117,22 @@ def _already_decided() -> DomainError:
     )
 
 
+def _invalid_proposal_state() -> DomainError:
+    return DomainError(
+        status_code=409,
+        reason_code="invalid_proposal_state",
+        message="the proposal status does not allow this transition",
+        reasons=[
+            {
+                "check": "feasibility",
+                "decision": "deny",
+                "reason_code": "invalid_proposal_state",
+                "message": "the proposal status does not allow this transition",
+            }
+        ],
+    )
+
+
 def _require_write(membership: Membership) -> None:
     if membership.role not in WRITE_ROLES:
         raise DomainError(
@@ -627,6 +643,42 @@ def list_message_revisions(
     )
 
 
+def _require_secretary_author(db: Session, actor_id: uuid.UUID) -> None:
+    """Only the active system secretary may propose in its own channel."""
+
+    from app.models.gateway import Colleague
+
+    colleague = db.scalar(
+        select(Colleague).where(Colleague.participant_id == actor_id)
+    )
+    if (
+        colleague is None
+        or not colleague.is_system_secretary
+        or colleague.status != "active"
+        or colleague.kind != "internal"
+    ):
+        raise _not_found("discussion")
+
+
+def _load_proposal_discussion(
+    db: Session, *, actor_id: uuid.UUID, proposal: Proposal
+) -> tuple[Discussion, Membership]:
+    """Discussion + membership for a proposal; secretary channels allowed."""
+
+    discussion = db.get(Discussion, proposal.discussion_id)
+    if discussion is None:
+        raise _not_found("proposal")
+    membership = active_membership(
+        db,
+        participant_id=actor_id,
+        scope_kind="project",
+        scope_id=discussion.project_id,
+    )
+    if membership is None:
+        raise _not_found("proposal")
+    return discussion, membership
+
+
 def list_proposals(
     db: Session, *, actor_id: uuid.UUID, discussion_id: uuid.UUID
 ) -> list[Proposal]:
@@ -652,10 +704,25 @@ def create_proposal(
     request_id: str | None = None,
     ip: str | None = None,
 ) -> Proposal:
-    discussion, membership = _load_discussion(
-        db, actor_id=actor_id, discussion_id=discussion_id, lock=True
-    )
-    _require_write(membership)
+    discussion = db.execute(
+        select(Discussion).where(Discussion.id == discussion_id).with_for_update()
+    ).scalar_one_or_none()
+    if discussion is None:
+        raise _not_found("discussion")
+    if discussion.kind == "secretary":
+        # The secretary channel has no membership gate for its author: the
+        # writer is the system secretary itself, scheduled by the owner.
+        _require_secretary_author(db, actor_id)
+    else:
+        membership = active_membership(
+            db,
+            participant_id=actor_id,
+            scope_kind="project",
+            scope_id=discussion.project_id,
+        )
+        if membership is None:
+            raise _not_found("discussion")
+        _require_write(membership)
     if discussion.archived_at is not None:
         raise _invalid_state("discussion is archived")
     if message_id is not None:
@@ -720,8 +787,8 @@ def decide_proposal(
     ).scalar_one_or_none()
     if proposal is None:
         raise _not_found("proposal")
-    discussion, membership = _load_discussion(
-        db, actor_id=actor_id, discussion_id=proposal.discussion_id
+    discussion, membership = _load_proposal_discussion(
+        db, actor_id=actor_id, proposal=proposal
     )
     actor = db.get(Participant, actor_id)
     if actor is None:
@@ -742,6 +809,10 @@ def decide_proposal(
             reasons=outcome.reasons,
         )
 
+    if proposal.status == "deferred":
+        # A deferred proposal is neither accepted nor rejected (KNOW-04.1 В3):
+        # it must be reopened before it can be decided.
+        raise _invalid_proposal_state()
     existing = db.execute(
         select(Decision.id).where(Decision.proposal_id == proposal.id)
     ).first()
@@ -787,3 +858,134 @@ def decide_proposal(
     )
     db.flush()
     return record
+
+
+def _defer_transition(
+    db: Session,
+    *,
+    actor_id: uuid.UUID,
+    proposal_id: uuid.UUID,
+    now: datetime,
+    request_id: str | None,
+    ip: str | None,
+    action: str,
+    from_status: str,
+    to_status: str,
+    event_type: str,
+) -> Proposal:
+    proposal = db.execute(
+        select(Proposal).where(Proposal.id == proposal_id).with_for_update()
+    ).scalar_one_or_none()
+    if proposal is None:
+        raise _not_found("proposal")
+    discussion, membership = _load_proposal_discussion(
+        db, actor_id=actor_id, proposal=proposal
+    )
+    if discussion.kind == "secretary":
+        # KNOW-04.2 §5.3: secretary-channel materials are owner-only, the
+        # policy gate alone (owner/admin) is not enough here.
+        from app.services import secretary_chat
+
+        secretary_chat.access(db, discussion.project_id, actor_id)
+    actor = db.get(Participant, actor_id)
+    if actor is None:
+        raise _not_found("participant")
+    outcome = engine.evaluate(
+        db,
+        action="decide_proposal",
+        participant=actor,
+        project_id=discussion.project_id,
+        membership=membership,
+        human_approval=actor.kind == "human",
+    )
+    if outcome.decision != "allow":
+        raise DomainError(
+            status_code=403 if outcome.decision == "deny" else 409,
+            reason_code=outcome.reason_code,
+            message="proposal state change is not permitted",
+            reasons=outcome.reasons,
+        )
+    if proposal.status != from_status:
+        raise _invalid_proposal_state()
+    proposal.status = to_status
+    db.flush()
+    _audit(
+        db,
+        action=action,
+        actor_id=actor_id,
+        project_id=discussion.project_id,
+        target_type="proposal",
+        target_id=proposal.id,
+        request_id=request_id,
+        ip=ip,
+        details={"status": to_status},
+    )
+    record_event(
+        db,
+        aggregate_type="proposal",
+        aggregate_id=proposal.id,
+        event_type=event_type,
+        project_id=discussion.project_id,
+        payload={
+            "proposal_id": str(proposal.id),
+            "discussion_id": str(discussion.id),
+            "status": to_status,
+        },
+        now=now,
+    )
+    db.flush()
+    return proposal
+
+
+def defer_proposal(
+    db: Session,
+    *,
+    actor_id: uuid.UUID,
+    proposal_id: uuid.UUID,
+    rationale: str,
+    now: datetime,
+    request_id: str | None = None,
+    ip: str | None = None,
+) -> Proposal:
+    """Postpone an open proposal; no decision record is written (В3)."""
+
+    del rationale  # required by the API contract, never stored in content
+    return _defer_transition(
+        db,
+        actor_id=actor_id,
+        proposal_id=proposal_id,
+        now=now,
+        request_id=request_id,
+        ip=ip,
+        action="proposal.defer",
+        from_status="open",
+        to_status="deferred",
+        event_type="proposal.deferred",
+    )
+
+
+def reopen_proposal(
+    db: Session,
+    *,
+    actor_id: uuid.UUID,
+    proposal_id: uuid.UUID,
+    rationale: str,
+    now: datetime,
+    request_id: str | None = None,
+    ip: str | None = None,
+) -> Proposal:
+    """Return a deferred proposal to consideration (В3)."""
+
+    del rationale  # required by the API contract, never stored in content
+    return _defer_transition(
+        db,
+        actor_id=actor_id,
+        proposal_id=proposal_id,
+        now=now,
+        request_id=request_id,
+        ip=ip,
+        action="proposal.reopen",
+        from_status="deferred",
+        to_status="open",
+        event_type="proposal.reopened",
+    )

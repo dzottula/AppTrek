@@ -13,6 +13,7 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.models.colleague_runtime import ColleagueRunStop
 from app.models.instance_settings import InstanceSettings
 from app.models.participant import Participant
 from app.models.project import Project
@@ -67,3 +68,21 @@ def check_stop(
         if participant_stopped:
             return "stopped_participant"
     return None
+
+
+def check_run_stop(db: Session, run_id: uuid.UUID, *, lock: bool = False) -> str | None:
+    """KNOW-04.2 F1: per-run stop switch of the secretary channel.
+
+    Plain SELECT (``read=True`` under ``lock``), so it bypasses the identity
+    map and sees a stop another transaction (the stop endpoint) committed
+    mid-turn. The switch row has no FK, so its insert never waits on the
+    worker's ``colleague_run`` FOR UPDATE lock.
+    """
+    stmt = select(ColleagueRunStop.run_id).where(ColleagueRunStop.run_id == run_id)
+    if lock:
+        stmt = stmt.with_for_update(read=True)
+    return (
+        "turn_stopped"
+        if db.execute(stmt).scalar_one_or_none() is not None
+        else None
+    )

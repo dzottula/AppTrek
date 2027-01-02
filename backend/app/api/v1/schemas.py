@@ -446,6 +446,12 @@ class DecisionCreateRequest(BaseModel):
     document_digest: str | None = None
     decision: ProposalDecision
     rationale: Annotated[str, Field(min_length=1, max_length=20000)]
+    # KNOW-04.2 §5.3: accepted only in the v2 flow; the v1 body ignores it.
+    confirm_closed_sources: bool = False
+
+
+class ProposalStateRequest(BaseModel):
+    rationale: Annotated[str, Field(min_length=1, max_length=20000)]
 
 
 class VoteCreateRequest(BaseModel):

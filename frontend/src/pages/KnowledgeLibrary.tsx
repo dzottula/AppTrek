@@ -72,6 +72,12 @@ export interface KnowledgeLibraryProps {
   projectId: string;
   /** Reports unsaved work upward so the mount point can guard project switches. */
   onDirtyChange?: (dirty: boolean) => void;
+  /**
+   * KNOW-04: документ, открытый по прямой ссылке из предложений Даши
+   * (?document=<id>). Применяется один раз при изменении; несохранённый текст
+   * охраняет обычный confirm выбора документа.
+   */
+  deepLinkId?: string;
 }
 
 /**
@@ -84,7 +90,11 @@ export interface KnowledgeLibraryProps {
  * /knowledge (выбор проекта — Knowledge.tsx). Своего заголовка и выбора
  * проекта компонент не содержит — они принадлежат точке монтирования.
  */
-export function KnowledgeLibrary({ projectId, onDirtyChange }: KnowledgeLibraryProps) {
+export function KnowledgeLibrary({
+  projectId,
+  onDirtyChange,
+  deepLinkId,
+}: KnowledgeLibraryProps) {
   const { t } = useI18n();
   const client = useApiClient();
   const { session } = useAuth();
@@ -204,6 +214,17 @@ export function KnowledgeLibrary({ projectId, onDirtyChange }: KnowledgeLibraryP
     setCreatingDirty(false);
     setEditorDirty(false);
   }, [projectId]);
+
+  // KNOW-04: deep link from a Dasha proposal (?document=<id>) opens the
+  // document directly; the regular selection confirm guards unsaved text.
+  useEffect(() => {
+    if (!deepLinkId) {
+      return;
+    }
+    handleSelectDocument(deepLinkId);
+    // Only a change of the deep link may move the selection; the guard reads
+    // the current render's state.
+  }, [deepLinkId]);
 
   // Leaving the section: SPA navigation happens through <a> links (the
   // sidebar). A capture-phase listener stops them before React Router's own

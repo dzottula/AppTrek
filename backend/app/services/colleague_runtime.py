@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.core.errors import DomainError
-from app.models.collab import Discussion, Message, MessageRevision
+from app.models.collab import Decision, Discussion, Message, MessageRevision, Proposal
 from app.models.colleague_runtime import (
     ColleagueRun,
     ColleagueToolCall,
@@ -47,11 +47,13 @@ from app.models.work import SpecRevision
 from app.services import context as context_service
 from app.services import documents as documents_service
 from app.services import gateway
+from app.services import knowledge_delegation
+from app.services import knowledge_sources
 from app.services import membership as membership_service
 from app.services.audit import record_audit
 from app.services.auth import utcnow
 from app.services.jobs import enqueue_job, renew_lease
-from app.services.stops import check_stop
+from app.services.stops import check_run_stop, check_stop
 from app.services import plan_chat
 from app.services.diagnostics import observe
 
@@ -431,7 +433,68 @@ def _append_message(
     return message
 
 
-def _block_message(colleague: Colleague | None, code: str) -> str:
+_SECRETARY_BLOCK_MESSAGES: dict[str, str] = {
+    # KNOW-04.2 F2: the owner of the secretary channel reads human phrases,
+    # not internal reason codes. Ordinary colleague runs keep the coded text.
+    "turn_stopped": (
+        "Ход остановлен. Автоматический ответ не сформирован."
+    ),
+    "max_steps": (
+        "Достигнут лимит шагов анализа. Поручение не завершено — "
+        "уточните вопрос или разбейте его на части."
+    ),
+    "budget_exceeded": (
+        "Исчерпан установленный лимит/бюджет вызовов модели: ответ не сформирован."
+    ),
+    "model_unavailable": (
+        "Провайдер модели недоступен: ответ не сформирован."
+    ),
+    "config_disabled": (
+        "Провайдер модели недоступен: ответ не сформирован."
+    ),
+    "delegation_revoked": (
+        "Доступ к материалу поручения отозван или остановлен: анализ прекращён."
+    ),
+    "inactive_project": (
+        "Доступ к материалу поручения отозван или остановлен: анализ прекращён."
+    ),
+    "membership_revoked": (
+        "Доступ к материалу поручения отозван или остановлен: анализ прекращён."
+    ),
+    "stopped_installation": (
+        "Доступ к материалу поручения отозван или остановлен: анализ прекращён."
+    ),
+    "stopped_project": (
+        "Доступ к материалу поручения отозван или остановлен: анализ прекращён."
+    ),
+    "stopped_participant": (
+        "Доступ к материалу поручения отозван или остановлен: анализ прекращён."
+    ),
+    "stale_assignment": (
+        "Системный секретарь недоступен или переназначен: ход остановлен."
+    ),
+    "colleague_disabled": (
+        "Системный секретарь недоступен или переназначен: ход остановлен."
+    ),
+    "context_overflow": (
+        "Размер контекста превышает лимит модели: анализ остановлен."
+    ),
+    "worker_interrupted": (
+        "Выполнение хода прервано: отправьте сообщение ещё раз."
+    ),
+}
+
+
+def _block_message(
+    colleague: Colleague | None, code: str, *, secretary: bool = False
+) -> str:
+    if secretary:
+        # Budget/limit codes beyond the listed ones keep the same human phrase.
+        phrase = _SECRETARY_BLOCK_MESSAGES.get(code)
+        if phrase is None and (code.startswith("budget_") or code.startswith("limit_")):
+            phrase = _SECRETARY_BLOCK_MESSAGES["budget_exceeded"]
+        if phrase is not None:
+            return phrase
     handle = f"@{colleague.handle}" if colleague is not None else "Коллега"
     return (
         f"{handle} переведён в ручной режим: {code}. "
@@ -448,6 +511,18 @@ def _finalize_blocked(
     code: str,
     now: datetime,
 ) -> None:
+    # KNOW-04.2 F2: the discussion kind is resolved before the message is
+    # formed, so a secretary run receives the human block phrase.
+    kind = getattr(run, "_discussion_kind", None)
+    if kind is None:
+        kind = db.execute(
+            select(Discussion.kind).where(Discussion.id == run.discussion_id)
+        ).scalar_one_or_none()
+        try:
+            run._discussion_kind = kind
+        except (AttributeError, ValueError):
+            pass
+    secretary_run = kind == "secretary"
     run.status = "blocked"
     run.error_code = code
     run.updated_at = now
@@ -456,7 +531,7 @@ def _finalize_blocked(
             db,
             discussion_id=run.discussion_id,
             author_id=participant.id,
-            body=_block_message(colleague, code),
+            body=_block_message(colleague, code, secretary=secretary_run),
             meta={
                 "source": "system",
                 "reason": code,
@@ -466,6 +541,10 @@ def _finalize_blocked(
             now=now,
         )
         run.response_message_id = message.id
+    if secretary_run:
+        from app.services import secretary_chat
+
+        secretary_chat.notify(db, run.project_id)
     db.flush()
 
 
@@ -589,6 +668,196 @@ TOOL_SPECS: list[dict] = [
 ]
 
 
+def _tool_spec(name: str) -> dict:
+    return dict(
+        next(spec for spec in TOOL_SPECS if spec["function"]["name"] == name)
+    )
+
+
+_SEARCH_DOCUMENTS_SPEC = {"type": "function", "function": {
+    "name": "search_documents",
+    "description": "Search the project knowledge catalog by query and filters.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string"},
+            "category": {"type": "string", "enum": ["main", "concept", "decision", "reference"]},
+            "status": {"type": "string", "enum": ["draft", "approved", "archived"]},
+            "tags": {"type": "array", "items": {"type": "string"}},
+        },
+        "additionalProperties": False,
+    },
+}}
+
+_READ_DOCUMENT_SPEC = {"type": "function", "function": {
+    "name": "read_document",
+    "description": "Read a document revision (latest by default) with its metadata.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "key": {"type": "string"},
+            "revision_number": {"type": "integer", "minimum": 1},
+        },
+        "required": ["key"],
+        "additionalProperties": False,
+    },
+}}
+
+_LIST_DOCUMENT_REVISIONS_SPEC = {"type": "function", "function": {
+    "name": "list_document_revisions",
+    "description": "List revisions of a document without their content.",
+    "parameters": {
+        "type": "object",
+        "properties": {"key": {"type": "string"}},
+        "required": ["key"],
+        "additionalProperties": False,
+    },
+}}
+
+_LIST_DOCUMENT_LINKS_SPEC = {"type": "function", "function": {
+    "name": "list_document_links",
+    "description": "List outgoing and incoming links of a document.",
+    "parameters": {
+        "type": "object",
+        "properties": {"key": {"type": "string"}},
+        "required": ["key"],
+        "additionalProperties": False,
+    },
+}}
+
+_GET_TASK_RESULTS_SPEC = {"type": "function", "function": {
+    "name": "get_task_results",
+    "description": "Read submissions, reviews and approvals recorded for a task.",
+    "parameters": {
+        "type": "object",
+        "properties": {"task_id": {"type": "string"}},
+        "required": ["task_id"],
+        "additionalProperties": False,
+    },
+}}
+
+_LIST_PROPOSALS_SPEC = {"type": "function", "function": {
+    "name": "list_proposals",
+    "description": "List knowledge proposals of the project with their status and the owner's decision (if any).",
+    "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": False,
+    },
+}}
+
+_READ_CHANNEL_SPEC = {"type": "function", "function": {
+    "name": "read_channel",
+    "description": (
+        "Read recent visible messages of a project channel: the secretary "
+        "channel, or the strategy/management channel when the owner "
+        "delegation is still live."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "channel": {"type": "string", "enum": ["secretary", "strategy", "management"]},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+        },
+        "required": ["channel"],
+        "additionalProperties": False,
+    },
+}}
+
+_READ_TASK_DISCUSSION_SPEC = {"type": "function", "function": {
+    "name": "read_task_discussion",
+    "description": "Read recent messages of a task's discussion.",
+    "parameters": {
+        "type": "object",
+        "properties": {"task_id": {"type": "string"}},
+        "required": ["task_id"],
+        "additionalProperties": False,
+    },
+}}
+
+_PROPOSE_DOCUMENT_CHANGE_SPEC = {"type": "function", "function": {
+    "name": "propose_document_change",
+    "description": (
+        "Propose a knowledge change for human approval. Creates an immutable "
+        "proposal only; a trusted service applies it after the owner accepts."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "action": {
+                "type": "string",
+                "enum": ["create_document", "update_content", "update_metadata", "add_links"],
+            },
+            "key": {"type": "string", "description": "Target document key."},
+            "title": {"type": "string"},
+            "content": {"type": "string"},
+            "metadata": {
+                "type": "object",
+                "properties": {
+                    "category": {"type": "string", "enum": ["main", "concept", "decision", "reference"]},
+                    "summary": {"type": "string"},
+                    "tags": {"type": "array", "items": {"type": "string"}},
+                    "title": {"type": "string"},
+                },
+                "additionalProperties": False,
+            },
+            "links": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Document keys to link (add_links) or to add to a new document.",
+            },
+            "rationale": {
+                "type": "string",
+                "maxLength": 4000,
+                "description": (
+                    "Justification of the change for the human reviewer."
+                ),
+            },
+            "sources": {
+                "type": "array",
+                "minItems": 1,
+                "items": {"type": "object"},
+                "description": (
+                    "Typed references backing the proposal; at least one is "
+                    "required. Allowed forms: "
+                    '{"type":"document","key":"..."}; '
+                    '{"type":"document_revision","document_id":"...",'
+                    '"revision_number":N}; '
+                    '{"type":"task","task_id":"..."}; '
+                    '{"type":"spec_revision","spec_revision_id":"..."}; '
+                    '{"type":"message","message_id":"..."}; '
+                    '{"type":"discussion","discussion_id":"..."}; '
+                    '{"type":"submission","submission_id":"..."}; '
+                    '{"type":"approval","approval_id":"..."}. '
+                    'String shortcuts "task:<uuid>", "document:<key>", '
+                    '"message:<uuid>" are accepted too.'
+                ),
+            },
+            "expected_row_version": {"type": "integer", "minimum": 1},
+        },
+        "required": ["action", "key", "rationale", "sources"],
+        "additionalProperties": False,
+    },
+}}
+
+# KNOW-04: the secretary in its own channel reads the project and proposes
+# knowledge changes; task management stays out of reach (KNOW-04.1 п.4).
+SECRETARY_TOOLS: list[dict] = [
+    _tool_spec("list_tasks"),
+    _tool_spec("get_task"),
+    _tool_spec("get_spec_revisions"),
+    _GET_TASK_RESULTS_SPEC,
+    _LIST_PROPOSALS_SPEC,
+    _SEARCH_DOCUMENTS_SPEC,
+    _READ_DOCUMENT_SPEC,
+    _LIST_DOCUMENT_REVISIONS_SPEC,
+    _LIST_DOCUMENT_LINKS_SPEC,
+    _READ_CHANNEL_SPEC,
+    _READ_TASK_DISCUSSION_SPEC,
+    _PROPOSE_DOCUMENT_CHANGE_SPEC,
+]
+
+
 class _NoArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -612,7 +881,65 @@ class _DocumentChange(BaseModel):
     content: str = Field(min_length=1, max_length=100000)
 
 
-def available_tools(run):
+class _SearchDocumentsArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str | None = Field(default=None, max_length=200)
+    category: Literal["main", "concept", "decision", "reference"] | None = None
+    status: Literal["draft", "approved", "archived"] | None = None
+    tags: list[str] = Field(default_factory=list)
+
+
+class _ReadDocumentArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(min_length=1, max_length=255)
+    revision_number: int | None = Field(default=None, ge=1)
+
+
+class _ReadChannelArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    channel: Literal["secretary", "strategy", "management"]
+    limit: int | None = Field(default=None, ge=1, le=50)
+
+
+class _ProposeDocumentChangeArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal[
+        "create_document", "update_content", "update_metadata", "add_links"
+    ]
+    key: str = Field(min_length=1, max_length=255)
+    title: str | None = Field(default=None, max_length=300)
+    content: str | None = Field(default=None, max_length=100000)
+    metadata: dict | None = None
+    links: list[str] = Field(default_factory=list)
+    rationale: str = Field(min_length=1, max_length=4000)
+    sources: list[Any] = Field(min_length=1)
+    expected_row_version: int | None = Field(default=None, ge=1)
+
+
+def _is_secretary_run(db, run) -> bool:
+    if not run.secretary_version:
+        return False
+    kind = getattr(run, "_discussion_kind", None)
+    if kind is None and db is not None:
+        kind = db.execute(
+            select(Discussion.kind).where(Discussion.id == run.discussion_id)
+        ).scalar_one_or_none()
+        try:
+            run._discussion_kind = kind
+        except (AttributeError, ValueError):
+            pass
+    return kind == "secretary"
+
+
+def available_tools(run, db=None):
+    """Tools for one run; secretary turns get the restricted KNOW-04 set."""
+
+    if _is_secretary_run(db, run):
+        return SECRETARY_TOOLS
     if not run.secretary_version:
         return TOOL_SPECS
     return [*TOOL_SPECS, {"type": "function", "function": {
@@ -635,10 +962,18 @@ ARG_MODELS: dict[str, type[BaseModel]] = {
     "list_tasks": _NoArgs,
     "get_task": _TaskArgs,
     "get_spec_revisions": _TaskArgs,
+    "get_task_results": _TaskArgs,
+    "list_proposals": _NoArgs,
     "list_documents": _NoArgs,
-    "read_document": _DocumentArgs,
+    "search_documents": _SearchDocumentsArgs,
+    "read_document": _ReadDocumentArgs,
+    "list_document_revisions": _DocumentArgs,
+    "list_document_links": _DocumentArgs,
+    "read_channel": _ReadChannelArgs,
+    "read_task_discussion": _TaskArgs,
     "read_discussion": _NoArgs,
     "propose_document": _DocumentChange,
+    "propose_document_change": _ProposeDocumentChangeArgs,
     "propose_task": _ProposeArgs,
 }
 
@@ -662,6 +997,59 @@ def _task_summary(task: Task) -> dict:
         "autonomy": task.autonomy,
         "formality": task.formality,
     }
+
+
+def _latest_revision_id(db: Session, document_id: uuid.UUID) -> str | None:
+    latest = documents_service.latest_revision(db, document_id)
+    return str(latest.id) if latest else None
+
+
+def _proposal_title(action: str, key: str) -> str:
+    titles = {
+        "create_document": f"Создать документ {key}",
+        "update_content": f"Обновить документ {key}",
+        "update_metadata": f"Изменить метаданные документа {key}",
+        "add_links": f"Добавить связи к документу {key}",
+    }
+    return titles.get(action, f"Изменение знаний: {key}")[:300]
+
+
+def _possible_duplicates(db: Session, project_id: uuid.UUID, key: str, title: str | None) -> list[str]:
+    """Advisory semantic-duplicate hint from the existing catalog (В п.8).
+
+    Uses the plain catalog search only: no RAG and no new indexes. The exact
+    title match comes first, then keyword hits against titles and summaries.
+    """
+
+    candidates: list[str] = []
+    queries: list[str] = []
+    if title:
+        queries.append(title)
+        queries.extend(word for word in re.findall(r"[A-Za-zА-Яа-яЁё0-9]{4,}", title))
+    for query in queries:
+        try:
+            found = documents_service.search_documents(db, project_id, query=query)
+        except DomainError:
+            continue
+        for document in found:
+            if document.key != key and document.key not in candidates:
+                candidates.append(document.key)
+            if len(candidates) >= 5:
+                return candidates
+    return candidates
+
+
+def _run_duplicate_warned(db: Session, run_id: uuid.UUID) -> bool:
+    rows = db.execute(
+        select(ColleagueToolCall.result).where(
+            ColleagueToolCall.run_id == run_id,
+            ColleagueToolCall.tool_name == "propose_document_change",
+        )
+    ).scalars()
+    for result in rows:
+        if isinstance(result, dict) and result.get("possible_duplicates"):
+            return True
+    return False
 
 
 def _valid_source_ref(
@@ -703,6 +1091,12 @@ def _dispatch(
     args: dict[str, Any],
     now: datetime,
 ) -> tuple[bool, dict, str | None]:
+    secretary_run = _is_secretary_run(db, run)
+    if name == "propose_task" and secretary_run:
+        # Task management is out of the secretary's reach (KNOW-04.1 п.4).
+        return False, {"error": "tool_not_allowed"}, "tool_not_allowed"
+    if name == "propose_document_change" and not secretary_run:
+        return False, {"error": "tool_not_allowed"}, "tool_not_allowed"
     model = ARG_MODELS.get(name)
     if model is None:
         return False, {"error": "tool_not_allowed"}, "tool_not_allowed"
@@ -782,19 +1176,424 @@ def _dispatch(
         )
         if document is None:
             return False, {"error": "document_not_found"}, "out_of_scope"
-        latest = documents_service.latest_revision(db, document.id)
-        if latest is None:
+        revision = (
+            documents_service.get_revision(db, document.id, parsed.revision_number)
+            if getattr(parsed, "revision_number", None)
+            else documents_service.latest_revision(db, document.id)
+        )
+        if revision is None:
             return True, {"key": document.key, "title": document.title}, None
+        links_count = len(documents_service.list_links(db, document.id))
         return (
             True,
             {
                 "key": document.key,
                 "title": document.title,
-                "revision": latest.revision_number,
-                "content": latest.content,
+                "revision": revision.revision_number,
+                "content": revision.content,
+                "accessible": True,
+                "document_id": str(document.id),
+                "source_kind": document.source_kind,
+                "category": document.category,
+                "status": document.status,
+                "tags": list(document.tags or []),
+                "summary": document.summary,
+                "row_version": document.row_version,
+                "latest_revision_id": _latest_revision_id(db, document.id),
+                "links_count": links_count,
+                "revision_detail": {
+                    "id": str(revision.id),
+                    "number": revision.revision_number,
+                    "created_at": revision.created_at.isoformat(),
+                    "sha256": revision.sha256,
+                },
             },
             None,
         )
+
+    if name == "search_documents":
+        found = documents_service.search_documents(
+            db,
+            run.project_id,
+            query=parsed.query,
+            category=parsed.category,
+            status=parsed.status,
+            tags=parsed.tags or None,
+        )
+        payload = []
+        for document in found:
+            latest = documents_service.latest_revision(db, document.id)
+            payload.append(
+                {
+                    "key": document.key,
+                    "title": document.title,
+                    "category": document.category,
+                    "status": document.status,
+                    "summary": document.summary,
+                    "tags": list(document.tags or []),
+                    "revision_number": latest.revision_number if latest else None,
+                    "sha256": latest.sha256 if latest else None,
+                    "updated_at": document.updated_at.isoformat(),
+                    "document_id": str(document.id),
+                }
+            )
+        return True, {"documents": payload}, None
+
+    if name == "list_document_revisions":
+        document = documents_service.get_document_by_key(
+            db, project_id=run.project_id, key=parsed.key
+        )
+        if document is None:
+            return False, {"error": "document_not_found"}, "out_of_scope"
+        return (
+            True,
+            {
+                "revisions": [
+                    {
+                        "id": str(revision.id),
+                        "number": revision.revision_number,
+                        "sha256": revision.sha256,
+                        "source": revision.source,
+                        "created_at": revision.created_at.isoformat(),
+                        "created_by": str(revision.created_by),
+                    }
+                    for revision in documents_service.list_revisions(db, document.id)
+                ]
+            },
+            None,
+        )
+
+    if name == "list_document_links":
+        document = documents_service.get_document_by_key(
+            db, project_id=run.project_id, key=parsed.key
+        )
+        if document is None:
+            return False, {"error": "document_not_found"}, "out_of_scope"
+
+        def link_view(link_row: Any) -> dict:
+            other_id = (
+                link_row.to_document_id
+                if link_row.from_document_id == document.id
+                else link_row.from_document_id
+            )
+            other = documents_service.get_document(db, other_id)
+            return {
+                "document_id": str(other_id),
+                "key": other.key if other else None,
+                "title": other.title if other else None,
+            }
+
+        outgoing = documents_service.list_links(db, document.id)
+        incoming = list(
+            db.execute(
+                select(documents_service.DocumentLink).where(
+                    documents_service.DocumentLink.to_document_id == document.id
+                )
+            ).scalars()
+        )
+        return (
+            True,
+            {
+                "outgoing": [link_view(link_row) for link_row in outgoing],
+                "incoming": [link_view(link_row) for link_row in incoming],
+            },
+            None,
+        )
+
+    if name == "get_task_results":
+        task = _task_in_project(db, parsed.task_id, run.project_id)
+        if task is None:
+            return False, {"error": "task_not_found"}, "out_of_scope"
+        from app.models.work import Approval, Review, Submission
+        from app.services import result_acceptance
+
+        submissions = list(
+            db.execute(
+                select(Submission)
+                .where(Submission.task_id == task.id)
+                .order_by(Submission.created_at)
+            ).scalars()
+        )
+        submission_ids = [submission.id for submission in submissions]
+        reviews = (
+            list(
+                db.execute(
+                    select(Review)
+                    .where(Review.submission_id.in_(submission_ids))
+                    .order_by(Review.created_at)
+                ).scalars()
+            )
+            if submission_ids
+            else []
+        )
+        approvals = list(
+            db.execute(
+                select(Approval)
+                .where(Approval.task_id == task.id)
+                .order_by(Approval.created_at)
+            ).scalars()
+        )
+        spec_numbers = {
+            spec.id: spec.number
+            for spec in db.execute(
+                select(SpecRevision).where(SpecRevision.task_id == task.id)
+            ).scalars()
+        }
+        active_result = (
+            result_acceptance.current_result(db, task, task.approved_spec_revision_id)
+            if task.approved_spec_revision_id is not None
+            else None
+        )
+        current_submission_id = str(active_result[0].id) if active_result else None
+        return (
+            True,
+            {
+                "submissions": [
+                    {
+                        "id": str(submission.id),
+                        "created_at": submission.created_at.isoformat(),
+                        "summary": submission.summary,
+                        "spec_revision_id": str(submission.spec_revision_id),
+                        "spec_revision_number": spec_numbers.get(
+                            submission.spec_revision_id
+                        ),
+                    }
+                    for submission in submissions
+                ],
+                "reviews": [
+                    {
+                        "id": str(review.id),
+                        "submission_id": str(review.submission_id),
+                        "comment": review.comment,
+                        "verdict": review.verdict,
+                        "created_at": review.created_at.isoformat(),
+                    }
+                    for review in reviews
+                ],
+                "approvals": [
+                    {
+                        "id": str(approval.id),
+                        "kind": approval.kind,
+                        "decision": approval.decision,
+                        "rationale": approval.comment,
+                        "created_at": approval.created_at.isoformat(),
+                        "decided_by": str(approval.approver_participant_id),
+                    }
+                    for approval in approvals
+                    if approval.subject_kind != result_acceptance.SUBJECT_KIND
+                ],
+                "result_acceptances": [
+                    {
+                        "id": str(approval.id),
+                        "submission_id": approval.subject_snapshot["submission_id"],
+                        "spec_revision_id": approval.subject_snapshot["spec_revision_id"],
+                        "assignment_id": approval.subject_snapshot["assignment_id"],
+                        "review_id": approval.subject_snapshot["review_id"],
+                        "active": (
+                            approval.invalidated_at is None
+                            and approval.subject_snapshot["submission_id"] == current_submission_id
+                            and task.state in ("in_review", "done")
+                        ),
+                        "created_at": approval.created_at.isoformat(),
+                    }
+                    for approval in approvals
+                    if approval.subject_kind == result_acceptance.SUBJECT_KIND
+                ],
+                "spec": {
+                    "state": task.spec_state,
+                    "working_revision_number": spec_numbers.get(
+                        task.working_spec_revision_id
+                    ),
+                    "approved_revision_number": spec_numbers.get(
+                        task.approved_spec_revision_id
+                    ),
+                    "approved_revision_id": (
+                        str(task.approved_spec_revision_id)
+                        if task.approved_spec_revision_id is not None
+                        else None
+                    ),
+                },
+            },
+            None,
+        )
+
+    if name == "list_proposals":
+        try:
+            knowledge_delegation.delegate(db, run)
+        except DomainError as exc:
+            return False, {"error": exc.reason_code}, exc.reason_code
+        rows = list(
+            db.execute(
+                select(Proposal, Discussion)
+                .join(Discussion, Proposal.discussion_id == Discussion.id)
+                .where(Discussion.project_id == run.project_id)
+                .order_by(Proposal.created_at, Proposal.id)
+                .limit(50)
+            ).all()
+        )
+        proposal_ids = [proposal.id for proposal, _ in rows]
+        decisions: dict[uuid.UUID, Decision] = {}
+        if proposal_ids:
+            for decision in db.execute(
+                select(Decision)
+                .where(Decision.proposal_id.in_(proposal_ids))
+                .order_by(Decision.created_at, Decision.id)
+            ).scalars():
+                decisions[decision.proposal_id] = decision
+        proposals: list[dict] = []
+        for proposal, discussion in rows:
+            change = proposal.document_change or {}
+            is_v2 = change.get("v") == 2
+            decision = decisions.get(proposal.id)
+            proposals.append(
+                {
+                    "id": str(proposal.id),
+                    "status": proposal.status,
+                    "title": proposal.title,
+                    "discussion_kind": discussion.kind,
+                    "action": (
+                        change.get("action")
+                        if is_v2
+                        else ("management" if proposal.management_action else None)
+                    ),
+                    "target_key": ((change.get("target") or {}).get("key")),
+                    "rationale": change.get("rationale") if is_v2 else None,
+                    "created_at": proposal.created_at.isoformat(),
+                    "decided_at": (
+                        proposal.decided_at.isoformat()
+                        if proposal.decided_at is not None
+                        else None
+                    ),
+                    "decision": (
+                        {
+                            "decision": decision.decision,
+                            "rationale": decision.rationale,
+                            "created_at": decision.created_at.isoformat(),
+                        }
+                        if decision is not None
+                        else None
+                    ),
+                }
+            )
+        return True, {"proposals": proposals}, None
+
+    if name == "read_channel":
+        from app.services import management_chat
+
+        if parsed.channel == "secretary":
+            discussion = db.get(Discussion, run.discussion_id)
+            if (
+                discussion is None
+                or discussion.kind != "secretary"
+                or discussion.project_id != run.project_id
+            ):
+                return False, {"error": "channel_not_found"}, "out_of_scope"
+        else:
+            try:
+                delegate_id = knowledge_delegation.delegate(db, run)
+                management_chat.access(db, run.project_id, delegate_id)
+            except DomainError as exc:
+                return False, {"error": exc.reason_code}, exc.reason_code
+            discussion = management_chat.channel(db, run.project_id, parsed.channel)
+            if discussion is None:
+                return False, {"error": "channel_not_found"}, "out_of_scope"
+        messages = list(
+            db.execute(
+                select(Message)
+                .where(
+                    Message.discussion_id == discussion.id,
+                    Message.hidden_at.is_(None),
+                    Message.moderated_at.is_(None),
+                )
+                .order_by(Message.number.desc())
+                .limit(parsed.limit or 50)
+            ).scalars()
+        )
+        messages.reverse()
+        handles = {
+            row[0]: row[1]
+            for row in db.execute(
+                select(Participant.id, Participant.handle).where(
+                    Participant.id.in_(
+                        {message.author_participant_id for message in messages}
+                    )
+                )
+            ).all()
+        }
+        return (
+            True,
+            {
+                "channel": parsed.channel,
+                "messages": [
+                    {
+                        "number": message.number,
+                        "author": handles.get(message.author_participant_id, "unknown"),
+                        "body": message.body,
+                        "created_at": message.created_at.isoformat(),
+                        "message_id": str(message.id),
+                    }
+                    for message in messages
+                ],
+            },
+            None,
+        )
+
+    if name == "read_task_discussion":
+        task = _task_in_project(db, parsed.task_id, run.project_id)
+        if task is None:
+            return False, {"error": "task_not_found"}, "out_of_scope"
+        discussion = db.execute(
+            select(Discussion)
+            .where(Discussion.task_id == task.id, Discussion.kind == "ordinary")
+            .order_by(Discussion.created_at.desc(), Discussion.id.desc())
+            .limit(1)
+        ).scalars().first()
+        if discussion is None:
+            return True, {"task_id": str(task.id), "messages": []}, None
+        messages = list(
+            db.execute(
+                select(Message)
+                .where(
+                    Message.discussion_id == discussion.id,
+                    Message.hidden_at.is_(None),
+                    Message.moderated_at.is_(None),
+                )
+                .order_by(Message.number.desc())
+                .limit(50)
+            ).scalars()
+        )
+        messages.reverse()
+        handles = {
+            row[0]: row[1]
+            for row in db.execute(
+                select(Participant.id, Participant.handle).where(
+                    Participant.id.in_(
+                        {message.author_participant_id for message in messages}
+                    )
+                )
+            ).all()
+        }
+        return (
+            True,
+            {
+                "task_id": str(task.id),
+                "messages": [
+                    {
+                        "number": message.number,
+                        "author": handles.get(
+                            message.author_participant_id, "unknown"
+                        ),
+                        "body": message.body,
+                        "created_at": message.created_at.isoformat(),
+                    }
+                    for message in messages
+                ],
+            },
+            None,
+        )
+
+    if name == "propose_document_change":
+        return _propose_document_change(db, run=run, parsed=parsed, now=now)
 
     if name == "propose_document":
         from app.services import collab, project_lead
@@ -854,6 +1653,12 @@ def _dispatch(
     if name == "get_task":
         payload = _task_summary(task)
         payload["description"] = task.description
+        payload["spec_state"] = task.spec_state
+        payload["approved_spec_revision_id"] = (
+            str(task.approved_spec_revision_id)
+            if task.approved_spec_revision_id is not None
+            else None
+        )
         return True, payload, None
     revisions = list(
         db.execute(
@@ -862,6 +1667,34 @@ def _dispatch(
             .order_by(SpecRevision.number.desc())
         ).scalars()
     )
+    if secretary_run:
+        numbers = {revision.id: revision.number for revision in revisions}
+        return (
+            True,
+            {
+                "task": {
+                    "number": task.number,
+                    "state": task.state,
+                    "spec_state": task.spec_state,
+                    "working_spec_revision_number": numbers.get(
+                        task.working_spec_revision_id
+                    ),
+                    "approved_spec_revision_number": numbers.get(
+                        task.approved_spec_revision_id
+                    ),
+                },
+                "revisions": [
+                    {
+                        "number": revision.number,
+                        "body": revision.body,
+                        "working": revision.id == task.working_spec_revision_id,
+                        "approved": revision.id == task.approved_spec_revision_id,
+                    }
+                    for revision in revisions
+                ],
+            },
+            None,
+        )
     return (
         True,
         {
@@ -872,6 +1705,222 @@ def _dispatch(
         },
         None,
     )
+
+
+def _propose_document_change(
+    db: Session, *, run: ColleagueRun, parsed: Any, now: datetime
+) -> tuple[bool, dict, str | None]:
+    """The only writing tool of a secretary turn: one immutable v2 proposal."""
+
+    from app.services import collab, knowledge_changes
+
+    row = db.get(
+        Colleague,
+        run.colleague_id,
+        populate_existing=True,
+        with_for_update={"read": True},
+    )
+    if (
+        not row
+        or not row.is_system_secretary
+        or row.seat_version != run.secretary_version
+        or row.kind != "internal"
+        or row.status != "active"
+        or not row.participant_id
+    ):
+        return False, {"error": "secretary_required"}, "secretary_required"
+    try:
+        delegate_id = knowledge_delegation.delegate(db, run)
+    except DomainError as exc:
+        return False, {"error": exc.reason_code}, exc.reason_code
+
+    action = parsed.action
+    metadata = parsed.metadata or {}
+    if not isinstance(metadata, dict):
+        return False, {"error": "invalid_arguments"}, "invalid_arguments"
+    metadata_payload = {
+        key: metadata[key]
+        for key in ("category", "summary", "tags", "title")
+        if key in metadata
+    }
+    if "category" in metadata_payload and metadata_payload["category"] not in (
+        "main",
+        "concept",
+        "decision",
+        "reference",
+    ):
+        return False, {"error": "invalid_arguments"}, "invalid_arguments"
+    if "tags" in metadata_payload and not isinstance(metadata_payload["tags"], list):
+        return False, {"error": "invalid_arguments"}, "invalid_arguments"
+
+    content = parsed.content
+    title = parsed.title
+    if action in ("create_document", "update_content") and not content:
+        return False, {"error": "invalid_arguments"}, "invalid_arguments"
+    if action == "update_content" and title is not None:
+        # The header of an existing document is not part of a content edit.
+        return False, {"error": "invalid_arguments"}, "invalid_arguments"
+    if action == "create_document" and not title:
+        return False, {"error": "invalid_arguments"}, "invalid_arguments"
+
+    try:
+        key = documents_service._normalize_key(parsed.key)
+    except DomainError as exc:
+        return False, {"error": exc.reason_code}, exc.reason_code
+
+    target: dict = {"key": key, "document_id": None,
+                    "base_revision_id": None, "expected_row_version": None}
+    change_title = title if action == "create_document" else None
+    change_links: list[uuid.UUID] = []
+    possible_duplicates: list[str] = []
+
+    if action == "create_document":
+        documents_service._lock_key(db, run.project_id, key)
+        existing = documents_service.get_document_by_key(
+            db, project_id=run.project_id, key=key
+        )
+        if existing is not None:
+            return (
+                False,
+                {"error": "key_exists", "document_id": str(existing.id)},
+                "key_exists",
+            )
+        possible_duplicates = _possible_duplicates(
+            db, run.project_id, key, title
+        )
+        for link_key in parsed.links or []:
+            link_doc = documents_service.get_document_by_key(
+                db, project_id=run.project_id, key=link_key
+            )
+            if link_doc is None:
+                return (
+                    False,
+                    {"error": "unknown_link_target", "key": link_key},
+                    "invalid_arguments",
+                )
+            change_links.append(link_doc.id)
+        metadata_for_change = {
+            item: metadata_payload[item]
+            for item in ("category", "summary", "tags")
+            if item in metadata_payload
+        }
+    else:
+        document = documents_service.get_document_by_key(
+            db, project_id=run.project_id, key=key
+        )
+        if document is None:
+            return False, {"error": "document_not_found"}, "out_of_scope"
+        if (
+            parsed.expected_row_version is not None
+            and parsed.expected_row_version != document.row_version
+        ):
+            return False, {"error": "stale_document_version"}, "stale_document_version"
+        base = documents_service.latest_revision(db, document.id)
+        target = {
+            "key": key,
+            "document_id": str(document.id),
+            "base_revision_id": str(base.id) if base else None,
+            "expected_row_version": document.row_version,
+        }
+        if action == "update_metadata":
+            change_title = metadata_payload.get("title")
+            metadata_for_change = {
+                item: metadata_payload[item]
+                for item in ("category", "summary", "tags")
+                if item in metadata_payload
+            }
+        else:
+            metadata_for_change = {}
+        if action == "add_links":
+            for link_key in parsed.links or []:
+                link_doc = documents_service.get_document_by_key(
+                    db, project_id=run.project_id, key=link_key
+                )
+                if link_doc is None or link_doc.id == document.id:
+                    return (
+                        False,
+                        {"error": "unknown_link_target", "key": link_key},
+                        "invalid_arguments",
+                    )
+                change_links.append(link_doc.id)
+            if not change_links:
+                return False, {"error": "invalid_arguments"}, "invalid_arguments"
+
+    # ТЗ §7.1/§10: a proposal always names its sources; without them nothing
+    # is created at all (invalid references still fail as invalid_source_ref).
+    if not getattr(parsed, "sources", None):
+        return False, {"error": "sources_required"}, "sources_required"
+
+    try:
+        sources = knowledge_sources.validate_and_normalize(
+            db,
+            project_id=run.project_id,
+            delegate_id=delegate_id,
+            refs=parsed.sources,
+        )
+    except DomainError as exc:
+        return False, {"error": exc.reason_code}, exc.reason_code
+
+    appliable = True
+    if action != "create_document":
+        document = documents_service.get_document_by_key(
+            db, project_id=run.project_id, key=key
+        )
+        if document is not None and document.source_kind == "git_import":
+            # ADR-051: repository-owned content is proposed, never applied.
+            appliable = False
+
+    change: dict = {
+        "v": 2,
+        "action": action,
+        "project": str(run.project_id),
+        "target": target,
+        "title": change_title,
+        "content": content if action in ("create_document", "update_content") else None,
+        "metadata": metadata_for_change,
+        "links": [str(item) for item in change_links],
+        "rationale": parsed.rationale,
+        "sources": sources,
+        "version": row.seat_version,
+    }
+    if appliable is False:
+        # ADR-051: the flag is part of the immutable agreed subject.
+        change["appliable"] = False
+    change["digest"] = knowledge_changes.canonical_digest(change)
+
+    proposal = collab.create_proposal(
+        db,
+        actor_id=row.participant_id,
+        discussion_id=run.discussion_id,
+        message_id=run.trigger_message_id,
+        title=_proposal_title(action, key),
+        body=(
+            f"{parsed.rationale}\n\n"
+            f"Plan: {action} of '{key}'. A trusted service applies this exact "
+            "content only after the owner accepts the proposal."
+        ),
+        now=now,
+        request_id=str(run.id),
+    )
+    proposal.document_change = change
+    db.flush()
+    output = {
+        "proposal_id": str(proposal.id),
+        "status": proposal.status,
+        "digest": change["digest"],
+        "appliable": appliable,
+    }
+    if appliable is False:
+        output["appliable_note"] = (
+            "git_import document: the proposal is stored read-only"
+        )
+    if action == "create_document" and possible_duplicates:
+        output["possible_duplicates"] = possible_duplicates
+        if _run_duplicate_warned(db, run.id):
+            output["duplicate_warning"] = (
+                "possible duplicates were already shown in this turn"
+            )
+    return True, output, None
 
 
 def _parse_tool_call(tc: dict) -> tuple[str | None, dict | None, str | None]:
@@ -896,7 +1945,9 @@ def _parse_tool_call(tc: dict) -> tuple[str | None, dict | None, str | None]:
     return name, arguments, None
 
 
-SIDE_EFFECTING_TOOLS = frozenset({"propose_task", "propose_document"})
+SIDE_EFFECTING_TOOLS = frozenset(
+    {"propose_task", "propose_document", "propose_document_change"}
+)
 
 
 @dataclass
@@ -1061,7 +2112,15 @@ def _run_loop(
     trigger: Message,
     lease: _JobLease | None = None,
 ) -> None:
-    max_steps = max(1, settings.colleague_tool_max_steps)
+    secretary_run = _is_secretary_run(db, run)
+    # KNOW-04.2 F2: the system secretary gets its own deeper tool-loop bound;
+    # an ordinary colleague keeps the global colleague_tool_max_steps.
+    max_steps = max(
+        1,
+        settings.secretary_tool_max_steps
+        if secretary_run
+        else settings.colleague_tool_max_steps,
+    )
     for step in range(1, max_steps + 1):
         stop = check_stop(
             db,
@@ -1079,6 +2138,32 @@ def _run_loop(
                 now=now,
             )
             return
+        if check_run_stop(db, run.id) is not None:
+            # KNOW-04.2 F1: the per-run stop switch engages between steps.
+            _finalize_blocked(
+                db,
+                run=run,
+                colleague=colleague,
+                participant=participant,
+                code="turn_stopped",
+                now=now,
+            )
+            return
+        if secretary_run:
+            # В2: the owner delegation is re-derived before every model step;
+            # a revoked owner stops the turn like any other stop.
+            try:
+                knowledge_delegation.delegate(db, run)
+            except DomainError as exc:
+                _finalize_blocked(
+                    db,
+                    run=run,
+                    colleague=colleague,
+                    participant=None,
+                    code=exc.reason_code,
+                    now=now,
+                )
+                return
         if _membership_revoked(db, run=run, trigger=trigger):
             _finalize_blocked(
                 db,
@@ -1099,7 +2184,7 @@ def _run_loop(
                 run=run,
                 step=step,
                 messages=messages,
-                tools=available_tools(run),
+                tools=available_tools(run, db),
                 revision=revision,
                 settings=settings,
                 now=now,
@@ -1127,13 +2212,27 @@ def _run_loop(
             project_id=run.project_id,
             purpose="chat",
             messages=messages,
-            tools=None if use_plan else available_tools(run),
+            tools=None if use_plan else available_tools(run, db),
             chat_run=run,
             transport=transport,
             snapshot=snapshot,
         )
         run.steps = step
         db.flush()
+
+        if check_run_stop(db, run.id) is not None:
+            # The provider answered after the stop request: the result is
+            # discarded (no answer message, no tool calls, no proposals); its
+            # model_run row stays journaled for usage accounting (KNOW-04.2 F3).
+            _finalize_blocked(
+                db,
+                run=run,
+                colleague=colleague,
+                participant=participant,
+                code="turn_stopped",
+                now=now,
+            )
+            return
 
         tool_calls = result.get("tool_calls") or []
         content = result.get("content")
@@ -1173,6 +2272,11 @@ def _run_loop(
                     now=now,
                 )
                 run.response_message_id = message.id
+            if secretary_run:
+                # The channel view learns about the answer through SSE.
+                from app.services import secretary_chat
+
+                secretary_chat.notify(db, run.project_id)
             return
 
         messages.append(
@@ -1184,6 +2288,11 @@ def _run_loop(
         )
         stopped_mid_turn: str | None = None
         for index, tool_call in enumerate(tool_calls):
+            if stopped_mid_turn is not None:
+                # KNOW-04.2 F1: the stop engaged during this step; the
+                # remaining calls of the same step are skipped outright —
+                # no dispatch, no tool call rows for them.
+                continue
             name, arguments, parse_error = _parse_tool_call(tool_call)
             if parse_error is not None or name is None or arguments is None:
                 allowed = False
@@ -1199,6 +2308,10 @@ def _run_loop(
                         participant_id=participant.id,
                         lock=True,
                     )
+                if stop is None:
+                    # KNOW-04.2 F1: the per-run stop is checked before every
+                    # dispatch, not only for side-effecting tools.
+                    stop = check_run_stop(db, run.id)
                 if stop is not None:
                     allowed = False
                     output = {"error": stop}
@@ -1243,7 +2356,10 @@ def _run_loop(
                 db,
                 run=run,
                 colleague=colleague,
-                participant=None,
+                # KNOW-04.2 F1: only the per-run stop switch posts the chat
+                # reason line; the pre-existing installation/project/participant
+                # stop flags keep their old no-final-message behaviour.
+                participant=participant if stopped_mid_turn == "turn_stopped" else None,
                 code=stopped_mid_turn,
                 now=now,
             )
@@ -1256,7 +2372,7 @@ def _run_loop(
         db,
         discussion_id=run.discussion_id,
         author_id=participant.id,
-        body=_block_message(colleague, "max_steps"),
+        body=_block_message(colleague, "max_steps", secretary=secretary_run),
         meta={
             "source": "system",
             "reason": "max_steps",
@@ -1266,6 +2382,10 @@ def _run_loop(
         now=now,
     )
     run.response_message_id = message.id
+    if secretary_run:
+        from app.services import secretary_chat
+
+        secretary_chat.notify(db, run.project_id)
 
 
 def handle_job(
@@ -1369,6 +2489,18 @@ def execute_run(
             reason=exc.reason_code,
         )
         db.flush()
+        return run
+
+    if check_run_stop(db, run.id) is not None:
+        # KNOW-04.2 F1: the run was stopped before it started.
+        _finalize_blocked(
+            db,
+            run=run,
+            colleague=colleague,
+            participant=participant,
+            code="turn_stopped",
+            now=moment,
+        )
         return run
 
     stop = _stop_reason(
@@ -1476,7 +2608,7 @@ def execute_run(
         step=1,
         token_limit=token_limit,
         answer_reserve=answer_reserve,
-        tools=None if provider.kind == plan_chat.KIND else available_tools(run),
+        tools=None if provider.kind == plan_chat.KIND else available_tools(run, db),
         persist=True,
         personal_chat=provider.kind == plan_chat.KIND,
     )

@@ -51,6 +51,8 @@ from app.models.participant import Participant
 from app.models.pipeline import OutboxEvent
 from app.services.auth import utcnow
 from app.services.management_chat import PRIVATE_EVENT, visible_project_ids
+from app.services.secretary_chat import EVENT as SECRETARY_EVENT
+from app.services.secretary_chat import owner_project_ids
 
 router = APIRouter()
 
@@ -101,14 +103,20 @@ def _has_instance_membership(db: Session, participant_id: uuid.UUID) -> bool:
 def _scope_filters(
     project_ids: set[uuid.UUID], include_instance: bool,
     management_ids: set[uuid.UUID] | None = None,
+    secretary_ids: set[uuid.UUID] | None = None,
 ) -> list:
     filters = []
+    private_types = (PRIVATE_EVENT, SECRETARY_EVENT)
     if include_instance:
-        filters.append(and_(OutboxEvent.project_id.is_(None), OutboxEvent.event_type != PRIVATE_EVENT))
+        filters.append(and_(OutboxEvent.project_id.is_(None), OutboxEvent.event_type.not_in(private_types)))
     if project_ids:
-        filters.append(and_(OutboxEvent.project_id.in_(project_ids), OutboxEvent.event_type != PRIVATE_EVENT))
+        filters.append(and_(OutboxEvent.project_id.in_(project_ids), OutboxEvent.event_type.not_in(private_types)))
     if management_ids:
-        filters.append(and_(OutboxEvent.project_id.in_(management_ids), OutboxEvent.event_type == PRIVATE_EVENT))
+        filters.append(and_(OutboxEvent.project_id.in_(management_ids),
+                            OutboxEvent.event_type.in_((PRIVATE_EVENT,))))
+    if secretary_ids:
+        filters.append(and_(OutboxEvent.project_id.in_(secretary_ids),
+                            OutboxEvent.event_type == SECRETARY_EVENT))
     return filters
 
 
@@ -120,13 +128,14 @@ def _seed_seen(
     upto_id: int,
     grace_seconds: float,
     management_ids: set[uuid.UUID] | None = None,
+    secretary_ids: set[uuid.UUID] | None = None,
 ) -> dict[int, datetime]:
     """Ids at or below the resume cursor that are already recent enough to be
     re-read by the grace window, so a reconnect does not deliver them again."""
 
     if grace_seconds <= 0 or upto_id <= 0:
         return {}
-    filters = _scope_filters(project_ids, include_instance, management_ids)
+    filters = _scope_filters(project_ids, include_instance, management_ids, secretary_ids)
     if not filters:
         return {}
     cutoff = utcnow() - timedelta(seconds=grace_seconds)
@@ -150,8 +159,9 @@ def _fetch_frames(
     grace_seconds: float = 0.0,
     seen: dict[int, datetime] | None = None,
     management_ids: set[uuid.UUID] | None = None,
+    secretary_ids: set[uuid.UUID] | None = None,
 ) -> tuple[list[str], int]:
-    filters = _scope_filters(project_ids, include_instance, management_ids)
+    filters = _scope_filters(project_ids, include_instance, management_ids, secretary_ids)
     if not filters:
         return [], last_id
     delivered = seen if seen is not None else {}
@@ -211,6 +221,7 @@ class StreamView:
     project_ids: set[uuid.UUID]
     include_instance: bool
     management_ids: set[uuid.UUID] = field(default_factory=set)
+    secretary_ids: set[uuid.UUID] = field(default_factory=set)
 
 
 def _revalidate(
@@ -258,7 +269,10 @@ def _revalidate(
         return StreamView(
             project_ids=_member_project_ids(session, participant_id),
             include_instance=_has_instance_membership(session, participant_id),
+            # API keys are bound to no session: private channels (management,
+            # strategy and the owner-only secretary channel) stay invisible.
             management_ids=set(session.scalars(visible_project_ids(participant_id))) if auth_kind == "session" else set(),
+            secretary_ids=set(session.scalars(owner_project_ids(participant_id))) if auth_kind == "session" else set(),
         )
 
 
@@ -306,6 +320,7 @@ async def _stream(
                 upto_id=last_id,
                 grace_seconds=grace_seconds,
                 management_ids=view.management_ids,
+                secretary_ids=view.secretary_ids,
             )
             seeded = True
         frames, last_id = await run_in_threadpool(
@@ -317,6 +332,7 @@ async def _stream(
             grace_seconds=grace_seconds,
             seen=seen,
             management_ids=view.management_ids,
+            secretary_ids=view.secretary_ids,
         )
         for frame in frames:
             yield frame

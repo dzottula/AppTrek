@@ -26,10 +26,11 @@ import {
   cx,
 } from '../../../shared/ui';
 
-const PROPOSAL_STATUS: Record<ProposalStatus, 'discussions.statusOpen' | 'discussions.statusAccepted' | 'discussions.statusRejected'> = {
+const PROPOSAL_STATUS: Record<ProposalStatus, 'discussions.statusOpen' | 'discussions.statusAccepted' | 'discussions.statusRejected' | 'discussions.statusDeferred'> = {
   open: 'discussions.statusOpen',
   accepted: 'discussions.statusAccepted',
   rejected: 'discussions.statusRejected',
+  deferred: 'discussions.statusDeferred',
 };
 
 function systemMessageReason(message: Message): string | null | undefined {

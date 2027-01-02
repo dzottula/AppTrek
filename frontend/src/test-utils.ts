@@ -6,6 +6,7 @@ import type {
   ColleagueRevision,
   Idea,
   Job,
+  KnowledgeProposal,
   MeResponse,
   ModelBudget,
   ModelConfig,
@@ -17,6 +18,9 @@ import type {
   Publication,
   ProjectToken,
   RepositoryBinding,
+  SecretaryChannel,
+  SecretaryMessage,
+  SecretaryTurn,
   Task,
   TaskEvent,
   TaskProposal,
@@ -108,8 +112,7 @@ export const testMe: MeResponse = {
   ],
 };
 
-export function makeProject(overrides: Partial<Project> = {}): Project {
-  return {
+export function makeProject(overrides: Partial<Project> = {}): Project {  return {
     id: 'p1',
     slug: 'alpha',
     name: 'Alpha',
@@ -120,6 +123,127 @@ export function makeProject(overrides: Partial<Project> = {}): Project {
     archived: false,
     created_at: '2026-01-01T00:00:00+00:00',
     updated_at: '2026-01-01T00:00:00+00:00',
+    ...overrides,
+  };
+}
+
+export function makeSecretaryMessage(
+  overrides: Partial<SecretaryMessage> = {},
+): SecretaryMessage {
+  return {
+    id: 'sm1',
+    discussion_id: 'sd1',
+    number: 1,
+    author_participant_id: testParticipant.id,
+    author_name: 'Owner',
+    body: 'Сообщение владельца',
+    created_at: '2026-12-29T10:00:00Z',
+    meta: null,
+    ...overrides,
+  };
+}
+
+export function makeSecretaryTurn(
+  overrides: Partial<SecretaryTurn> = {},
+): SecretaryTurn {
+  return {
+    id: 'sturn1',
+    target: 'secretary',
+    generation: 'g1',
+    status: 'queued',
+    reason: null,
+    can_resume: false,
+    stop_requested: false,
+    proposals_created: 0,
+    usage: null,
+    ...overrides,
+  };
+}
+
+/** KNOW-04: канал Даши — владелец пишет, лид и владелец читают. */
+export function makeSecretaryChannel(
+  overrides: Partial<SecretaryChannel> = {},
+): SecretaryChannel {
+  return {
+    id: 'sd1',
+    kind: 'secretary',
+    title: 'Project knowledge assistant',
+    owner: true,
+    is_lead: false,
+    active: true,
+    lead_version: 1,
+    lead_id: null,
+    participants: {
+      owner: {
+        target: 'owner',
+        participant_id: testParticipant.id,
+        name: 'Owner',
+        kind: 'human',
+        available: true,
+        reason: null,
+      },
+      lead: {
+        target: 'lead',
+        participant_id: null,
+        name: null,
+        kind: null,
+        available: false,
+        reason: 'lead_missing',
+      },
+      secretary: {
+        target: 'secretary',
+        participant_id: 'sec-part',
+        name: 'Даша',
+        kind: 'internal',
+        available: true,
+        reason: null,
+      },
+    },
+    messages: [],
+    before: null,
+    turns: [],
+    ...overrides,
+  };
+}
+
+/** KNOW-04 (этап 2): v2-предложение Даши с предметом document_change v2. */
+export function makeKnowledgeProposal(
+  overrides: Partial<KnowledgeProposal> = {},
+): KnowledgeProposal {
+  return {
+    id: 'kp1',
+    discussion_id: 'sd1',
+    message_id: 'sm2',
+    title: 'Актуализировать Readme',
+    body: 'Summary of the proposed change',
+    status: 'open',
+    created_by: 'sec-part',
+    created_at: '2026-12-29T10:05:00Z',
+    decided_at: null,
+    document_change: {
+      v: 2,
+    },
+    knowledge: {
+      v: 2,
+      action: 'update_content',
+      project: 'p1',
+      target: {
+        key: 'docs/readme.md',
+        document_id: 'doc1',
+        base_revision_id: 'dr1',
+        expected_row_version: 1,
+      },
+      title: null,
+      metadata: null,
+      links: [],
+      rationale: 'Решение K-7 изменило правило.',
+      sources: [
+        { type: 'document', accessible: true, label: 'Readme', key: 'docs/readme.md' },
+        { type: 'discussion', accessible: false, id_tail: 'abcd1234' },
+      ],
+      digest: 'd'.repeat(64),
+      version: 1,
+    },
     ...overrides,
   };
 }
@@ -235,6 +359,33 @@ export function makeApi(
     },
     messages: [], before: null, turns: [],
   }),
+  secretaryChat: {
+    key: () => 'test-idempotency-key',
+    read: vi.fn().mockResolvedValue(makeSecretaryChannel()),
+    send: vi.fn().mockResolvedValue({
+      message: makeSecretaryMessage(),
+      turns: [],
+    }),
+    stop: vi.fn().mockResolvedValue(makeSecretaryTurn({ stop_requested: true })),
+  },
+  knowledgeProposals: {
+    list: vi.fn().mockResolvedValue({ proposals: [] }),
+    get: vi.fn().mockResolvedValue({ proposal: makeKnowledgeProposal() }),
+    decide: vi.fn().mockResolvedValue({
+      decision: {
+        id: 'kdec1', proposal_id: 'kp1', decision: 'accept' as const,
+        rationale: 'ok', decided_by: testParticipant.id,
+        created_at: '2026-12-29T10:06:00Z',
+      },
+      proposal: makeKnowledgeProposal({ status: 'accepted' }),
+    }),
+    defer: vi.fn().mockResolvedValue({
+      proposal: makeKnowledgeProposal({ status: 'deferred' }),
+    }),
+    reopen: vi.fn().mockResolvedValue({
+      proposal: makeKnowledgeProposal({ status: 'open' }),
+    }),
+  },
   createProject: vi.fn().mockResolvedValue(makeProject()),
     archiveProject: vi
       .fn()
